@@ -75,6 +75,14 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var phase by remember { mutableStateOf<LoginPhase>(LoginPhase.Idle) }
+    // Captcha challenge state for the real login flow (auto-solve first,
+    // manual fallback always — rust/erp-proto/src/login_flow.rs). Wired but
+    // unreachable while REAL_ERP_LOGIN_ENABLED is false; see CaptchaChallenge.kt
+    // for the exact gate-opening conditions. No ERP credential field exists
+    // on this screen until then.
+    var captchaAnswer by remember { mutableStateOf("") }
+    // Becomes mutable when the erp-client challenge fetch drives it.
+    val captchaAutoStatus by remember { mutableStateOf<CaptchaAutoStatus>(CaptchaAutoStatus.NotTried) }
     val openingDemo = phase == LoginPhase.OpeningDemo
     val problem = (phase as? LoginPhase.Failed)?.problem
     val config = AppStore.view.clientConfig
@@ -292,6 +300,20 @@ fun LoginScreen(core: suspend () -> Core = { AppCore.await() }, onSignedIn: () -
                         )
                     }
                     Spacer(Modifier.height(Space.xl))
+                    // Real-login captcha challenge (manual field + auto-fill
+                    // status), behind the hard-disable gate: renders nothing
+                    // until REAL_ERP_LOGIN_ENABLED opens, so this build stays
+                    // demo-only exactly as the disclaimer above states.
+                    if (REAL_ERP_LOGIN_ENABLED) {
+                        CaptchaChallengeField(
+                            image = null,
+                            answer = captchaAnswer,
+                            onAnswerChange = { captchaAnswer = it },
+                            autoStatus = captchaAutoStatus,
+                            onRefresh = null,
+                            modifier = Modifier.padding(bottom = Space.lg),
+                        )
+                    }
                     Button(
                         if (openingDemo) null else ({ openDemo() }),
                         Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight).testTag("login.demo"),

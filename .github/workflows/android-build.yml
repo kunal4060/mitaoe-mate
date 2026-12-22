@@ -165,8 +165,8 @@ jobs:
           tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
           ls build/tasks/ || true
           find build -name "*release*.apk" -o -name "*.aab" | head -20
-          src=build/tasks/_app_buildAndroidRelease/gradle-project-release.apk
-          if [ ! -f "$src" ]; then src="$(find build -name "gradle-project-release.apk" | head -1)"; fi
+          src=build/tasks/_app_buildAndroidRelease/gradle-project-release-unsigned.apk
+          if [ ! -f "$src" ]; then src="$(find build -name "gradle-project-release-unsigned.apk" | head -1)"; fi
           test -n "$src" && test -f "$src"
           tmp="$(mktemp -d)"
           "$tools/aapt2" optimize -c en,hi,mr -o "$tmp/en.apk" "$src"

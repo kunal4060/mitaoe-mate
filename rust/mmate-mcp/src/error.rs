@@ -49,6 +49,16 @@ pub enum CoreError {
     /// ERP posts them, hostel fees before a non-payment read source is
     /// verified). Distinct from drift: nothing is broken.
     NotAvailable { what: String },
+    /// The local ERP cache cannot answer this read: no envelope yet
+    /// (the app has not synced this page), a corrupt / wrong-page /
+    /// wrong-schema / wrong-term envelope, an unreadable cache file,
+    /// or no current term configured for a term-scoped page. This is
+    /// the cache-backed core's honest "unavailable" — never replaced
+    /// by mock data, empty lists or zeroed numbers, and distinct from
+    /// [`CoreError::NotAvailable`] (the ERP itself has not published
+    /// the data). `detail` never carries a filesystem path (it can
+    /// contain the student's username) or payload content.
+    CacheUnavailable { what: String, detail: String },
     /// The caller passed arguments the tool does not accept.
     InvalidArgument { detail: String },
     /// Anything else; message must never contain credentials, cookies,
@@ -64,6 +74,7 @@ impl CoreError {
             CoreError::SessionExpired => "session_expired",
             CoreError::ParserDrift { .. } => "parser_drift",
             CoreError::NotAvailable { .. } => "not_available",
+            CoreError::CacheUnavailable { .. } => "cache_unavailable",
             CoreError::InvalidArgument { .. } => "invalid_argument",
             CoreError::Internal { .. } => "internal",
         }
@@ -91,6 +102,11 @@ impl CoreError {
                  do not present cached numbers as current."
             }
             CoreError::NotAvailable { .. } => "Nothing to do: the ERP has not published this yet.",
+            CoreError::CacheUnavailable { .. } => {
+                "Ask the student to open MITAOE Mate and sync (or check the \
+                 cache directory and term this server was started with), then \
+                 retry. Do not present mock, empty or zeroed data instead."
+            }
             CoreError::InvalidArgument { .. } => "Fix the tool arguments and retry.",
             CoreError::Internal { .. } => "Retry once; if it persists, report it.",
         }
@@ -111,6 +127,11 @@ impl CoreError {
             CoreError::NotAvailable { what } => {
                 format!("{} is not available yet", bounded(what))
             }
+            CoreError::CacheUnavailable { what, detail } => format!(
+                "{} is not available from the local cache: {}",
+                bounded(what),
+                bounded(detail)
+            ),
             CoreError::InvalidArgument { detail } => bounded(detail),
             CoreError::Internal { detail } => bounded(detail),
         }

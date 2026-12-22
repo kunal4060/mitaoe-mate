@@ -1,45 +1,53 @@
-# mmate-mcp is a local stdio skeleton: no network, no credentials, no
-# filesystem, no subprocesses (see Cargo.toml). main.rs legitimately reads
-# std::env::args and server.rs stamps SystemTime::now, so those stay
-# allowed; everything that could reach the ERP, a credential store or a
-# payment path is banned until the hosting decision (PLAN.md gate D3).
+# mmate-mcp is a local stdio server: no network, no credentials, no
+# subprocesses, and filesystem access is READ-ONLY (the cache core reads
+# the erp_bridge envelope files the app synced; it never writes, creates,
+# renames or deletes anything). main.rs legitimately reads
+# std::env::args_os and server.rs stamps SystemTime::now, so those stay
+# allowed; everything that could reach the ERP, a credential store, a
+# payment path or a cache write is banned until the hosting decision
+# (PLAN.md gate D3). Reading a cache file goes through File::open plus a
+# capped Read::take in cache_core.rs — std::fs::read/read_to_string stay
+# banned so no unbounded whole-file read can sneak back in, and
+# OpenOptions stays banned so no write-mode open exists at all.
 # (Clippy reads only the nearest clippy.toml, hence the two print lines
 # duplicated from ../clippy.toml.)
 allow-print-in-tests = true
 allow-dbg-in-tests = true
 
 disallowed-types = [
-    { path = "std::fs::File", reason = "mmate-mcp has no filesystem I/O: the core is injected, not read from disk" },
-    { path = "std::fs::OpenOptions", reason = "mmate-mcp has no filesystem I/O: the core is injected, not read from disk" },
+    { path = "std::fs::OpenOptions", reason = "mmate-mcp filesystem access is read-only: File::open only, no write-mode open" },
     { path = "std::net::TcpStream", reason = "mmate-mcp has no network I/O: local stdio only" },
     { path = "std::net::TcpListener", reason = "mmate-mcp has no network I/O: local stdio only" },
     { path = "std::net::UdpSocket", reason = "mmate-mcp has no network I/O: local stdio only" },
     { path = "std::process::Command", reason = "mmate-mcp spawns no processes" },
     { path = "std::thread::Builder", reason = "mmate-mcp spawns no threads" },
-    { path = "std::fs::DirBuilder", reason = "mmate-mcp has no filesystem I/O: the core is injected, not read from disk" },
+    { path = "std::fs::DirBuilder", reason = "mmate-mcp filesystem access is read-only: it creates no directories" },
 ]
 
 disallowed-methods = [
-    { path = "std::fs::read", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::read_to_string", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::write", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::remove_file", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::remove_dir", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::remove_dir_all", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::rename", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::read_dir", reason = "mmate-mcp has no filesystem I/O" },
+    { path = "std::fs::read", reason = "cache reads are capped File reads in cache_core.rs, never unbounded whole-file reads" },
+    { path = "std::fs::read_to_string", reason = "cache reads are capped File reads in cache_core.rs, never unbounded whole-file reads" },
+    { path = "std::fs::write", reason = "mmate-mcp filesystem access is read-only" },
+    { path = "std::fs::remove_file", reason = "mmate-mcp filesystem access is read-only" },
+    { path = "std::fs::remove_dir", reason = "mmate-mcp filesystem access is read-only" },
+    { path = "std::fs::remove_dir_all", reason = "mmate-mcp filesystem access is read-only" },
+    { path = "std::fs::rename", reason = "mmate-mcp filesystem access is read-only" },
+    { path = "std::fs::File::create", reason = "mmate-mcp filesystem access is read-only" },
+    { path = "std::fs::File::create_new", reason = "mmate-mcp filesystem access is read-only" },
+    { path = "std::fs::File::set_len", reason = "mmate-mcp filesystem access is read-only" },
+    { path = "std::fs::File::set_permissions", reason = "mmate-mcp filesystem access is read-only" },
     { path = "std::env::var", reason = "mmate-mcp reads no environment variables (args only): no credential can arrive via the environment" },
     { path = "std::env::var_os", reason = "mmate-mcp reads no environment variables (args only): no credential can arrive via the environment" },
     { path = "std::thread::spawn", reason = "mmate-mcp spawns no threads: one stdio loop" },
-    { path = "std::fs::create_dir", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::create_dir_all", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::copy", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::metadata", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::symlink_metadata", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::canonicalize", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::read_link", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::hard_link", reason = "mmate-mcp has no filesystem I/O" },
-    { path = "std::fs::set_permissions", reason = "mmate-mcp has no filesystem I/O" },
+    { path = "std::fs::create_dir", reason = "mmate-mcp filesystem access is read-only" },
+    { path = "std::fs::create_dir_all", reason = "mmate-mcp filesystem access is read-only" },
+    { path = "std::fs::copy", reason = "mmate-mcp filesystem access is read-only" },
+    { path = "std::fs::metadata", reason = "mmate-mcp only opens the exact envelope files its page specs name" },
+    { path = "std::fs::symlink_metadata", reason = "mmate-mcp only opens the exact envelope files its page specs name" },
+    { path = "std::fs::canonicalize", reason = "mmate-mcp only opens the exact envelope files its page specs name" },
+    { path = "std::fs::read_link", reason = "mmate-mcp only opens the exact envelope files its page specs name" },
+    { path = "std::fs::hard_link", reason = "mmate-mcp filesystem access is read-only" },
+    { path = "std::fs::set_permissions", reason = "mmate-mcp filesystem access is read-only" },
     { path = "std::env::current_dir", reason = "mmate-mcp has no environment reads" },
     { path = "std::env::temp_dir", reason = "mmate-mcp has no environment reads" },
     { path = "std::env::current_exe", reason = "mmate-mcp has no environment reads" },
@@ -51,9 +59,9 @@ disallowed-methods = [
     { path = "std::env::vars", reason = "mmate-mcp reads no environment variables (args only): no credential can arrive via the environment" },
     { path = "std::env::vars_os", reason = "mmate-mcp reads no environment variables (args only): no credential can arrive via the environment" },
     { path = "std::env::args", reason = "mmate-mcp reads args_os only: args panics on a non-UTF-8 argument" },
-    { path = "std::env::set_current_dir", reason = "mmate-mcp has no filesystem I/O" },
+    { path = "std::env::set_current_dir", reason = "mmate-mcp filesystem access is read-only" },
     { path = "std::env::set_var", reason = "mmate-mcp does not mutate the environment" },
     { path = "std::env::remove_var", reason = "mmate-mcp does not mutate the environment" },
-    { path = "std::fs::exists", reason = "mmate-mcp has no filesystem I/O" },
+    { path = "std::fs::exists", reason = "mmate-mcp only opens the exact envelope files its page specs name" },
     { path = "std::thread::scope", reason = "mmate-mcp spawns no threads: one stdio loop" },
 ]

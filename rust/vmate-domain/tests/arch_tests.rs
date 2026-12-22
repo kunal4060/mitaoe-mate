@@ -125,7 +125,9 @@ fn pure_and_protocol_crates_keep_exact_workspace_dependencies() {
         // workspace dependency may sneak a transport or server into them.
         ("erp-proto", &[]),
         ("public-proto", &[]),
-        ("mmate-mcp", &[]),
+        // mmate-mcp reads the typed erp-proto payloads directly
+        // (cache core); erp-proto is sans-I/O, so this stays local.
+        ("mmate-mcp", &["erp-proto"]),
     ];
 
     for (crate_name, expected_deps) in EXPECTED {

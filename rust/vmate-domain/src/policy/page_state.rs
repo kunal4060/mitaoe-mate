@@ -2,6 +2,7 @@
 //! `PageActivity` and `refreshTrigger`.
 
 use super::problem::Problem;
+use crate::erp_pages::{ErpFees, ErpNotices};
 use vtop_analytics::biometric::BiometricDay;
 use vtop_analytics::calendar::AcademicCalendar;
 use vtop_analytics::course_page::{CoursePage, CourseView};
@@ -41,6 +42,13 @@ pub enum PageId {
         class_id: Option<String>,
         insights: bool,
     },
+    /// MITAOE ERP fees, read-only display (payment is permanently out).
+    /// No cache/fetch row yet: the watch reads nothing and refuses the
+    /// fetch until the ERP cache-I/O + transport increments land
+    /// (docs/DATA-LAYER-BRIDGE.md gap list).
+    Fees,
+    /// MITAOE ERP notices. Same not-yet-wired state as [`PageId::Fees`].
+    Notices,
 }
 
 impl PageId {
@@ -60,6 +68,8 @@ impl PageId {
             Self::Biometric => "biometric",
             Self::CoursePage => "coursepage",
             Self::CoursePageCourse { .. } => "coursepage_course",
+            Self::Fees => "fees",
+            Self::Notices => "notices",
         }
     }
 
@@ -81,6 +91,8 @@ impl PageId {
             Self::Biometric => "biometric",
             Self::CoursePage => "course_page",
             Self::CoursePageCourse { .. } => "course_files",
+            Self::Fees => "fees",
+            Self::Notices => "notices",
         }
     }
 
@@ -102,6 +114,8 @@ impl PageId {
             Self::Biometric => "Biometric",
             Self::CoursePage => "Course page",
             Self::CoursePageCourse { .. } => "Course",
+            Self::Fees => "Fees",
+            Self::Notices => "Notices",
         }
     }
 }
@@ -132,7 +146,8 @@ pub enum PageStatus {
     Failed { problem: Problem },
 }
 
-/// Decoded payload of a watched VTOP page, matching every variant of [`PageId`].
+/// Decoded payload of a watched page, matching every variant of [`PageId`]
+/// (legacy VTOP records, plus the MITAOE ERP fees/notices records).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum PageContent {
@@ -151,6 +166,8 @@ pub enum PageContent {
     Biometric { data: BiometricDay },
     CoursePage { data: CoursePage },
     CourseView { data: CourseView },
+    Fees { data: ErpFees },
+    Notices { data: ErpNotices },
 }
 
 /// One update pushed by a page watch: always the latest [`PageStatus`], with [`PageContent`] only
@@ -440,6 +457,8 @@ fn page_display_name(id: &str) -> String {
         "coursepage" | "course_page" => PageId::CoursePage.display_name(),
         "coursepage_course" | "course_view" => "Course",
         "course_files" => "Course files",
+        "fees" => PageId::Fees.display_name(),
+        "notices" => PageId::Notices.display_name(),
         "semesters" => "Semesters",
         _ => {
             let name = id.replace('_', " ");
@@ -794,5 +813,45 @@ mod tests {
             waiting_for(&["marks".into(), "marks".into()]).as_deref(),
             Some("Waiting for Marks to finish")
         );
+    }
+
+    #[test]
+    fn erp_fees_and_notices_pages_have_names_and_content() {
+        for (page, name, display) in [
+            (PageId::Fees, "fees", "Fees"),
+            (PageId::Notices, "notices", "Notices"),
+        ] {
+            assert_eq!(page.name(), name);
+            assert_eq!(page.sync_name(), name);
+            assert_eq!(page.display_name(), display);
+            assert_eq!(page_display_name(name), display);
+            assert_eq!(page_id_name(page), name);
+        }
+        assert_eq!(
+            waiting_for(&["fees".into()]).as_deref(),
+            Some("Waiting for Fees to finish")
+        );
+        // The content variants carry the domain records unchanged.
+        let fees = ErpFees {
+            kind: "Academic".into(),
+            rows: Vec::new(),
+            installments: Vec::new(),
+            outstanding_paise: 0,
+            is_cleared: true,
+            next_due_date: None,
+            fetched_at_unix: 0,
+        };
+        assert_eq!(
+            PageContent::Fees { data: fees.clone() },
+            PageContent::Fees { data: fees }
+        );
+        let notices = ErpNotices {
+            notices: Vec::new(),
+            fetched_at_unix: 0,
+        };
+        assert!(matches!(
+            PageContent::Notices { data: notices },
+            PageContent::Notices { .. }
+        ));
     }
 }

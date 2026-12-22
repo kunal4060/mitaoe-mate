@@ -1,10 +1,11 @@
-//! Notice/News parser contract (docs/ERP-DATA-LAYER.md): typed rows from
-//! the dashboard widget, `Option` = "ERP didn't show it" (never an empty
-//! string), and the attachment rule — the "View Attachment" label always
-//! survives, but a session-discovered href is never cached: only a plain
-//! public https URL is retained, everything else drops to `url: None`
-//! for the host to re-discover through the live session. Payment links
-//! never persist either (payment is permanently out).
+//! Notice/News parser contract: real structure captured 22 Dec 2026
+//! (docs/REAL-STRUCTURE-ANALYSIS-22DEC.md) — NOT a table, 2 article
+//! blocks (printed date, title link, "View Attachment" link), no
+//! separate notices menu; modal iframe grid shape uncaptured and
+//! not guessed. Attachment URL is NEVER stored: label survives,
+//! `url: None` always, whatever href was printed. Mock fixtures
+//! are the fallback for marked bodies. `Option` = "ERP didn't
+//! show it", never an empty string.
 
 use erp_proto::parsers::notices::parse_notices;
 use erp_proto::types::{Notice, NoticeAttachment};
@@ -35,7 +36,7 @@ fn attachment(label: Option<&str>, url: Option<&str>) -> Option<NoticeAttachment
     one(&attrs).attachment
 }
 
-fn retained(url: &str) -> Option<String> {
+fn stored_url(url: &str) -> Option<String> {
     attachment(Some("View Attachment"), Some(url))
         .expect("label survives every URL outcome")
         .url
@@ -64,11 +65,12 @@ fn full_row_carries_every_field_in_order() {
     assert_eq!(first.body.as_deref(), Some("Fill it."));
     assert_eq!(first.source.as_deref(), Some("Exam Cell"));
     assert_eq!(first.expires_on.as_deref(), Some("2026-12-20"));
+    // URL never stored, even a plain public https one.
     assert_eq!(
         first.attachment,
         Some(NoticeAttachment {
             label: Some("View Attachment".to_string()),
-            url: Some("https://cdn.example.edu/notices/exam.pdf".to_string()),
+            url: None,
         })
     );
     assert_eq!(data.notices[1].title, "Second");
@@ -100,7 +102,7 @@ fn absent_and_blank_optionals_are_none_never_empty() {
 }
 
 #[test]
-fn label_and_url_survive_independently() {
+fn attachment_label_survives_url_never_stored() {
     // Label only: host re-discovers the target through the live session.
     assert_eq!(
         attachment(Some("View Attachment"), None),
@@ -109,21 +111,13 @@ fn label_and_url_survive_independently() {
             url: None,
         })
     );
-    // Public URL only, no label printed.
-    assert_eq!(
-        attachment(None, Some("https://example.edu/a.pdf")),
-        Some(NoticeAttachment {
-            label: None,
-            url: Some("https://example.edu/a.pdf".to_string()),
-        })
-    );
-    // Blank label is absent, not an empty label beside a kept URL.
+    // URL only, no label printed: nothing stored at all — the URL
+    // is never persisted on its own.
+    assert_eq!(attachment(None, Some("https://example.edu/a.pdf")), None);
+    // Blank label is absent; the URL beside it still drops.
     assert_eq!(
         attachment(Some("  "), Some("https://example.edu/a.pdf")),
-        Some(NoticeAttachment {
-            label: None,
-            url: Some("https://example.edu/a.pdf".to_string()),
-        })
+        None
     );
     // Neither: no attachment at all.
     assert_eq!(attachment(None, None), None);
@@ -156,109 +150,25 @@ fn session_attachment_hrefs_are_never_cached_but_label_survives() {
 }
 
 #[test]
-fn plain_public_https_urls_are_retained_verbatim() {
-    for public in [
+fn attachment_url_never_stored_whatever_its_shape() {
+    // Public https, session hrefs, credential/payment/private
+    // shapes alike: the URL is never stored; only the label is.
+    for url in [
         "https://example.edu/notices/exam.pdf",
         "https://cdn.example.edu/notices/exam.pdf?file=notice-1&id=42",
-        "Https://EXAMPLE.EDU:443/notices/exam.pdf",
-        "https://example.edu./notices/exam.pdf",
-        // The mock fixtures' reserved host stays retainable by design.
         "https://example.invalid/mock-notice-attachment",
-        // Read-only fee information is not a payment link.
-        "https://example.edu/notices/fees-details.pdf",
-        // Innocent credential-substring words are not markers.
-        "https://example.edu/author/hash-table.pdf?monkey=1&keyboard=2",
-        "https://example.edu/redir?next=/notices/exam.pdf",
-    ] {
-        assert_eq!(retained(public).as_deref(), Some(public), "{public}");
-    }
-}
-
-#[test]
-fn non_public_or_unsafe_attachment_urls_drop() {
-    let overlong = format!("https://example.edu/{}", "a".repeat(2_048));
-    let mut hostile: Vec<&str> = vec![
-        // Not plain https.
-        "http://example.edu/exam.pdf",
-        "//example.edu/exam.pdf",
-        "javascript:alert(1)",
-        "data:application/pdf;base64,AAAA",
-        "file:///etc/passwd",
-        // Embedded credentials / non-default port / fragment / junk chars.
-        "https://user:pass@example.edu/exam.pdf",
-        "https://example.edu:8443/exam.pdf",
-        "https://example.edu/exam.pdf#page=2",
-        "https://example.edu/exam file.pdf",
-        "https://example.edu\\@127.0.0.1/exam.pdf",
-        // IP literals in every spelling, public ones included.
-        "https://127.0.0.1/exam.pdf",
-        "https://8.8.8.8/exam.pdf",
-        "https://127.1/exam.pdf",
-        "https://2130706433/exam.pdf",
-        "https://0x7f000001/exam.pdf",
-        "https://0177.0.0.1/exam.pdf",
-        "https://[::1]/exam.pdf",
-        "https://169.254.169.254/latest/meta-data",
-        // Localhost / private / special-use names.
-        "https://localhost/exam.pdf",
-        "https://LOCALHOST./exam.pdf",
-        "https://localhost.example.edu/exam.pdf",
-        "https://printer.local/exam.pdf",
-        "https://erp.internal/exam.pdf",
-        "https://nas.home.arpa/exam.pdf",
-        "https://host.example.arpa/exam.pdf",
-        "https://127.0.0.1.nip.io/exam.pdf",
-        "https://127-0-0-1.sslip.io/exam.pdf",
-        // Loopback wildcard-DNS names and the cloud metadata name:
-        // public-looking hosts that resolve to this device / link-local.
-        "https://vcap.me/exam.pdf",
-        "https://app.vcap.me/exam.pdf",
-        "https://lacolhost.com/exam.pdf",
-        "https://metadata.google.com/computeMetadata/v1/",
-        "https://metadata.google.internal/computeMetadata/v1/",
-        // Reserved TLDs that resolve nowhere public.
-        "https://notices.example.test/exam.pdf",
-        "https://notices.example.example/exam.pdf",
-    ];
-    hostile.push(&overlong);
-    for url in hostile {
-        assert_eq!(retained(url), None, "{url} must not persist");
-    }
-}
-
-#[test]
-fn credential_bearing_urls_drop_in_every_position() {
-    for url in [
         "https://example.edu/exam.pdf?session=abc123",
-        "https://example.edu/exam.pdf?sid=abc123",
-        "https://example.edu/exam.pdf?a=1&auth=abc123",
-        "https://example.edu/exam.pdf;jsessionid=abc123",
-        "https://example.edu/exam.pdf?access_token=abc123",
-        "https://example.edu/exam.pdf?X-Amz-Signature=abc123",
-        "https://example.edu/jwt/abc123/exam.pdf",
-        "https://example.edu/auth/abc123",
-        "https://example.edu/redir?next=/jwt/abc123",
-        "https://example.edu/exam.pdf?%73ession=abc123",
-        // Nested absolute / protocol-relative redirect targets.
-        "https://example.edu/redir?next=https://127.0.0.1/admin",
-        "https://example.edu/redir?next=//127.0.0.1/admin",
-        "https://example.edu/redir?next=%2f%2f127.0.0.1/admin",
-    ] {
-        assert_eq!(retained(url), None, "{url} must not persist");
-    }
-}
-
-#[test]
-fn payment_links_never_persist() {
-    for url in [
         "https://pay.razorpay.com/plink",
-        "https://example.edu/fees/payonline",
-        "https://example.edu/checkout",
-        "https://example.edu/upi/collect",
-        "https://securepg.hdfcbank.com/x",
-        "https://example.edu/redir?next=/paynow",
+        "https://127.0.0.1/exam.pdf",
+        "javascript:alert(1)",
+        "/x9f2/enc-notice-attachment",
     ] {
-        assert_eq!(retained(url), None, "{url} must not persist");
+        assert_eq!(stored_url(url), None, "{url} must never persist");
+        assert_eq!(
+            attachment(None, Some(url)),
+            None,
+            "{url} alone stores nothing"
+        );
     }
 }
 
@@ -274,10 +184,149 @@ fn missing_or_blank_title_is_layout_drift() {
 
 #[test]
 fn unrecognised_layout_errors_and_empty_widget_is_empty() {
-    // No mock marker: a real/unrecognised layout must fail loudly,
-    // never parse as "no notices" and overwrite a good cache.
+    // A label with no row container is unrecognised layout: it must
+    // fail loudly, never parse as "no notices" and overwrite a cache.
     assert!(parse_notices("<html><body>Notice/News</body></html>", NOW).is_err());
     let data = parse_notices(&page(""), NOW).expect("empty widget parses");
     assert!(data.notices.is_empty());
     assert_eq!(data.fetched_at_unix, NOW);
+}
+
+// ---------------------------------------------------------------------------
+// Real HTML shape (22 Dec 2026 capture): Notice/News article blocks —
+// printed date, title link, "View Attachment" link; no table, no
+// separate menu. Session hrefs in fixtures are invented shapes.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn real_article_blocks_date_title_link_view_attachment() {
+    // Menu link and Announcement widget first: the exact Notice/News
+    // heading anchor must land on its own widget scope. Two article
+    // blocks, as captured; attachment URL never stored.
+    let html = r#"<html><body>
+      <ul class="menu"><li><a href="/enc-menu">Notice/News</a></li></ul>
+      <div class="widget"><h3>Announcement</h3><p>0</p></div>
+      <div class="widget"><h3>Holiday Details</h3><p>No records to display</p></div>
+      <div class="widget"><div class="widget-title">Notice/News</div>
+        <article>
+          <span>10/12/2026</span>
+          <a href="/x9f2/enc-notice-title">Exam form filling &amp; fee submission</a>
+          <a href="/x9f2/enc-notice-attachment">View Attachment</a>
+        </article>
+        <article>
+          <span>08 Dec 2026</span>
+          <a href="/x9f2/enc-notice-title-2">Library timing revised for winter</a>
+        </article>
+      </div>
+    </body></html>"#;
+    let data = parse_notices(html, NOW).expect("real article blocks parse");
+    assert_eq!(data.fetched_at_unix, NOW);
+    assert_eq!(data.notices.len(), 2);
+    let first = &data.notices[0];
+    assert_eq!(first.title, "Exam form filling & fee submission");
+    assert_eq!(first.date.as_deref(), Some("10/12/2026"));
+    assert_eq!(
+        first.attachment,
+        Some(NoticeAttachment {
+            label: Some("View Attachment".to_string()),
+            url: None,
+        })
+    );
+    let second = &data.notices[1];
+    assert_eq!(second.title, "Library timing revised for winter");
+    assert_eq!(second.date.as_deref(), Some("08 Dec 2026"));
+    assert_eq!(second.attachment, None);
+}
+
+#[test]
+fn real_blocks_without_article_tags_title_links_start_blocks() {
+    // Same captured block shape in plain divs: date before the
+    // title link, View Attachment after it, next title starts the
+    // next block — attachment/date never bleed across blocks.
+    let html = r#"<div><h3>Notice/News</h3>
+      <div class="notice"><small>09 Dec 2026</small>
+        <a href="/enc-1">Scholarship forms open</a>
+        <a href="https://cdn.example.edu/notices/scholarship.pdf">View Attachment</a></div>
+      <div class="notice"><small>11 Dec 2026</small>
+        <a href="/enc-2">Workshop on Rust</a></div>
+    </div>"#;
+    let data = parse_notices(html, NOW).expect("title-link blocks parse");
+    assert_eq!(data.notices.len(), 2);
+    assert_eq!(data.notices[0].title, "Scholarship forms open");
+    assert_eq!(data.notices[0].date.as_deref(), Some("09 Dec 2026"));
+    // Even a plain public https attachment URL is never stored.
+    assert_eq!(
+        data.notices[0].attachment,
+        Some(NoticeAttachment {
+            label: Some("View Attachment".to_string()),
+            url: None,
+        })
+    );
+    assert_eq!(data.notices[1].title, "Workshop on Rust");
+    assert_eq!(data.notices[1].date.as_deref(), Some("11 Dec 2026"));
+    assert_eq!(data.notices[1].attachment, None);
+}
+
+#[test]
+fn real_scoped_no_records_is_empty_other_widgets_is_not() {
+    // Notifications' captured empty state, heading-scoped.
+    let html = "<div><h3>Notifications</h3><p>No records to display</p></div>\
+                <div><h3>Notice/News</h3><p>No records to display</p></div>";
+    let data = parse_notices(html, NOW).expect("scoped empty parses");
+    assert!(data.notices.is_empty());
+    assert_eq!(data.fetched_at_unix, NOW);
+
+    // Another widget's empty text after the next heading is not
+    // Notice/News' empty state: drift, never silent empty.
+    let html = "<div><h3>Notice/News</h3></div>\
+                <div><h3>Holiday Details</h3><p>No records to display</p></div>";
+    assert!(parse_notices(html, NOW).is_err());
+}
+
+#[test]
+fn real_attachment_without_href_keeps_label_and_body_lines_survive() {
+    let html = r#"<div><h3>Notice/News</h3>
+      <article><span>12 Dec 2026</span>
+        <a href="/enc-1">Guest lecture on compilers</a>
+        <div>Venue: Seminar Hall, bring your ID card.</div>
+        <a onclick="openAttachment()">View Attachment</a></article>
+    </div>"#;
+    let data = parse_notices(html, NOW).expect("parses");
+    assert_eq!(data.notices.len(), 1);
+    assert_eq!(data.notices[0].title, "Guest lecture on compilers");
+    assert_eq!(data.notices[0].date.as_deref(), Some("12 Dec 2026"));
+    assert_eq!(
+        data.notices[0].body.as_deref(),
+        Some("Venue: Seminar Hall, bring your ID card.")
+    );
+    assert_eq!(
+        data.notices[0].attachment,
+        Some(NoticeAttachment {
+            label: Some("View Attachment".to_string()),
+            url: None,
+        })
+    );
+}
+
+#[test]
+fn real_unrecognised_layout_errors_never_silent_empty() {
+    // No widget heading, a heading with no blocks/empty state, and
+    // a synonym heading are all drift — none may overwrite a good
+    // cache as empty. (A notices table is not the captured shape.)
+    assert!(parse_notices("<html><body>Welcome</body></html>", NOW).is_err());
+    assert!(parse_notices("<html><body>Notice/News</body></html>", NOW).is_err());
+    assert!(
+        parse_notices(
+            "<div><h3>Notice/News</h3><p>Something changed</p></div>",
+            NOW
+        )
+        .is_err()
+    );
+    assert!(
+        parse_notices(
+            "<div><h3>Notices</h3><article><a href=\"/enc\">Mock title</a></article></div>",
+            NOW
+        )
+        .is_err()
+    );
 }

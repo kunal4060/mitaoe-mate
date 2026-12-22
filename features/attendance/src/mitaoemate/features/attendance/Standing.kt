@@ -74,15 +74,34 @@ internal val AttendanceCourse.isLab get() = kind == ClassKind.LAB
 internal val AttendanceCourse.displayName: String
     get() = name.trim().ifEmpty { code.trim() }.ifEmpty { "Unnamed course" }
 
-// A non-finite percent (drifted core data) must read as no figure, not
-// crash roundToInt or render "NaN%". Out-of-range figures clamp to
-// 0–100, like the bar (AttendanceLine) and the outlook max already do:
-// "104%" / "-3%" in the badge beside a full/empty bar is a contradiction.
-internal val AttendanceCourse.percentLabel
-    get() = if (noClassesYet || !percent.isFinite()) "–" else "${percent.roundToInt().coerceIn(0, 100)}%"
+/**
+ * An ERP-printed percent at the ERP's own precision (89.23%, 71.05%),
+ * never rounded to a whole number: the ERP's figure is the truth
+ * (Kunal, 22 Dec 2026), and a rounded "89%" beside it is a different
+ * number. Trailing zeros the ERP did not print are not invented
+ * either (85.0 reads "85%"). A non-finite percent (drifted core data)
+ * reads as no figure, not "NaN%"; out-of-range figures clamp to
+ * 0–100, like the bar (AttendanceLine) already does.
+ */
+internal fun erpPercentLabel(reported: Double?): String {
+    val value = reported?.takeIf { it.isFinite() } ?: return "–"
+    val hundredths = (value.coerceIn(0.0, 100.0) * 100).roundToInt()
+    val whole = hundredths / 100
+    val fraction = hundredths % 100
+    return when {
+        fraction == 0 -> "$whole%"
+        fraction % 10 == 0 -> "$whole.${fraction / 10}%"
+        else -> "$whole.${fraction.toString().padStart(2, '0')}%"
+    }
+}
 
-internal val AttendanceCourse.reportedPercentLabel
-    get() = reportedPercent?.takeIf { it.isFinite() }?.let { "${it.roundToInt().coerceIn(0, 100)}%" } ?: "–"
+// The badge/hero figure is always the ERP-printed percent, insights
+// on or off. When the ERP printed none there is no figure here: the
+// app-computed percent lives only in the clearly-labelled extras
+// (calculator, outlook), never in the ERP figure's place.
+internal val AttendanceCourse.percentLabel get() = erpPercentLabel(reportedPercent)
+
+internal val AttendanceCourse.reportedPercentLabel get() = erpPercentLabel(reportedPercent)
 
 /**
  * Exam-kind naming as the core still emits it (CAT-I/CAT-II/FAT, Lab FAT) is

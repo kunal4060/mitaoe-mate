@@ -69,14 +69,78 @@ fn attendance_fixture_round_trips_cache_into_domain() {
     let first = &domain.courses[0];
     assert_eq!(first.course_code, "MOCK301");
     assert_eq!(first.course_type, "Theory");
-    // ERP-printed percent wins for display.
-    assert_eq!(first.display_percent, Some(85.0));
+    // ERP-printed percent is the primary figure, kept apart from the
+    // app-derived one (34/40 present-only is also 85 here).
+    assert_eq!(first.erp_percent, Some(85.0));
+    assert_eq!(first.computed_percent, Some(85.0));
     assert!(first.counts_add_up);
     // OD rule unmeasured: planner verdicts withheld, never guessed.
     assert_eq!(first.skippable, None);
     assert_eq!(first.classes_needed, None);
-    // No ERP percent on the lab row: computed present-only fallback.
-    assert_eq!(domain.courses[2].display_percent, Some(100.0));
+    // No ERP percent on the lab row: the printed figure stays absent
+    // and only the labelled-extra computed figure exists.
+    assert_eq!(domain.courses[2].erp_percent, None);
+    assert_eq!(domain.courses[2].computed_percent, Some(100.0));
+}
+
+#[test]
+fn attendance_summary_is_the_erp_boxes_never_the_row_sum() {
+    // Real ERP structure (22 Dec 2026 check): Sem III summary boxes
+    // 130/116/14/0 at 89.23%, codes digits+T/L, and the ERP's own
+    // 'ENVORONMENTAL SCIENCE' spelling verbatim. The rows here
+    // deliberately do not sum to the boxes: the summary must still
+    // read exactly as the ERP printed it, with the mismatch only
+    // flagged, and a printed percent that disagrees with the
+    // present-only computation stays the primary figure.
+    use erp_proto::types::{AttendanceCourse, AttendanceSummary, CourseType};
+    let data = AttendanceData {
+        semester: Some("Sem III".into()),
+        session: None,
+        summary: AttendanceSummary {
+            total: 130,
+            present: 116,
+            absent: 14,
+            od: 0,
+            percent: Some(89.23),
+        },
+        courses: vec![AttendanceCourse {
+            course_code: "2301286T".into(),
+            course_name: "ENVORONMENTAL SCIENCE".into(),
+            course_type: CourseType::Theory,
+            component: Some("Mock Component".into()),
+            faculty_name: Some("Mock Faculty".into()),
+            classes_total: 40,
+            classes_present: 34,
+            classes_absent: 5,
+            classes_od: Some(1),
+            // ERP counts the OD as attended here (35/40); the
+            // present-only computation reads 85.0.
+            erp_percent: Some(87.5),
+            history: Vec::new(),
+        }],
+        fetched_at_unix: FETCHED_AT,
+    };
+    let domain = ErpAttendance::from(&data);
+    assert_eq!(
+        (
+            domain.summary_total,
+            domain.summary_present,
+            domain.summary_absent,
+            domain.summary_od,
+            domain.summary_percent,
+        ),
+        (130, 116, 14, 0, Some(89.23))
+    );
+    assert!(!domain.summary_matches_courses);
+    let course = &domain.courses[0];
+    assert_eq!(course.course_code, "2301286T");
+    assert_eq!(course.course_name, "ENVORONMENTAL SCIENCE");
+    assert_eq!(course.erp_percent, Some(87.5));
+    assert_eq!(course.computed_percent, Some(85.0));
+    // Shape A columns pass through verbatim; OD stays optional.
+    assert_eq!(course.component.as_deref(), Some("Mock Component"));
+    assert_eq!(course.faculty_name.as_deref(), Some("Mock Faculty"));
+    assert_eq!(course.classes_od, Some(1));
 }
 
 #[test]
@@ -122,10 +186,20 @@ fn fees_domain_is_read_only_with_derived_verdicts() {
     let decoded = decode_cache(&FEES, None, &json).unwrap();
     assert_eq!(decoded.payload, payload);
 
-    let domain = ErpFees::from(&decoded.payload);
+    let domain = fees_record(&decoded.payload);
     assert_eq!(domain.kind, "Academic");
-    assert_eq!(domain.balance_paise, 6_000_000);
-    assert_eq!(domain.total_due_paise, 5_900_000);
+    // Real columns Applied/Paid/Excess/Outstanding; the record's
+    // outstanding is the derived sum of the printed column.
+    assert_eq!(domain.rows[0].applied_paise, 11_000_000);
+    assert_eq!(domain.rows[0].paid_paise, 5_500_000);
+    assert_eq!(domain.rows[0].excess_paise, 0);
+    assert_eq!(domain.rows[0].outstanding_paise, 5_500_000);
+    assert_eq!(domain.outstanding_paise, 6_000_000);
+    // Mock fixture prints no receipt columns: absent stays absent.
+    assert_eq!(domain.rows[0].receipt_date, None);
+    assert_eq!(domain.rows[0].receipt_no, None);
+    assert_eq!(domain.rows[0].cancelled, None);
+    assert!(!domain.rows[0].is_cancelled());
     assert!(!domain.is_cleared);
     assert_eq!(domain.next_due_date.as_deref(), Some("2027-01-15"));
 
@@ -151,13 +225,15 @@ fn notices_domain_keeps_attachment_affordance() {
     let decoded = decode_cache(&NOTICES, None, &json).unwrap();
     assert_eq!(decoded.payload, payload);
 
-    let domain = ErpNotices::from(&decoded.payload);
+    let domain = notices_record(&decoded.payload);
     assert_eq!(domain.notices.len(), 2);
     assert!(domain.notices[0].has_attachment);
     assert_eq!(
         domain.notices[0].attachment_label.as_deref(),
         Some("View Attachment")
     );
+    // Attachment URLs are never stored or surfaced, label only.
+    assert_eq!(domain.notices[0].attachment_url, None);
     assert!(!domain.notices[1].has_attachment);
     assert_eq!(domain.notices[1].attachment_url, None);
 }
@@ -168,8 +244,8 @@ fn domain_records_serialise_round_trip() {
     // shape is pinned now so that step is a binding change, not a
     // data-shape change.
     let attendance = ErpAttendance::from(&(ATTENDANCE.parse)(ATTENDANCE_HTML, FETCHED_AT).unwrap());
-    let fees = ErpFees::from(&(FEES.parse)(FEES_HTML, FETCHED_AT).unwrap());
-    let notices = ErpNotices::from(&(NOTICES.parse)(NOTICES_HTML, FETCHED_AT).unwrap());
+    let fees = fees_record(&(FEES.parse)(FEES_HTML, FETCHED_AT).unwrap());
+    let notices = notices_record(&(NOTICES.parse)(NOTICES_HTML, FETCHED_AT).unwrap());
     let timetable = ErpTimetable::from(&(TIMETABLE.parse)(TIMETABLE_HTML, FETCHED_AT).unwrap());
     assert_eq!(
         serde_json::from_str::<ErpAttendance>(&serde_json::to_string(&attendance).unwrap())
@@ -332,16 +408,20 @@ fn internal_marks_fixture_round_trips_cache_into_domain() {
     let domain = ErpInternalMarks::from(&decoded.payload);
     assert_eq!(domain, ErpInternalMarks::from(&payload));
     assert_eq!(domain.courses.len(), 3);
-    assert_eq!(domain.courses[0].course_code, "MOCK301");
+    assert_eq!(domain.courses[0].course_code, "2301301T");
     assert_eq!(
         domain.courses[0].course_name.as_deref(),
         Some("Mock Data Structures")
     );
-    // Components live in the detail popup, not yet joined: totals stay
-    // absent, never a fake 0.
+    // Tab prints obtained with no maximum: obtained/total carry the
+    // printed figure, percent stays None (no invented max), and an
+    // absent obtained stays absent, never a fake 0.
+    assert_eq!(domain.courses[0].obtained, Some(22.0));
+    assert_eq!(domain.courses[0].obtained_total, Some(22.0));
+    assert_eq!(domain.courses[2].obtained, None);
+    assert_eq!(domain.courses[2].obtained_total, None);
     assert!(domain.courses.iter().all(|course| {
         course.components.is_empty()
-            && course.obtained_total.is_none()
             && course.declared_count == 0
             && course.percent_of_declared_max.is_none()
     }));
@@ -352,7 +432,7 @@ fn internal_marks_detail_derives_totals_over_declared_only() {
     let term = term();
     let query = Query {
         term: Some(&term),
-        args: &[("course_code", "MOCK301")],
+        args: &[("course_code", "2301301T")],
         discovered_href: None,
     };
     let outcome = ingest(
@@ -375,14 +455,14 @@ fn internal_marks_detail_derives_totals_over_declared_only() {
     };
     assert_eq!(
         cache_path,
-        "pages/2026-27/Sem%205/internal_marks_detail/MOCK301.json"
+        "pages/2026-27/Sem%205/internal_marks_detail/2301301T.json"
     );
 
     let decoded = decode_cache(&INTERNAL_MARKS_DETAIL, Some(&term), &json).unwrap();
     assert_eq!(decoded.payload, payload);
 
     let domain = ErpInternalMarksDetail::from(&decoded.payload);
-    assert_eq!(domain.course_code, "MOCK301");
+    assert_eq!(domain.course_code, "2301301T");
     assert_eq!(domain.component_count, 3);
     assert_eq!(domain.declared_count, 2);
     // 8 + 15.5 declared; the undeclared component is None, not 0.
@@ -431,7 +511,9 @@ fn results_empty_state_stores_and_stays_honest() {
     assert_eq!(domain.sgpa, None);
     assert_eq!(domain.cgpa, None);
     assert_eq!(domain.total_credits, None);
-    assert!(!domain.schema_verified);
+    assert!(domain.summaries.is_empty());
+    // Real Result Details shape verified 22 Dec 2026.
+    assert!(domain.schema_verified);
 }
 
 #[test]
@@ -701,13 +783,45 @@ fn increment2_absent_optionals_stay_none_never_zero() {
         ],
         sgpa: Some(f32::INFINITY),
         cgpa: None,
+        summaries: vec![
+            erp_proto::types::ResultSummary {
+                session: Some("2025-26".to_string()),
+                section: Some("A".to_string()),
+                registered_courses: Some(6),
+                failed_courses: Some(0),
+                registered_credits: Some(22.0),
+                earned_credits: Some(22.0),
+                sgpa: Some(8.5),
+                cgpa: Some(8.5),
+                result_date: Some("2026-01-15".to_string()),
+            },
+            erp_proto::types::ResultSummary {
+                session: Some("2026-27".to_string()),
+                section: None,
+                registered_courses: Some(6),
+                failed_courses: Some(1),
+                registered_credits: Some(22.0),
+                earned_credits: Some(20.0),
+                sgpa: Some(f32::NAN),
+                cgpa: None,
+                result_date: None,
+            },
+        ],
         fetched_at_unix: FETCHED_AT,
     });
     assert!(results.is_published);
     assert_eq!(results.sgpa, None);
     assert_eq!(results.cgpa, None);
-    // One course printed no credits: no partial total masquerading.
-    assert_eq!(results.total_credits, None);
+    assert!(results.schema_verified);
+    // Summaries surface verbatim (corrupt figures absent, never 0)
+    // and drive the credit total: 22 + 20 earned, not the legacy
+    // course rows (one of which printed no credits at all).
+    assert_eq!(results.summaries.len(), 2);
+    assert_eq!(results.summaries[0].earned_credits, Some(22.0));
+    assert_eq!(results.summaries[0].sgpa, Some(8.5));
+    assert_eq!(results.summaries[1].failed_courses, Some(1));
+    assert_eq!(results.summaries[1].sgpa, None);
+    assert_eq!(results.total_credits, Some(42.0));
     assert_eq!(results.courses[0].grade_points, None);
     assert_eq!(results.courses[0].total_marks, None);
     assert_eq!(results.courses[0].grade, None);
@@ -778,4 +892,30 @@ fn increment2_domain_records_serialise_round_trip() {
     round_trip!(placements, ErpPlacements);
     round_trip!(registered, ErpCourseRegistered);
     round_trip!(profile, ErpProfile);
+}
+
+#[test]
+fn fees_and_notices_records_ride_page_content_unchanged() {
+    // FFI increment: the records the bridge derives are exactly what
+    // PageContent hands Kotlin — no second shape, no field dropped in
+    // between. Fees stay read-only in the carried record too.
+    use vmate_domain::policy::page_state::PageContent;
+
+    let fees = fees_record(&(FEES.parse)(FEES_HTML, FETCHED_AT).unwrap());
+    let PageContent::Fees { data } = (PageContent::Fees { data: fees.clone() }) else {
+        panic!("fees content variant");
+    };
+    assert_eq!(data, fees);
+    let json = serde_json::to_string(&data).unwrap();
+    for banned in ["pay_url", "gateway", "checkout", "hand_off", "handoff"] {
+        assert!(!json.contains(banned), "fees record carries {banned}");
+    }
+
+    let notices = notices_record(&(NOTICES.parse)(NOTICES_HTML, FETCHED_AT).unwrap());
+    let PageContent::Notices { data } = (PageContent::Notices {
+        data: notices.clone(),
+    }) else {
+        panic!("notices content variant");
+    };
+    assert_eq!(data, notices);
 }

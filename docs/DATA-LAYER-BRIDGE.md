@@ -1,7 +1,9 @@
 # Data-layer bridge — MITAOE Mate
 
 How parsed ERP data reaches app screens, what was missing on 22 Dec 2026,
-and the first clean bridge increment. Companion to
+the clean bridge increments that landed that day, and the exact gaps
+still open (gap list at the end — that list, not the audit snapshot
+below it, is the current truth). Companion to
 `docs/ERP-DATA-LAYER.md` (ERP structure/pages) and
 `docs/PHASE-F-AUTH-DESIGN.md` (login/session). **Payment is permanently
 out** — fees are read-only display in app and MCP, no pay/gateway/
@@ -19,15 +21,16 @@ LEGACY PATH (live in the app, VTOP-shaped)
   (Attendance, Timetable, Marks, …) ──BoltFFI PageContent──▶
   Kotlin rememberPage<T>(PageId) ──▶ Compose screens
 
-ERP PATH (parsed, but stops before the app)
-  erp-proto PageSpec registry (25 visited pages + hostel_fees suspended)
+ERP PATH (audit snapshot, morning 22 Dec — increments below closed
+most of this; see gap list for what is actually left)
+  erp-proto PageSpec registry (then 25 visited pages; now 22 active —
+  marks_details/disciplinary/revaluation_details disabled, no real page)
   parsers ──▶ typed payloads (AttendanceData, FeeStatus, NoticesData, …)
   cache_guard / term / pagespec::cache_path designed
-  ✗ no transport/session fetch (request builders = ReconPending)
-  ✗ no cache writer/reader in vmate-core
-  ✗ no domain records, no PageId/PageContent variants
-  ✗ no BoltFFI exports, no generated Kotlin types
-  ✗ no screen consumption
+  ✗ then: no transport/session fetch (builders = ReconPending)
+  ✗ then: no cache writer/reader, no domain records, no FFI, no screens
+  ✓ since: cache I/O, domain records (11 pages), fees/notices FFI,
+    sync sweep, MCP cache-backed reader — details below
 ```
 
 Evidence, concretely:
@@ -55,8 +58,9 @@ Evidence, concretely:
   `mockNotices` are hardcoded Kotlin mocks, labelled demo data. The
   Attendance/Timetable screens read the legacy `PageId` watch.
 - Sync/watch (`vmate-core/src/sync/`) is wired to the legacy page set
-  only; there is no ERP sync sweep, change-inbox diff, or TTL walk over
-  `erp_proto::pagespec::each()`.
+  only. The ERP sync sweep itself landed in `erp_bridge::sweep`
+  (below); it is not yet driven by watch/scheduling or a real
+  transport.
 
 ## Implemented: first bridge increment (22 Dec 2026)
 
@@ -100,9 +104,12 @@ What it does:
   designed; no session href, cookie or credential can enter it.
 - Domain records for the four highest-value pages, derived display
   values resolved once in Rust so Kotlin renders, never recomputes:
-  - `ErpAttendance` — ERP-printed percent preferred, computed
-    fallback, counts/summary consistency flags, planner verdicts
-    withheld (`None`) while the OD rule is unmeasured.
+  - `ErpAttendance` — ERP-printed percent (`erp_percent`) kept apart
+    from the app-derived `computed_percent` (labelled extras only,
+    never the badge figure; Kunal 22 Dec 2026), summary fields are
+    the ERP summary boxes verbatim (never the row sum),
+    counts/summary consistency flags, planner verdicts withheld
+    (`None`) while the OD rule is unmeasured.
   - `ErpTimetable` — slots ordered Mon→Sun then start time; no
     faculty/room fields exist to invent; course name stays `None`
     until a Course Registered join fills it.
@@ -172,31 +179,261 @@ warnings` clean, `cargo fmt --check` clean on both crates;
 parser tests (`let _ =` on must-use), not on bridge code. No push, no
 app build, no ERP login.
 
-## Gap list (in dependency order)
+## Implemented: bridge increment 3 — cache file I/O (22 Dec 2026)
 
-1. **FFI + screens increment** — `#[boltffi::data]` on the domain
-   records (or mirrors in `vmate-domain`), `PageId`/`PageContent`
-   variants for fees/notices first (screens exist, mock-fed), bindings
-   regen, `rememberPage` wiring, mock data deleted per screen as its
-   page lands. Blocked only on a build slot, not on any decision.
-2. **Cache file I/O + sync sweep** — `Core` methods writing/reading
-   envelopes via the existing `store` fs port at `cache_path`, TTL
-   walk over `pagespec::each()`, change-inbox diffs. Demo bundle can
-   seed envelopes so demo mode exercises the real read path.
-3. **Domain records for the remaining pages** — dashboard, exam
-   registration, admit card, student detail, OD records, assignments,
-   mentor, feedback, grievance, disciplinary, revaluation,
-   marks-details. (Internal marks + detail, exam schedule, profile,
-   course registered + timetable name join, placement, holidays and
-   results landed in bridge increment 2 above.)
-4. **Transport/session** — Phase F auth design implementation: login
-   mechanics capture, label→href discovery, request builders stop
-   returning `ReconPending` page by page. Needs a student-present
-   capture session; credentials never in repo/chat.
+`rust/vmate-core/src/erp_bridge/cache_io.rs` (+ `cache_io/tests.rs`),
+the caller-owned half of the `ingest()` seam, over the existing
+`store` filesystem port (`RealFs` in production — temp + rename,
+synced, owner-only — and the in-memory mock with crash/`ENOSPC`
+fault injection in tests; no device, session or network). Layout:
+
+```
+<data_dir>/erp-pages/real/<session>/<semester>/<cache_file>   term-scoped
+<data_dir>/erp-pages/real/<cache_file>                        global
+<data_dir>/erp-pages/real/…/<stem>/<arg>.json                 popups
+<data_dir>/erp-pages/demo/…                                   demo mirror
+```
+
+The spec's `cache_path` supplies everything below the namespace; its
+`pages/` prefix is deliberately not the on-disk root, because that
+tree is the legacy VTOP cache — sharing it would make ERP teardown
+indistinguishable from legacy teardown, risk folder collisions, and
+route ERP files through the legacy demo-preview RAM overlay.
+
+- `ErpCache::read` — envelope or `None`: corrupt/truncated/non-UTF-8/
+  oversize/wrong-page/wrong-schema/wrong-term all read as absent
+  (refetch); a genuine I/O failure is an error, never absence, so a
+  suspect-empty write cannot overwrite an unreadable good cache.
+- `ErpCache::store` / `ingest_and_store` — atomic write only when
+  the cache guard says store; paths derived from spec + query here,
+  never from caller strings (term-scoped page without a term refused
+  before any file is touched). Generation monotonicity: a write
+  older than the stored envelope's `SyncGeneration` is refused
+  (`StaleGeneration`, bytes untouched); equal/newer store, corrupt
+  never blocks. `stamp_age_secs`/`is_fresh` expose TTL judgement for
+  the sync sweep.
+- Demo/real separation is structural (distinct directories) and
+  identity-gated at the `Core` wrappers (`erp_cache_read` /
+  `erp_cache_ingest`): real only signed in as a real student, demo
+  only as the persistent demo account, neither during the RAM-only
+  demo preview (zero-disk-writes promise; seeding ERP demo envelopes
+  into that RAM store is the FFI increment's job). Serialised by a
+  new `store::Locks::erp_cache` file lock.
+- Sign-out teardown wired into `Core::forget_held` (sign-out,
+  student switch, dev clear-all) beside the legacy `pages/` removal:
+  `teardown_all` deletes the whole `erp-pages/` root (both
+  namespaces, temp orphans included) and verifies the postcondition
+  (root gone) before reporting success; failure is logged loud,
+  never swallowed. No-op during demo preview. Crash `.tmp` orphans
+  under the root are already covered by `Core::sweep_temporary`.
+
+Tests: 13 new cache-I/O tests over the mock filesystem (term/global/
+popup paths, corrupt = absent in 6 shapes, generation refusal,
+guard-only writes, crash + `ENOSPC` leaving the previous envelope
+whole, demo never overwriting real, namespace + full teardown with
+legacy/sibling files intact, freshness saturation, signed-out
+identity refusal, `Core::forget` teardown wiring). Baseline
+**389 passed, 1 ignored** verified before the increment; +13 new.
+No push, no app build, no ERP login, no transport.
+
+## Implemented: FFI increment — fees/notices (22 Dec 2026)
+
+Rust side of gap 1, fees/notices first (screens exist, mock-fed).
+Design: the records could not stay in `vmate-core` — `PageId`/
+`PageContent` live in `vmate-domain` and the dependency runs
+core → domain, so (like the legacy `vtop-analytics` records below the
+domain) the FFI records live below the watch:
+
+- `ErpFeeRow` / `ErpFeeInstallment` / `ErpFees` / `ErpNotice` /
+  `ErpNotices` moved verbatim to `rust/vmate-domain/src/erp_pages.rs`
+  with `#[cfg_attr(feature = "ffi", boltffi::data)]` (the existing
+  pattern; `vmate-ffi` enables `vmate-domain/ffi`). Serde shape
+  unchanged and test-pinned, including no pay/gateway/hand-off field.
+- `vmate_core::erp_bridge` re-exports the five types (one bridge path
+  for callers) and conversion is now `fees_record(&FeeStatus)` /
+  `notices_record(&NoticesData)` — a `From` impl would be an orphan
+  (neither type local to core). Derived sums/verdicts unchanged.
+- `PageId::Fees` / `PageId::Notices` (`name`/`sync_name` `fees`/
+  `notices`, display `Fees`/`Notices`) and `PageContent::Fees { data:
+  ErpFees }` / `Notices { data: ErpNotices }` in
+  `vmate-domain/src/policy/page_state.rs`; `page_label` in sync.
+- Watch row: deliberately none yet. `row()` returns `None` for
+  fees/notices (like `CoursePageCourse`), so a watch reads no cache
+  and the fetch refuses with `page not wired yet: fees` — honest
+  failure, never mock or legacy-shaped data. The row lands when it
+  can read bridge cache envelopes (gap 2) and a fetch exists (gap 4);
+  that is one `row!` entry + `cached_fees`/`fetch_fees` on `Core`.
+- Kotlin, minimal and compile-safe in the same commit: CI runs
+  `mise run rust-android` (boltffi pack = bindings regen) before
+  `./kotlin build`, and `PageContent.payload()` already had an `else`
+  branch, so adding the two `is PageContent.Fees/Notices -> data`
+  lines in `core/.../data/Page.kt` is the only Kotlin change. No
+  screen consumes them yet; mocks untouched.
+- The other 9 bridge records move the same way, page by page, as
+  their screens adopt them — no big-bang move.
+
+Tests: 4 new (domain record serde round-trip + payment-field absence;
+page names/content variants; bridge record rides `PageContent`
+unchanged; watch has no fees/notices row and refuses by name).
+Counts at increment end (local cargo, parallel cache-I/O and
+erp-proto work landing concurrently — recheck before quoting):
+`vmate-core` 389 baseline → **405 passed, 1 ignored** (2 of the +16
+are this increment's; the rest parallel cache-I/O), `vmate-domain`
+222 → **224 passed** (+2 here). `cargo check -p vmate-ffi` clean
+(boltffi types compile); clippy/fmt results in the increment report.
+
+### Kotlin wiring checklist (exact, for the screen increment)
+
+Prerequisite: watch row above (cache read at minimum, so demo/real
+envelopes can feed the screens before transport exists).
+
+1. Bindings: nothing to hand-write — regen in CI emits `ErpFees`,
+   `ErpFeeRow`, `ErpFeeInstallment`, `ErpNotices`, `ErpNotice`,
+   `PageId.Fees/Notices`, `PageContent.Fees/Notices` in
+   `mitaoemate.core`. Verify `--deny-skipped` stayed green (a skipped
+   type would mean a field boltffi cannot carry).
+2. Fees screen (`features/fees/.../FeesFeature.kt` currently
+   `FeesScreen()` defaulting to `mockFees`): take
+   `val page = rememberPage<ErpFees>(PageId.Fees)` and render
+   `PageState` (Loading/Failed/Ready) like AttendanceScreen; delete
+   `mockFees` + `FeesData.isDemo` path only when Ready data can
+   actually arrive (demo bundle seeding envelopes is gap 2), else the
+   demo account loses its labelled demo screen for nothing.
+   - **Unit decision, do not silently convert:** `ErpFees` amounts
+     are paise (`Long`); Kotlin `FeesData`/`FeeHead` amounts are
+     whole rupees. Either move `FeesData` to paise end-to-end
+     (preferred; update `FeesMathsTest`) or convert with explicit
+     remainder handling — never `paise / 100` truncation.
+   - Field mapping: `rows[]` → heads (`category`→name,
+     `appliedPaise`/`paidPaise`; `excessPaise`/`outstandingPaise`
+     have no `FeeHead` slot today — screen either shows them or the
+     record keeps them unshown, a design call), `installments[]` → `FeeInstalment` (`label`/
+     `dueDate`/`payablePaise`/`finePaise` are nullable in Rust,
+     non-null in Kotlin — absent stays absent, never invented;
+     `paid` has no Rust field: derive only from a printed rule, do
+     not guess), `isCleared`/`nextDueDate`/`outstandingPaise` replace the
+     Kotlin-side `allPaid`/`nextDue` recomputation (Rust already
+     resolved them; Kotlin renders, never recomputes).
+   - Read-only stays absolute: no pay button/link/hand-off added in
+     wiring, whatever the ERP page offers.
+3. Notices screen (`NoticesFeature.kt` → `NoticesScreen()` mock):
+   `rememberPage<ErpNotices>(PageId.Notices)`, same PageState
+   rendering; delete `mockNotices` under the same demo-seeding
+   condition as fees, keeping the `visibleNotices` demo gate until
+   then.
+   - Field mapping: `ErpNotice.id/date/category/body/source/
+     expiresOn` are nullable, Kotlin `Notice` fields are non-null
+     (`body: List<String>`, `group` derived from date) — mapping
+     must keep absent absent (empty body list, no invented date/
+     category; blank-id synthetic-id rule in `visibleNotices`
+     already covers `id = null`). `hasAttachment`/
+     `attachmentLabel`/`attachmentUrl` → `attachment` label only;
+     the URL is plain public https or absent, never a session href.
+     `unread` stays local read-state, not an ERP field.
+4. Per screen, in the same change: mock file deleted, its tests
+   re-pointed at the record mapping, demo label only where demo data
+   can still appear, and an app build watched green before the next
+   screen (bindings regen is CI-only; there is no local Android SDK
+   check).
+
+## Implemented: MCP cache-backed reader + proto shape completions (22 Dec 2026)
+
+- **MCP cache-backed done**: `rust/mmate-mcp/src/cache_core.rs`
+  (`CacheCore`, wired in `main.rs` as the real data path) reads the
+  same `erp_bridge` envelope files read-only — never writes/creates/
+  deletes a cache file, absent/corrupt/wrong-schema cache is a
+  structured `cache_unavailable` error (never mock, never invented
+  zeros), freshness/stale from the envelope stamp (merged tools stamp
+  the oldest input), whitelist output (profile redacted, notice
+  attachment URL withheld, credential/payment-shaped extras dropped),
+  demo namespace labelled `source: mock` + `demo: true`. No network,
+  no login, no credentials; hosted/remote stays D3-gated. Fees
+  read-only, no payment/write surface.
+- **Attendance percent split done**: `ErpAttendanceCourse` carries
+  `erp_percent` (ERP-printed, the badge figure) apart from
+  `computed_percent` (app-derived, labelled extras only) — bridge
+  increment 1 above; summary boxes verbatim, planner verdicts still
+  withheld while the OD rule is unmeasured.
+- **Results summaries — proto done, bridge gap**: `erp-proto`
+  `ResultData.summaries: Vec<ResultSummary>` parses the real Result
+  Details per-semester summary rows (registered/failed courses,
+  registered/earned credits, SGPA/CGPA per semester), with top-level
+  `sgpa`/`cgpa` mirroring the last row. The bridge record
+  `ErpResults` does **not** yet carry `summaries` (only the mirrored
+  sgpa/cgpa + course rows, `schema_verified: false`) — carrying them
+  is gap 3 below, not done.
+- **Fees receipt/cancelled — proto done, bridge gap**: `erp-proto`
+  fee rows carry `receipt_date` / `receipt_no` / `cancelled`
+  (`is_cancelled()`; ledger sums and cleared-verdict already exclude
+  cancelled rows). The FFI record `ErpFeeRow` does **not** yet carry
+  receipt/cancelled fields, so screens cannot show receipt rows or a
+  cancelled marker — gap 3 below, not done. (Receipt No is a link on
+  the real page; the href is session-shaped and must never be cached
+  or shown as a URL — display text only.)
+
+## Gap list (in dependency order) — exact remaining, 22 Dec 2026
+
+1. **FFI + screens increment** — Rust side for fees/notices done
+   (FFI increment above: domain records + `boltffi::data`,
+   `PageId`/`PageContent` variants, `payload()` lines). Remaining:
+   watch cache/fetch rows (needs gap 2/4), `rememberPage` screen
+   wiring + mock deletion per the Kotlin checklist above, then the
+   other 9 records page by page. Blocked only on a build slot and
+   gaps 2/4, not on any decision.
+2. **Sync sweep driving** — the sweep itself is done: it landed in
+   `rust/vmate-core/src/erp_bridge/sweep.rs`: pure TTL/term/popup
+   planner over `pagespec::each()` (22 active pages, `hostel_fees` and
+   the three no-real-page specs
+   never planned/fetched), executor over an `ErpTransport` seam
+   (mock transport in tests today; Phase F supplies the session
+   transport) driving `cache_io::ingest_and_store` per page, one
+   generation per sweep (derived `max(existing)+1` unless supplied),
+   per-page failure isolation (auth-class failures abort instead of
+   replaying into a dead session), drift keeping the good cache via
+   the ingest seam, and change-inbox diffs (attendance percent moves,
+   new notices; first fetch primes). `Core::erp_sweep` is the wired
+   entry point (identity gate + per-operation `erp_cache` lock,
+   gate re-checked per operation so sign-out mid-sweep cannot
+   resurrect the cache; `erp_namespace_allowed` widened to
+   `pub(crate)` for it). Cache file I/O under it is likewise done
+   (increment 3 above). Remaining wiring only: scheduling/watch
+   driving the sweep, a real `ErpTransport` (gap 4; mock in tests
+   today), persisting `InboxChange`s into the app change inbox, and
+   demo-bundle seeding of demo-namespace envelopes so demo mode
+   exercises the real read path.
+3. **Domain records for the remaining active pages** — of the 22
+   active pages, records exist for 11 (attendance, timetable, fees,
+   notices, internal marks + detail, results, exam schedule,
+   holidays, placements, course registered, profile). Still missing:
+   dashboard, attendance history, exam registration, admit card,
+   student detail, OD records, assignments, mentor, feedback,
+   grievance history. Plus two record completions on existing pages:
+   `ErpResults.summaries` and `ErpFeeRow` receipt/cancelled (proto
+   done, bridge drops them — see increment 4 above).
+   `marks_details`/`disciplinary`/`revaluation_details` need no
+   record: disabled, no real page (delete-vs-keep is Kunal's call).
+4. **Transport/session** — `erp-client` crate + login/menu/write seams
+   exist (22 Dec), but real login stays hard-disabled
+   (`REAL_ERP_LOGIN_ENABLED = false`), captcha calibration is pending
+   (`AUTO_CAPTCHA_CALIBRATED = false`, manual fallback meanwhile), and
+   uncaptured request builders still return `ReconPending` page by
+   page. Remaining: login-mechanics verification, label→href
+   discovery against the real menu, builders un-stubbed per captured
+   page. Needs a student-present capture session; credentials never
+   in repo/chat.
 5. **Real-layout parser extraction** — mock `data-*` scanning replaced
    per page as redacted captures land; typed outputs unchanged.
-6. **MCP alignment** — `mmate-mcp` mirrors erp-proto types; point it at
-   the same domain records once FFI shapes settle, fees read-only.
+   Assumption audit (`docs/REAL-STRUCTURE-ASSUMPTIONS.md`): 19/158
+   confirmed, 45 contradicted (parser-fix pending), 94 unverified —
+   no parser is fully real-verified yet, so this gap is the bulk of
+   the remaining data-layer risk, not a tail item.
+6. **MCP alignment (mostly done)** — cache-backed reader landed
+   (increment 4 above) over the same envelopes/registry, fees
+   read-only. Remaining: only shape-following as bridge records
+   complete (results summaries, fees receipt/cancelled) if MCP
+   should expose them — a whitelist decision per field, not a
+   re-architecture; hosted/remote MCP stays D3-gated, write tools
+   stay off-by-default future work (PLAN §9P).
 
 ## Pending decisions (flag-only, not decided here)
 
@@ -213,3 +450,7 @@ app build, no ERP login.
 - OD-counts-as-present rule, instalment/hostel-fee read source, SGPA
   schema: capture questions (`docs/ERP-DATA-LAYER.md`), not decisions;
   the bridge withholds planner verdicts until measured.
+- **Disabled-spec delete-vs-keep** (`marks_details` / `disciplinary` /
+  `revaluation_details` parsers+specs for pages that do not exist in
+  the real ERP): flagged, Kunal's call; disabled and unvisited either
+  way until he decides.

@@ -1020,34 +1020,28 @@
           "year": "2026-27",
           "semester": "Semester 3",
           "category": "Tuition fee",
-          "total_paise": 15000000,
+          "applied_paise": 15000000,
           "paid_paise": 10000000,
-          "balance_paise": 5000000,
-          "concession_paise": 0,
-          "refund_paise": 0,
-          "total_due_paise": 5000000
+          "excess_paise": 0,
+          "outstanding_paise": 5000000
         },
         {
           "year": "2026-27",
           "semester": "Semester 3",
           "category": "Development fee",
-          "total_paise": 2000000,
+          "applied_paise": 2000000,
           "paid_paise": 1500000,
-          "balance_paise": 500000,
-          "concession_paise": 0,
-          "refund_paise": 0,
-          "total_due_paise": 500000
+          "excess_paise": 0,
+          "outstanding_paise": 500000
         },
         {
           "year": "2026-27",
           "semester": "Semester 3",
           "category": "Exam and other fees",
-          "total_paise": 1000000,
+          "applied_paise": 1000000,
           "paid_paise": 500000,
-          "balance_paise": 500000,
-          "concession_paise": 0,
-          "refund_paise": 0,
-          "total_due_paise": 500000
+          "excess_paise": 0,
+          "outstanding_paise": 500000
         }
       ],
       "installments": [

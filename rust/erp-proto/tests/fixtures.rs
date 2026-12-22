@@ -4,7 +4,10 @@
 //! redacted captures replace the mock extraction.
 
 use erp_proto::error::ErpError;
-use erp_proto::pagespec::{self, MENU_SECTIONS, Query, STUDENT_COMPLETE_DETAIL_TABS};
+use erp_proto::pagespec::{
+    self, DASHBOARD_WIDGETS, MENU_SECTIONS, Query, REAL_MENU_STRUCTURE,
+    STUDENT_COMPLETE_DETAIL_TABS,
+};
 use erp_proto::parsers::{
     admit_card, assignments, attendance, attendance_history, course_registered, dashboard,
     disciplinary, exam_registration, exam_schedule, feedback, fees, grievance_history, holidays,
@@ -71,7 +74,7 @@ fn attendance_fixture_parses_verified_columns() {
     assert_eq!(first.course_type, CourseType::Theory);
     assert_eq!(first.classes_total, 40);
     assert_eq!(first.classes_absent, 5);
-    assert_eq!(first.classes_od, 1);
+    assert_eq!(first.classes_od, Some(1));
     assert_eq!(first.percent(), Some(85.0)); // ERP-printed value wins
     assert_eq!(first.skippable(ATTENDANCE_THRESHOLD_PERCENT), 5);
     assert!(first.history.is_empty()); // popup grain, not this table
@@ -132,7 +135,7 @@ fn internal_marks_course_table_and_component_popup() {
         NOW,
     )
     .expect("mock internal marks detail parses");
-    assert_eq!(detail.course_code, "MOCK301");
+    assert_eq!(detail.course_code, "2301301T");
     assert_eq!(detail.components.len(), 3);
     assert_eq!(detail.components[0].assessment_type, "Mock Assessment 1");
     assert_eq!(detail.components[0].obtained, Some(8.0));
@@ -171,15 +174,14 @@ fn fees_fixture_parses_exact_columns_in_paise() {
     assert_eq!(row.year, "2026-27");
     assert_eq!(row.semester.as_deref(), Some("Sem 5"));
     assert_eq!(row.category, "Mock Tuition Fee");
-    assert_eq!(row.total_paise, 11_000_000);
+    assert_eq!(row.applied_paise, 11_000_000);
     assert_eq!(row.paid_paise, 5_500_000);
-    assert_eq!(row.balance_paise, 5_500_000);
-    assert_eq!(row.concession_paise, 0);
-    assert_eq!(row.refund_paise, 0);
-    assert_eq!(row.total_due_paise, 5_500_000);
-    assert_eq!(data.rows[1].concession_paise, 100_000);
-    assert_eq!(data.balance_paise(), 6_000_000); // sum of printed balances
-    assert_eq!(data.total_due_paise(), 5_900_000);
+    assert_eq!(row.excess_paise, 0);
+    assert_eq!(row.outstanding_paise, 5_500_000);
+    assert_eq!(data.rows[1].excess_paise, 0);
+    assert_eq!(data.rows[1].outstanding_paise, 500_000);
+    // Derived sum of the printed Outstanding column (no ERP summary).
+    assert_eq!(data.outstanding_paise(), 6_000_000);
     assert!(!data.is_cleared());
     assert_eq!(data.installments.len(), 2);
     assert_eq!(data.installments[0].due_date.as_deref(), Some("2027-01-15"));
@@ -207,10 +209,9 @@ fn notices_carry_view_attachment() {
     assert_eq!(data.notices[0].id.as_deref(), Some("mock-n1"));
     let attachment = data.notices[0].attachment.as_ref().expect("attachment");
     assert_eq!(attachment.label.as_deref(), Some("View Attachment"));
-    assert_eq!(
-        attachment.url.as_deref(),
-        Some("https://example.invalid/mock-notice-attachment")
-    );
+    // Attachment URLs are never stored, public-looking or not: only
+    // the label survives, the host re-discovers the target live.
+    assert_eq!(attachment.url, None);
     assert_eq!(data.notices[1].attachment, None);
     assert_eq!(data.notices[1].id, None);
 }
@@ -291,7 +292,12 @@ fn profile_and_student_detail_parse() {
     let titles: Vec<&str> = detail.sections.iter().map(|s| s.title.as_str()).collect();
     assert_eq!(
         titles,
-        vec!["Student Info", "Personal", "Address", "Qualification"]
+        vec![
+            "Personal Details",
+            "Parents Details",
+            "Address Details",
+            "Previous Education",
+        ]
     );
     assert_eq!(detail.sections[0].get("PRN"), Some("MOCK0000001"));
 }
@@ -409,7 +415,7 @@ fn unrecognised_layout_is_a_typed_error_never_empty() {
 }
 
 #[test]
-fn registry_has_25_unique_pages() {
+fn registry_has_22_unique_pages() {
     let names = pagespec::names();
     assert_eq!(
         names,
@@ -420,7 +426,6 @@ fn registry_has_25_unique_pages() {
             "timetable",
             "internal_marks",
             "internal_marks_detail",
-            "marks_details",
             "results",
             "fees",
             "notices",
@@ -437,8 +442,6 @@ fn registry_has_25_unique_pages() {
             "mentor",
             "feedback",
             "grievance_history",
-            "disciplinary",
-            "revaluation_details",
         ]
     );
     let mut sorted = names.clone();
@@ -448,52 +451,101 @@ fn registry_has_25_unique_pages() {
 }
 
 #[test]
-fn menu_and_tab_labels_are_the_recon_vocabulary() {
-    // Exact labels are the navigation contract (label -> encrypted href
-    // discovery); a typo here breaks discovery, so pin them.
-    let sections: Vec<&str> = MENU_SECTIONS.iter().map(|(s, _)| *s).collect();
-    assert_eq!(sections, vec!["Academic", "Examination", "Administration"]);
-    let academic = MENU_SECTIONS[0].1;
+fn menu_and_tab_labels_are_the_real_vocabulary() {
+    // Exact labels/order are the navigation contract (label ->
+    // encrypted href discovery); a typo here breaks discovery, so
+    // pin the real check (22 Dec 2026) verbatim.
+    let paths: Vec<(&str, &str)> = REAL_MENU_STRUCTURE
+        .iter()
+        .map(|(section, subsection, _)| (*section, *subsection))
+        .collect();
     assert_eq!(
-        academic,
+        paths,
+        vec![
+            ("Academic", "Student Related"),
+            ("Academic", "FeedBack"),
+            ("Academic", "Attendance Management"),
+            ("Examination", "Student Related"),
+            ("Administration", "Grievance Redressal"),
+        ]
+    );
+    // Academic > Student Related: all 20 items, exact order,
+    // payment items in their real positions.
+    assert_eq!(
+        REAL_MENU_STRUCTURE[0].2,
         [
+            "Online Payment",
+            "Payment History",
+            "My Time Table",
             "Student Complete Detail",
-            "Student Information",
-            "Course Registration",
-            "Student Feedback Form",
-            "OD Apply",
+            "Apply for Bonafide Certificate",
+            "Apply for Exam Fees",
+            "Assignment Upload",
+            "Student Elective Registration",
+            "Student Attendance Details",
+            "Document Upload",
+            "Apply for Scholarship",
+            "Scholarship Registration",
+            "Student Course Registration",
+            "Student Course Feedback",
+            "Apply for Branch Change",
+            "Assignment Marks",
+            "Course Pre-Requisite",
+            "Exam Time Table",
+            "Syllabus Coverage Status",
+            "Hostel Leave Apply",
         ]
         .as_slice()
     );
+    assert_eq!(REAL_MENU_STRUCTURE[0].2.len(), 20);
+    assert_eq!(REAL_MENU_STRUCTURE[1].2, ["Feedback Submission"].as_slice());
+    assert_eq!(REAL_MENU_STRUCTURE[2].2, ["OD Apply by Student"].as_slice());
     assert_eq!(
-        MENU_SECTIONS[1].1,
+        REAL_MENU_STRUCTURE[3].2,
         [
-            "Revaluation Form",
-            "Backlog Registration",
-            "Re-Medial Registration",
             "EXAM REGISTRATION",
-            "Admit Card",
+            "ADMIT CARD",
+            "Download Grade Card",
+            "Improvement Exam Registration",
+            "Student Exam TimeTable",
         ]
         .as_slice()
     );
-    assert_eq!(MENU_SECTIONS[2].1, ["Grievance Redressal"].as_slice());
-    // Payment items: known-but-excluded (Kunal: no payment in the app).
-    // Recognised for menu drift detection, never in the navigable menu.
+    assert_eq!(REAL_MENU_STRUCTURE[4].2, ["Transaction"].as_slice());
+    // Navigable vocabulary = real structure minus the excluded
+    // payment items, order preserved (17 of the 20 Student Related
+    // items; every other subsection unchanged).
+    assert_eq!(MENU_SECTIONS.len(), REAL_MENU_STRUCTURE.len());
+    for ((section, subsection, items), (real_section, real_subsection, real_items)) in
+        MENU_SECTIONS.iter().zip(REAL_MENU_STRUCTURE.iter())
+    {
+        assert_eq!((section, subsection), (real_section, real_subsection));
+        let expected: Vec<&str> = real_items
+            .iter()
+            .copied()
+            .filter(|item| !pagespec::is_excluded_menu_label(section, item))
+            .collect();
+        assert_eq!(*items, expected.as_slice(), "{section} > {subsection}");
+    }
+    assert_eq!(MENU_SECTIONS[0].2.len(), 17);
+    // Payment items: known-but-excluded (Kunal: no payment in the
+    // app), exact real labels in menu order, never navigable.
     assert_eq!(
         pagespec::EXCLUDED_MENU_LABELS,
         [
-            ("Academic", "Online Payment"),
-            ("Academic", "Online Payment Hostel"),
+            ("Academic", "Student Related", "Online Payment"),
+            ("Academic", "Student Related", "Payment History"),
+            ("Academic", "Student Related", "Apply for Exam Fees"),
         ]
         .as_slice()
     );
-    for &(section, label) in pagespec::EXCLUDED_MENU_LABELS {
+    for &(section, subsection, label) in pagespec::EXCLUDED_MENU_LABELS {
         assert!(pagespec::is_excluded_menu_label(section, label));
         let items = MENU_SECTIONS
             .iter()
-            .find(|(s, _)| *s == section)
-            .map(|(_, items)| *items)
-            .expect("excluded label's section is known");
+            .find(|(s, sub, _)| *s == section && *sub == subsection)
+            .map(|(_, _, items)| *items)
+            .expect("excluded label's path is known");
         assert!(
             !items.contains(&label),
             "excluded label must not be navigable: {label}"
@@ -503,17 +555,53 @@ fn menu_and_tab_labels_are_the_recon_vocabulary() {
         "Academic",
         "Student Complete Detail"
     ));
-    assert_eq!(STUDENT_COMPLETE_DETAIL_TABS.len(), 13);
-    assert!(STUDENT_COMPLETE_DETAIL_TABS.contains(&"Attendance Details"));
-    assert!(STUDENT_COMPLETE_DETAIL_TABS.contains(&"Mentor-Mentee"));
-    // No library/mess/transport exists in this ERP.
-    for (_, items) in MENU_SECTIONS {
+    // Student Complete Detail tabs: the real 11, exact order.
+    assert_eq!(
+        STUDENT_COMPLETE_DETAIL_TABS,
+        [
+            "Personal Details",
+            "Parents Details",
+            "Fees Details",
+            "Course Registered",
+            "Attendance Details",
+            "Address Details",
+            "Result Details",
+            "Previous Education",
+            "Educational Gap",
+            "Internal Marks",
+            "Mentor-Mentee",
+        ]
+        .as_slice()
+    );
+    // Dashboard widgets in real order (Attendance twice: summary
+    // card + subject table). Notices are a widget/modal, no menu.
+    assert_eq!(
+        DASHBOARD_WIDGETS,
+        [
+            "Institute Details",
+            "Attendance",
+            "Assignments",
+            "Announcement",
+            "Notifications",
+            "Today's Time Table",
+            "Class Time Table",
+            "Attendance",
+            "Exam Time Table",
+            "Placement Details",
+            "Holiday Details",
+            "Notice/News",
+        ]
+        .as_slice()
+    );
+    // No library/mess/transport/notices menu exists in this ERP.
+    for (_, _, items) in MENU_SECTIONS {
         for item in *items {
             let lower = item.to_ascii_lowercase();
             assert!(
                 !lower.contains("library")
                     && !lower.contains("mess")
-                    && !lower.contains("transport"),
+                    && !lower.contains("transport")
+                    && !lower.contains("notice"),
                 "unexpected menu item: {item}"
             );
         }
@@ -522,8 +610,10 @@ fn menu_and_tab_labels_are_the_recon_vocabulary() {
 
 #[test]
 fn nav_specs_point_at_real_labels() {
-    // Every menu/tab label a NavSpec names must exist in the recon
-    // vocabulary, so discovery can never chase a label the ERP lacks.
+    // Every menu path / tab / widget a NavSpec names must exist in
+    // the real vocabulary, so discovery can never chase a label the
+    // ERP lacks (the invented Student Information / Student Info /
+    // Marks Details routes are gone or flagged disabled).
     struct Check;
     impl pagespec::Visit for Check {
         fn page<T: serde::Serialize + serde::de::DeserializeOwned + Send + 'static>(
@@ -532,6 +622,10 @@ fn nav_specs_point_at_real_labels() {
         ) {
             if let Some(label) = spec.nav.menu_label {
                 let section = spec.nav.menu_section.expect("menu label has section");
+                let subsection = spec
+                    .nav
+                    .menu_subsection
+                    .expect("menu label has subsection (full real path)");
                 assert!(
                     !pagespec::is_excluded_menu_label(section, label),
                     "{}: must never navigate to excluded label {label}",
@@ -539,12 +633,14 @@ fn nav_specs_point_at_real_labels() {
                 );
                 let items = MENU_SECTIONS
                     .iter()
-                    .find(|(s, _)| *s == section)
-                    .map(|(_, items)| *items)
-                    .expect("known menu section");
+                    .find(|(s, sub, _)| *s == section && *sub == subsection)
+                    .map(|(_, _, items)| *items)
+                    .unwrap_or_else(|| {
+                        panic!("{}: unknown menu path {section} > {subsection}", spec.name)
+                    });
                 assert!(
                     items.contains(&label),
-                    "{}: unknown menu label {label}",
+                    "{}: unknown menu label {section} > {subsection} > {label}",
                     spec.name
                 );
             }
@@ -554,8 +650,29 @@ fn nav_specs_point_at_real_labels() {
                     "{}: unknown tab {tab}",
                     spec.name
                 );
+                // Tab pages ride the Student Complete Detail menu item.
+                assert_eq!(spec.nav.menu_section, Some("Academic"), "{}", spec.name);
+                assert_eq!(
+                    spec.nav.menu_subsection,
+                    Some("Student Related"),
+                    "{}",
+                    spec.name
+                );
+                assert_eq!(
+                    spec.nav.menu_label,
+                    Some("Student Complete Detail"),
+                    "{}",
+                    spec.name
+                );
             }
-            // Exactly one primary route per page.
+            if let Some(widget) = spec.nav.dashboard_widget {
+                assert!(
+                    widget == "Dashboard" || DASHBOARD_WIDGETS.contains(&widget),
+                    "{}: unknown dashboard widget {widget}",
+                    spec.name
+                );
+            }
+            // Exactly one primary route per active page.
             let routes = [
                 spec.nav.menu_label.is_some() && spec.nav.tab_label.is_none(),
                 spec.nav.tab_label.is_some(),
@@ -569,18 +686,87 @@ fn nav_specs_point_at_real_labels() {
         }
     }
     pagespec::each(&mut Check);
-    // Hostel fees: read-only type/parser stay, spec disabled — no route
-    // (its only recon source was an excluded payment page) and not in
-    // the visited registry, so sync never fetches it.
-    let hostel = &pagespec::HOSTEL_FEES;
-    assert_eq!(hostel.nav.menu_section, None);
-    assert_eq!(hostel.nav.menu_label, None);
-    assert_eq!(hostel.nav.tab_label, None);
-    assert_eq!(hostel.nav.dashboard_widget, None);
-    assert_eq!(hostel.nav.popup_of, None);
-    assert!(!pagespec::names().contains(&"hostel_fees"));
+    // Flagged disabled specs: read-only type/parser stay, no route,
+    // not in the visited registry, builder refuses — the real
+    // menu/tabs have no such page, so nothing is invented.
+    for (name, nav) in [
+        ("hostel_fees", pagespec::HOSTEL_FEES.nav),
+        ("marks_details", pagespec::MARKS_DETAILS.nav),
+        ("disciplinary", pagespec::DISCIPLINARY.nav),
+        ("revaluation_details", pagespec::REVALUATION_DETAILS.nav),
+    ] {
+        assert_eq!(nav.menu_section, None, "{name}");
+        assert_eq!(nav.menu_subsection, None, "{name}");
+        assert_eq!(nav.menu_label, None, "{name}");
+        assert_eq!(nav.tab_label, None, "{name}");
+        assert_eq!(nav.dashboard_widget, None, "{name}");
+        assert_eq!(nav.popup_of, None, "{name}");
+        assert!(!pagespec::names().contains(&name), "{name} not visited");
+    }
+    for build in [
+        pagespec::MARKS_DETAILS.build_request,
+        pagespec::DISCIPLINARY.build_request,
+        pagespec::REVALUATION_DETAILS.build_request,
+    ] {
+        assert!(matches!(
+            build(&Query::NONE),
+            Err(ErpError::ConfigurationError(_))
+        ));
+    }
     // Academic fees route via the read-only Fees Details tab only.
     assert_eq!(pagespec::FEES.nav.tab_label, Some("Fees Details"));
+    // Exact real paths for the menu-routed pages.
+    assert_eq!(
+        (
+            pagespec::OD_RECORDS.nav.menu_section,
+            pagespec::OD_RECORDS.nav.menu_subsection,
+            pagespec::OD_RECORDS.nav.menu_label,
+        ),
+        (
+            Some("Academic"),
+            Some("Attendance Management"),
+            Some("OD Apply by Student"),
+        )
+    );
+    assert_eq!(
+        (
+            pagespec::FEEDBACK.nav.menu_section,
+            pagespec::FEEDBACK.nav.menu_subsection,
+            pagespec::FEEDBACK.nav.menu_label,
+        ),
+        (
+            Some("Academic"),
+            Some("FeedBack"),
+            Some("Feedback Submission")
+        )
+    );
+    assert_eq!(
+        (
+            pagespec::ADMIT_CARD.nav.menu_section,
+            pagespec::ADMIT_CARD.nav.menu_subsection,
+            pagespec::ADMIT_CARD.nav.menu_label,
+        ),
+        (
+            Some("Examination"),
+            Some("Student Related"),
+            Some("ADMIT CARD"),
+        )
+    );
+    assert_eq!(
+        (
+            pagespec::GRIEVANCE_HISTORY.nav.menu_section,
+            pagespec::GRIEVANCE_HISTORY.nav.menu_subsection,
+            pagespec::GRIEVANCE_HISTORY.nav.menu_label,
+        ),
+        (
+            Some("Administration"),
+            Some("Grievance Redressal"),
+            Some("Transaction"),
+        )
+    );
+    // Notices: dashboard widget only, no menu route.
+    assert_eq!(pagespec::NOTICES.nav.menu_label, None);
+    assert_eq!(pagespec::NOTICES.nav.dashboard_widget, Some("Notice/News"));
 }
 
 #[test]

@@ -45,6 +45,12 @@ pub(crate) struct Locks {
     pub(crate) changes: Mutex<Option<ChangeStore>>,
     /// Developer's demo recording.
     pub(crate) demo: Mutex<()>,
+    /// The ERP page cache (`erp-pages/`, `erp_bridge::cache_io`): one
+    /// read-modify-write or teardown at a time, so the generation
+    /// guard's check and the write it guards cannot interleave.
+    /// `forget_held` nests it inside `forwarding`; nothing nests the
+    /// reverse.
+    pub(crate) erp_cache: Mutex<()>,
     /// `regno_sharing.json`.
     #[cfg_attr(
         not(feature = "remote-server"),
@@ -118,6 +124,10 @@ impl Core {
             }
             _ => {}
         }
+        // The ERP cache (both namespaces) leaves with the student too,
+        // postcondition-verified inside; a no-op in demo preview,
+        // whose disk promise is that the real student's files stay.
+        self.erp_cache_teardown();
         self.shared.decoded.forget(&self.dir);
         if files.contains(&changes::FILE) {
             self.push_unseen();

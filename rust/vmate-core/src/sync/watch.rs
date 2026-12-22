@@ -158,6 +158,11 @@ fn row(page: &PageId) -> Option<&'static PageRow> {
         PageId::CoursePage => &ROWS[12],
         PageId::VacationOuting => &ROWS[13],
         PageId::CoursePageCourse { .. } => return None,
+        // ERP pages: no cache/fetch row until a row reads the bridge
+        // cache envelopes (docs/DATA-LAYER-BRIDGE.md gap list). The
+        // watch reads nothing and the fetch refuses, honestly, rather
+        // than serving mock or legacy-shaped data.
+        PageId::Fees | PageId::Notices => return None,
     })
 }
 
@@ -239,7 +244,7 @@ pub(crate) fn fetch_with_content(
     }
     let Some(row) = row(&page) else {
         return futures::future::ready(Err(CoreError::Other {
-            reason: "unknown page".into(),
+            reason: format!("page not wired yet: {}", page.name()),
         }))
         .boxed();
     };

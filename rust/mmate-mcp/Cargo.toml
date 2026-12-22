@@ -4,12 +4,19 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "MITAOE Mate MCP server skeleton: local stdio, read-only tools over a core-data trait (mock core; no network, no credentials, no payment tool ever)"
+description = "MITAOE Mate MCP server: local stdio, read-only tools over a core-data trait (cache-backed real core + labelled mock core; no network, no credentials, no payment tool ever)"
 
-# Deliberately minimal: JSON only. No HTTP client, no async runtime, no
-# credential store — this skeleton cannot reach the ERP or any network.
-# Hosting/remote transport is gate D3 (PLAN.md section 4e), undecided.
+# Deliberately minimal: JSON plus erp-proto, which is itself sans-I/O
+# (serde/thiserror only). The cache core uses only its page registry
+# (names, cache paths, schema versions, freshness TTLs), typed payload
+# shapes, provenance stamp and term key, so the MCP read path can never
+# drift from the app's cache format. No HTTP client, no async runtime,
+# no credential store in this crate, and no login/captcha/request/
+# payment code path is reachable from any tool: the core only reads
+# envelope files the app already synced. Hosting/remote transport is
+# gate D3 (PLAN.md section 4e), undecided and not built.
 [dependencies]
+erp-proto = { path = "../erp-proto" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

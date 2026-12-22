@@ -232,12 +232,12 @@ must not pre-empt it. Current state is stated as found on disk.
 | **Font** | Upstream proprietary font removed; system fallback in use; no Inter/Roboto Flex file in tree | Inter (OFL) vs Roboto Flex (Apache) vs keep system font, with licence text + metrics pass (PLAN F15) | Phase 1 design swap |
 | **Play in-app update** | Present today: `play:app-update` dep (`app/module.yaml`) + `app/src/mitaoemate/PlayUpdate.kt`, despite PLAN never-carry-over wording | Keep vs remove — explicit call, not an absence to assume either way (PLAN §7/F23) | Before distribution decision (D2) |
 | **Biometric gate for credential use** | No real ERP credential exists yet (demo-only); no biometric gate decision recorded | Gate credential use behind biometrics or not, and fallback UX (owner: Kunal, PLAN §7/F26) | Phase 2, before real ERP login ships |
-| **WebView payment navigation + OD apply** | In-app ERP browser (`features/vtop`) is out of navigation/demo-gated and its payment guard refuses payment pages; OD is records/mock surface, no verified apply flow | Whether manual WebView navigation that could reach payment pages is ever allowed, and v1 OD apply via WebView vs records-only (owner: Kunal, PLAN §4d) — payment-in-app itself is already decided NO | Before real ERP login / v1 scope freeze |
+| **WebView payment navigation** (OD apply decided 22 Dec, see log end) | In-app ERP browser (`features/vtop`) is out of navigation/demo-gated and its payment guard refuses payment pages; OD apply is now app-submit via form discovery (Kunal 22 Dec 09:05 IST), not WebView/records-only | Whether manual WebView navigation that could reach payment pages is ever allowed (owner: Kunal, PLAN §4d) — payment-in-app itself is already decided NO; OD apply route is settled | Before real ERP login / v1 scope freeze |
 | **Generic ERP portal link** | No pay/portal link in the fees surface; ARCHITECTURE §7.2 leaves only a generic portal link as Kunal's call, separate from the manual-WebView-navigation question above | Allow a generic (non-payment, no deep link to payment pages) portal link or none at all — fees stay read-only either way, payment-in-app is decided NO | Before real ERP login / v1 scope freeze (PLAN §4d) |
 | **Local-build machine** | No local Android SDK/cargo on this VM; CI-only iteration, device testing planned around the friend's phone + CI APKs (PLAN §8) | Whose machine (Kunal's laptop / the friend's / neither) provides a local SDK + device, or stay CI-only and keep pricing that honestly (owner: Kunal) | Before Phase 1 effort is re-baselined |
 | **Crate naming confirm** | `mmate-*` / `erp-*` naming in use for the new crates (`mmate-mcp`, `erp-proto`, `public-proto`); Decisions log records it as pending Kunal confirm before the Phase 2 rename | Confirm `mmate-*`/`erp-*` or pick another scheme before clean crates multiply under it | Before Phase 2 rename / new clean crates |
 | **Signing-key custody + ABI set** | `signing: enabled` with no keystore evidenced; `abiFilters: [arm64-v8a, armeabi-v7a]` (`app/module.yaml`), arm64-only debug CI is a Phase 0.5 mitigation candidate (PLAN §8/F31) | Who holds the release keystore (+ backup/rotation), and release ABI set with size numbers — not settled by D2 alone | With D2, before any signed release |
-| **Captcha handling** | Text captcha exists on the ERP login page; automated solving is ruled OUT (PLAN §5/F6, ERP-MECHANICS.md §5 option B needs Kunal's explicit reversal) and README/PLAN state manual captcha as the base case, but ERP-MECHANICS.md §5 still heads the choice "open decision" (manual entry vs WebView-login fallback, frequency/lockout/Remember-Me unmeasured) | Confirm manual-entry as decided (and WebView login as fallback only, never the presented normal flow) vs reopen; Phase 2 must supply captcha frequency, session lifetime and lockout behaviour either way — flagged here so the register and ERP-MECHANICS.md cannot drift | Phase 2, before real ERP login ships |
+| **Captcha handling** | DECIDED 22 Dec 08:20 IST (log end): auto first (max 1 auto attempt per login, confident+calibrated pre-fill, student reviews, submit on student tap), manual permanent fallback, no retry/lockout loop; calibration pending (`AUTO_CAPTCHA_CALIBRATED = false`, no real sample yet). Frequency/lockout/Remember-Me still unmeasured | No longer a manual-vs-auto decision. Remaining: calibration samples + enable bar, ToS/Play reading (F22) before shipping auto-fill, session/lockout measurement | Calibration + F22 before auto-fill ships; measurement before real login |
 | **Icon colour variants** | 5 variants present today (yellow default/orange/green/blue/white aliases + `icon_colors.xml`, hard-coded again in `AppIcon.kt` + splash styles, docs/BRANDING.md); PLAN F18 targets one variant for v1, variants returning post-v1 as a coupled change | Confirm F18's one-variant v1 cut (and which colourway survives) vs ship all 5 — recolouring any one of the three coupled places alone breaks splash-exit icon detection | Phase 1 / v1 scope freeze |
 | **Lifecycle register L1–L10** | docs/LIFECYCLE.md §11 holds its own open register (rollover confirm, CGPA rule, remote-config/telemetry, multi-account, alumni, successor/runbook, …); only D2 overlaps the table above | Each L-item needs its named owner/evidence by its stated gate; this row only flags that the register exists so it is not lost between docs | Per LIFECYCLE §11 gates |
 
@@ -452,3 +452,103 @@ consent/OTP gated-not-stripped (2 blocker/6 major/7 minor) -> re-loop.
   later auto-solve attempt is a separate, later step needing its own
   go-ahead — do not build it into the first login flow.
 - Payment permanently out, fees read-only (unchanged).
+
+## Kunal activation: auto-captcha laga do (22 Dec 2026, 08:20 IST)
+- Kunal reversed the 08:08 sequencing 12 minutes later: *"login me AUTO
+  CAPTCHA laga do"* — the earlier "bana ke rakho" prep
+  (docs/CAPTCHA-AUTO-SOLVE-PREP.md, docs/AUTO-CAPTCHA-PREP.md) is activated.
+  This supersedes "auto-solve baad me" above; manual entry remains the
+  permanent fallback, not the only flow.
+- Wired same morning: `AUTO_CAPTCHA_ENABLED = true`;
+  `rust/erp-proto/src/login_flow.rs` runs the solver first, once per
+  challenge image, pre-fills only a confident calibrated answer for the
+  student to review/edit, otherwise manual entry; max 1 auto attempt per
+  login, wrong auto answer disables auto-fill for that login session, no
+  retry loop/challenge-farming, submission only on the student's tap
+  through `AttemptGate` (one permit = one POST). Template-classifier
+  pipeline (otsu/binarize/segments/normalize/nearest-template, confidence =
+  min over cells) + train/evaluate harness built and tested on a synthetic
+  captcha generator only. Kotlin captcha field + auto status wired in
+  `features/login` behind `REAL_ERP_LOGIN_ENABLED = false`.
+- Honest blocker, unchanged by the activation: **no real ERP captcha sample
+  has been captured** (format/length/charset/noise unknown), so accuracy is
+  unmeasured, `AUTO_CAPTCHA_CALIBRATED = false`, the shipped solver has zero
+  templates and declines, and every challenge falls back to manual. Real
+  ERP login also stays hard-disabled/demo-only until the erp-client login
+  dance exists. Calibration = consented labelled samples (≥200) meeting the
+  enable bar (≥95% exact-match, ≥99% submitted accuracy), then flip the
+  calibration constant + open the Kotlin gate — a data step, not a redesign.
+  ToS/Play reading (F22) still owed before shipping auto-fill to students.
+- No ERP login attempted, no credentials used, payment permanently out.
+
+## Kunal decisions: real structure + write actions (22 Dec 2026, integrator sync)
+
+- **Assumption order + real structure analysis (08:53 IST):** no work on
+  assumptions — parsers must match real ERP structure.
+  `docs/REAL-STRUCTURE-ANALYSIS-22DEC.md` is the seen-structure record
+  (read-only check, nothing submitted/changed/paid, no personal details
+  recorded); `docs/REAL-STRUCTURE-ASSUMPTIONS.md` is the audit against
+  it: 158 checkboxes, **19 confirmed / 45 contradicted (parser-fix
+  pending) / 94 unverified, 0/26 parsers fully real-verified**. Tick
+  only on real-structure evidence; dual-shape pages (attendance /
+  internal marks / fees — earlier check vs 22 Dec tab) keep both
+  records until the page each shape belongs to is verified.
+- **Menu 20+5:** `Academic > Student Related` = 20 items,
+  `Examination > Student Related` = 5, plus 3 singles
+  (`Academic > FeedBack > Feedback Submission`,
+  `Academic > Attendance Management > OD Apply by Student`,
+  `Administration > Grievance Redressal > Transaction`) = 28 real
+  items; 3 payment items (`Online Payment`, `Payment History`,
+  `Apply for Exam Fees`) excluded-only, never resolved/navigated, so
+  25 navigable labels (`REAL_MENU_STRUCTURE` vs `MENU_SECTIONS` in
+  `pagespec.rs`). Section headings are never stored as hrefs (a
+  section click jumps to its first child — `Student Related` →
+  `Online Payment`). Student Complete Detail = **11 tabs**, notices
+  have no menu (dashboard Notice/News widget/modal only), no
+  library/mess/transport module.
+- **Registry 22 active pages:** `pagespec::each()` visits 22 pages.
+  `marks_details` / `disciplinary` / `revaluation_details` are
+  **disabled because no such real tab/menu exists** (not "pending
+  capture"), as is `hostel_fees` (no verified non-payment source).
+  Disabled = unvisited, never fetched. **Decision flag, Kunal's call:
+  delete-vs-keep** the three no-real-page specs+parsers — not decided
+  here, nobody deletes or revives them on drift.
+- **OD apply: app-se submit clear (09:05 IST).** OD application submits
+  for real from the app — not WebView-only, not records-only. Built on
+  form discovery (`rust/erp-client/src/od_apply.rs`,
+  `docs/OD-APPLY-CAPTURE-CHECKLIST.md`): served form discovered
+  verbatim (no hardcoded field/option/date-format/success wording),
+  unknown required field blocks loudly, one confirmation = one POST,
+  unknown outcome never retried, demo submit disabled. Form fields
+  were not captured in recon — capture checklist still owed, and
+  **no test/capture ever submits a real application**.
+- **Write actions generally:** same pattern for every write seam
+  (bonafide, document upload, scholarship apply+registration, branch
+  change, feedback, grievance, hostel leave, exam/improvement/course
+  registration, assignment upload — per-action capture docs in
+  `docs/*-WRITE*.md` / `docs/WRITE-ACTIONS-CAPTURE-22DEC.md`):
+  form-discovery verbatim → student fills → confirmation summary shows
+  exact payload → one confirmation = one POST (double-submit
+  type-impossible) → honest outcome (unverified wording is never
+  claimed success; unknown outcome = check ERP, never auto-retry) →
+  read-back. **Asli submit sirf Kunal ke order pe** — agents build and
+  mock-test the seam; a real submission against the ERP happens only
+  on Kunal's explicit order for that action. Payment-adjacent labels
+  (`Apply for Exam Fees` included) are excluded compile-time/
+  fail-closed; payment never, fees read-only (unchanged).
+- **Profile photo pattern seam (08:59 IST):** app shows the student's
+  own ERP photo after login. No photo element was captured, so this is
+  a seam, not a fetch: `erp-proto` records only `PhotoPattern`
+  shape-class metadata for the one unambiguous candidate (photo label
+  signal; zero/several candidates → `None`, placeholder — never a logo
+  shown as the student), never the src/photo/personal value; the live
+  fetch seam (`erp-client::fetch_profile_photo`) stays gated until
+  the §26 photo checklist in `docs/REAL-STRUCTURE-ASSUMPTIONS.md` is
+  ticked against real structure (which page/tab, label token, src
+  pattern class, size class).
+- Data-layer state synced in `docs/DATA-LAYER-BRIDGE.md`: FFI
+  fees/notices done, cache I/O done, sync sweep done (driving/
+  transport/inbox-persistence left), MCP cache-backed done, attendance
+  `erp_percent`/`computed_percent` split done; results summaries and
+  fees receipt/cancelled are proto-done but not yet in bridge records
+  — exact remaining gaps are that doc's gap list, not this log.

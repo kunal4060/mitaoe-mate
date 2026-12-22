@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.BellRing
 import com.composables.icons.lucide.CircleCheck
 import com.composables.icons.lucide.Clock
-import com.composables.icons.lucide.History
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Wallet
 import mitaoemate.data.istDay
@@ -37,7 +36,6 @@ import mitaoemate.ui.StatusChip
 import mitaoemate.ui.Surface
 import mitaoemate.ui.ThemeBadge
 import mitaoemate.ui.TrailingValue
-import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.heroCookie
 import mitaoemate.ui.nums
 import mitaoemate.ui.rememberNow
@@ -45,22 +43,26 @@ import mitaoemate.ui.system.BadgeRole
 import mitaoemate.ui.system.SurfaceRole
 
 /**
- * Fees, read-only (docs/SCREENS.md #18): hero due amount, total/paid/balance, fee heads
- * and instalments. Deliberately no pay button and no pay or portal link — payment
- * happens outside the app. [data] is mock until ERP sync lands and is labelled demo
- * data at the top of the screen whenever [FeesData.isDemo]. The due-date reminder row
- * is an honest disabled state: no notification is scheduled until ERP sync and local
- * notifications are wired, so it never claims a reminder will arrive.
+ * Fees, read-only (docs/SCREENS.md #18): the bridge record rendered
+ * as printed — Applied / Paid / Excess / Outstanding Amount per row,
+ * grouped by printed year/semester, instalments with no invented
+ * paid state. Deliberately no pay button and no pay or portal link —
+ * payment happens outside the app. [data] is the labelled demo bundle
+ * until the FFI watch row lands; then only the source changes
+ * (`rememberPage<ErpFees>` through the same adapter). The due-date
+ * reminder row is an honest disabled state: no notification is
+ * scheduled until ERP sync and local notifications are wired, so it
+ * never claims a reminder will arrive.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun FeesScreen(data: FeesData = mockFees) {
+fun FeesScreen(data: FeesData = demoFees) {
     val tones = AppTheme.tones
     val now by rememberNow()
     val today = istDay(now)
-    // Empty only when ERP printed nothing at all: instalments/previous years without fee
-    // heads are still fee details and must not be hidden behind the empty state.
-    if (data.heads.isEmpty() && data.instalments.isEmpty() && data.previousYears.isEmpty()) {
+    // Empty only when ERP printed nothing at all: instalments without
+    // fee rows are still fee details and must not hide behind it.
+    if (data.rows.isEmpty() && data.instalments.isEmpty()) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (data.isDemo) {
                 DemoDataLabel(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp))
@@ -74,223 +76,256 @@ fun FeesScreen(data: FeesData = mockFees) {
         }
         return
     }
-    // Overpayment (negative balance) is settled-with-credit, not a negative amount "due".
-    // Per-head/instalment, never netted (see FeesData.allPaid).
-    val allPaid = data.allPaid
-    val nextDue = if (allPaid) null else data.nextDue
-    val overdue = nextDue?.let { feeDueDay(it.dueDate)?.let { due -> due < today } } == true
-    LazyColumn(
-        Modifier.fillMaxSize().testTag("fees.list"),
-        contentPadding = PaddingValues(bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
-    ) {
-        if (data.isDemo) item("fees.demo_label") {
+    // Bridge verdicts, rendered as resolved: cleared is per-row and
+    // never netted, so an excess on one row cannot mask another
+    // row's outstanding amount here either.
+    val cleared = data.isCleared
+    val nextDueDate = if (cleared) null else data.nextDueDate?.trim()?.takeIf { it.isNotEmpty() }
+    val overdue = nextDueDate?.let { feeDueDay(it)?.let { due -> due < today } } == true
+    Column(Modifier.fillMaxSize()) {
+        // Above the list, not its first item: the label must stay
+        // visible however far the fictional figures are scrolled
+        // (docs/SCREENS-DATA-AUDIT.md L5).
+        if (data.isDemo) {
             DemoDataLabel(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp))
         }
-        if (data.heads.isNotEmpty()) item("fees.hero") {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("fees.hero"),
-                padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                color = when {
-                    allPaid -> tones.success.subtle
-                    overdue -> tones.danger.subtle
-                    else -> tones.accentTone.subtle
-                },
-                role = SurfaceRole.Card,
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().heroCookie(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+        LazyColumn(
+            Modifier.fillMaxSize().testTag("fees.list"),
+            contentPadding = PaddingValues(bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
+        ) {
+            if (data.rows.isNotEmpty()) item("fees.hero") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("fees.hero"),
+                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    color = when {
+                        cleared -> tones.success.subtle
+                        overdue -> tones.danger.subtle
+                        else -> tones.accentTone.subtle
+                    },
+                    role = SurfaceRole.Card,
                 ) {
-                    ThemeBadge(BadgeRole.Hero, if (allPaid) tones.success.base else tones.accent, Modifier.size(54.dp)) {
-                        Icon(
-                            if (allPaid) Lucide.CircleCheck else Lucide.Wallet,
-                            null,
-                            Modifier.size(24.dp),
-                            tint = tones.onAccent,
-                        )
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            // Net balance can be zero/credit while a head or
-                            // instalment is still due (credit on another
-                            // head): never print "₹0 due" / "-₹500 due".
+                    Row(
+                        Modifier.fillMaxWidth().heroCookie(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ThemeBadge(
+                            BadgeRole.Hero,
+                            if (cleared) tones.success.base else tones.accent,
+                            Modifier.size(54.dp),
+                        ) {
+                            Icon(
+                                if (cleared) Lucide.CircleCheck else Lucide.Wallet,
+                                null,
+                                Modifier.size(24.dp),
+                                tint = tones.onAccent,
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                // Outstanding can be zero while an
+                                // instalment amount is still unknown
+                                // or due: never print "₹0 due".
+                                when {
+                                    cleared -> "All paid"
+                                    data.outstandingPaise > 0L ->
+                                        "${rupeesPaise(data.outstandingPaise)} outstanding"
+                                    else -> "Fees still due"
+                                },
+                                style = MaterialTheme.typography.titleLargeEmphasized.nums(),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                "${data.kind.trim().ifBlank { "Fees" }} ledger · as printed in ERP",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tones.accentTone.onSubtle,
+                            )
+                            if (data.excessPaiseTotal > 0L) {
+                                Text(
+                                    "${rupeesPaise(data.excessPaiseTotal)} excess with the college",
+                                    style = MaterialTheme.typography.bodyMedium.nums(),
+                                    color = tones.accentTone.onSubtle,
+                                )
+                            }
+                            nextDueDate?.let { due ->
+                                Text(
+                                    if (overdue) "Instalment was due $due" else "Next instalment due $due",
+                                    style = MaterialTheme.typography.bodyMedium.nums(),
+                                    color = tones.accentTone.onSubtle,
+                                )
+                            }
+                        }
+                        StatusChip(
                             when {
-                                allPaid -> "All paid"
-                                data.balance > 0L -> "${rupees(data.balance)} due"
-                                else -> "Fees still due"
+                                cleared -> "Paid"
+                                overdue -> "Overdue"
+                                data.paidPaiseTotal > 0 -> "Partially paid"
+                                else -> "Due"
                             },
-                            style = MaterialTheme.typography.titleLargeEmphasized.nums(),
-                            color = MaterialTheme.colorScheme.onSurface,
+                            when {
+                                cleared -> tones.success
+                                overdue -> tones.danger
+                                else -> tones.warning
+                            },
                         )
-                        Text(
-                            "${data.academicYear} · ${data.semester}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = tones.accentTone.onSubtle,
-                        )
-                        if (data.balance < 0L) {
-                            Text(
-                                "${rupeesAbs(data.balance)} credit with the college",
-                                style = MaterialTheme.typography.bodyMedium.nums(),
-                                color = tones.accentTone.onSubtle,
-                            )
-                        }
-                        nextDue?.let { next ->
-                            Text(
-                                if (overdue) "Instalment was due ${next.dueDate}" else "Next instalment due ${next.dueDate}",
-                                style = MaterialTheme.typography.bodyMedium.nums(),
-                                color = tones.accentTone.onSubtle,
-                            )
-                        }
                     }
-                    StatusChip(
-                        when {
-                            allPaid -> "Paid"
-                            overdue -> "Overdue"
-                            data.paid > 0 -> "Partially paid"
-                            else -> "Due"
-                        },
-                        when {
-                            allPaid -> tones.success
+                }
+            }
+            if (data.rows.isNotEmpty()) item("fees.summary") {
+                ListGroup(
+                    "Summary",
+                    footer = if (data.isDemo) {
+                        "Read-only demo figures, not from ERP. MITAOE Mate doesn't take payments — " +
+                            "there's no pay button here or anywhere in the app."
+                    } else {
+                        "Read-only, as printed in ERP. MITAOE Mate doesn't take payments — " +
+                            "there's no pay button here or anywhere in the app."
+                    },
+                ) {
+                    GroupItem(
+                        "Applied",
+                        "fees.applied",
+                        Lucide.Wallet,
+                        trailing = { TrailingValue(rupeesPaise(data.appliedPaiseTotal)) },
+                    )
+                    GroupItem(
+                        "Paid",
+                        "fees.paid",
+                        Lucide.CircleCheck,
+                        tone = tones.success,
+                        trailing = { TrailingValue(rupeesPaise(data.paidPaiseTotal)) },
+                    )
+                    if (data.excessPaiseTotal != 0L) {
+                        GroupItem(
+                            "Excess",
+                            "fees.excess",
+                            Lucide.CircleCheck,
+                            tone = tones.success,
+                            trailing = { TrailingValue(rupeesPaise(data.excessPaiseTotal)) },
+                        )
+                    }
+                    GroupItem(
+                        "Outstanding",
+                        "fees.outstanding",
+                        Lucide.Clock,
+                        tone = when {
+                            cleared -> tones.success
                             overdue -> tones.danger
                             else -> tones.warning
                         },
+                        trailing = { TrailingValue(rupeesPaise(data.outstandingPaise)) },
                     )
                 }
             }
-        }
-        if (data.heads.isNotEmpty()) item("fees.summary") {
-            ListGroup(
-                "This year",
-                footer = if (data.isDemo) {
-                    "Read-only demo figures, not from ERP. MITAOE Mate doesn't take payments — " +
-                        "there's no pay button here or anywhere in the app."
-                } else {
-                    "Read-only, as printed in ERP. MITAOE Mate doesn't take payments — " +
-                        "there's no pay button here or anywhere in the app."
-                },
-            ) {
-                GroupItem("Total fees", "fees.total", Lucide.Wallet, trailing = { TrailingValue(rupees(data.total)) })
-                GroupItem("Paid so far", "fees.paid", Lucide.CircleCheck, tone = tones.success, trailing = { TrailingValue(rupees(data.paid)) })
-                GroupItem(
-                    if (data.balance < 0L) "Credit balance" else "Balance due",
-                    "fees.balance",
-                    Lucide.Clock,
-                    tone = when {
-                        allPaid -> tones.success
-                        overdue -> tones.danger
-                        else -> tones.warning
-                    },
-                    trailing = { TrailingValue(rupeesAbs(data.balance)) },
-                )
-            }
-        }
-        if (data.heads.isNotEmpty()) item("fees.heads") {
-            ListGroup("Fee heads") {
-                data.heads.forEachIndexed { index, head ->
-                    GroupItem(
-                        head.name,
-                        // Index keeps tags unique when ERP prints the same head name twice.
-                        "fees.head.$index.${head.name}",
-                        supporting = "${rupees(head.paid)} of ${rupees(head.total)} paid",
-                        trailing = {
-                            StatusChip(
-                                when {
-                                    head.due < 0L -> "${rupeesAbs(head.due)} credit"
-                                    head.due == 0L -> "Paid"
-                                    else -> "${rupees(head.due)} due"
+            data.rowGroups.forEachIndexed { groupIndex, (label, rows) ->
+                item("fees.rows.$groupIndex") {
+                    ListGroup(label) {
+                        rows.forEachIndexed { index, row ->
+                            GroupItem(
+                                row.displayCategory(),
+                                // Index keeps tags unique when ERP prints
+                                // the same category twice in one group.
+                                "fees.row.$groupIndex.$index.${row.category}",
+                                supporting = "Applied ${rupeesPaise(row.appliedPaise)} · " +
+                                    "Paid ${rupeesPaise(row.paidPaise)} · " +
+                                    "Excess ${rupeesPaise(row.excessPaise)} · " +
+                                    "Outstanding ${rupeesPaise(row.outstandingPaise)}",
+                                trailing = {
+                                    StatusChip(
+                                        when {
+                                            row.outstandingPaise != 0L ->
+                                                "${rupeesPaise(row.outstandingPaise)} outstanding"
+                                            row.excessPaise > 0L -> "${rupeesPaise(row.excessPaise)} excess"
+                                            else -> "Paid"
+                                        },
+                                        if (row.outstandingPaise > 0L) tones.warning else tones.success,
+                                    )
                                 },
-                                if (head.due <= 0L) tones.success else tones.warning,
                             )
-                        },
-                    )
+                        }
+                    }
                 }
             }
-        }
-        // Instalments render only when the read page prints them (docs/SCREENS.md #18).
-        if (data.instalments.isNotEmpty()) item("fees.instalments") {
-            ListGroup("Instalments") {
-                data.instalments.forEachIndexed { index, instalment ->
-                    // Same settled rule as allPaid/nextDue: an unpaid row with
-                    // no amount and no fine due is not "Due"/"Overdue".
-                    val nothingDue = !instalment.paid && !instalment.hasAmountDue
-                    val rowOverdue = instalment.hasAmountDue &&
-                        feeDueDay(instalment.dueDate)?.let { it < today } == true
-                    GroupItem(
-                        instalment.label,
-                        "fees.instalment.$index.${instalment.label}",
-                        Lucide.Clock,
-                        supporting = buildString {
-                            append(if (instalment.paid) "Paid · was due ${instalment.dueDate}" else "Due ${instalment.dueDate}")
-                            // A printed zero/negative fine is no fine; never render "Fine ₹0".
-                            instalment.fine?.takeIf { it > 0 }?.let { append(" · Fine ${rupees(it)}") }
-                        },
-                        tone = when {
-                            !instalment.hasAmountDue -> tones.success
-                            rowOverdue -> tones.danger
-                            else -> tones.warning
-                        },
-                        trailing = {
-                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TrailingValue(rupees(instalment.amount))
-                                StatusChip(
+            // Instalments render only when the read page prints them (docs/SCREENS.md #18).
+            if (data.instalments.isNotEmpty()) item("fees.instalments") {
+                ListGroup("Instalments") {
+                    data.instalments.forEachIndexed { index, instalment ->
+                        val label = instalment.label?.trim()?.takeIf { it.isNotEmpty() } ?: "Instalment"
+                        val dueDate = instalment.dueDate?.trim()?.takeIf { it.isNotEmpty() }
+                        val fineDue = (instalment.finePaise ?: 0L) > 0L
+                        val rowOverdue = instalment.hasAmountDue &&
+                            dueDate?.let { feeDueDay(it)?.let { due -> due < today } } == true
+                        GroupItem(
+                            label,
+                            "fees.instalment.$index.$label",
+                            Lucide.Clock,
+                            supporting = buildString {
+                                append(
                                     when {
-                                        // Paid amount, fine still printed: the
-                                        // fine is due, never a plain "Paid".
-                                        instalment.paid && instalment.hasAmountDue ->
-                                            if (rowOverdue) "Fine overdue" else "Fine due"
-                                        instalment.paid -> "Paid"
-                                        nothingDue -> "Nothing due"
-                                        rowOverdue -> "Overdue"
-                                        else -> "Due"
-                                    },
-                                    when {
-                                        !instalment.hasAmountDue -> tones.success
-                                        rowOverdue -> tones.danger
-                                        else -> tones.warning
+                                        dueDate == null -> "Due date not printed in ERP"
+                                        instalment.isSettled -> "Nothing due · was due $dueDate"
+                                        else -> "Due $dueDate"
                                     },
                                 )
-                            }
-                        },
-                    )
+                                // A printed zero/negative fine is no fine; never render "Fine ₹0".
+                                instalment.finePaise?.takeIf { it > 0L }
+                                    ?.let { append(" · Fine ${rupeesPaise(it)}") }
+                                // An unprinted payable is unknown, never ₹0.
+                                if (instalment.payablePaise == null) {
+                                    append(" · Amount not printed in ERP")
+                                }
+                            },
+                            tone = when {
+                                instalment.isSettled -> tones.success
+                                rowOverdue -> tones.danger
+                                else -> tones.warning
+                            },
+                            trailing = {
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    instalment.payablePaise?.let { TrailingValue(rupeesPaise(it)) }
+                                    StatusChip(
+                                        when {
+                                            // ERP prints no paid flag: a
+                                            // settled instalment is
+                                            // "Nothing due", never "Paid",
+                                            // and a printed fine beside it
+                                            // is still due.
+                                            instalment.isSettled -> "Nothing due"
+                                            fineDue && (instalment.payablePaise ?: 0L) <= 0L ->
+                                                if (rowOverdue) "Fine overdue" else "Fine due"
+                                            rowOverdue -> "Overdue"
+                                            else -> "Due"
+                                        },
+                                        when {
+                                            instalment.isSettled -> tones.success
+                                            rowOverdue -> tones.danger
+                                            else -> tones.warning
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
                 }
             }
-        }
-        if (nextDue != null) item("fees.reminders") {
-            ListGroup(
-                "Due-date reminders",
-                footer = "Reminders aren't available yet — nothing is scheduled and no " +
-                    "notification will arrive. When they land they'll use the due dates " +
-                    "printed in ERP and never open a payment page.",
-            ) {
-                GroupItem(
-                    "Remind me before the due date",
-                    "fees.remind",
-                    Lucide.BellRing,
-                    supporting = "Not available yet — no reminder is scheduled.",
-                    enabled = false,
-                    trailing = { ItemSwitch(checked = false, onCheckedChange = null, enabled = false) },
-                )
-            }
-        }
-        if (data.previousYears.isNotEmpty()) item("fees.previous") {
-            ListGroup("Previous years") {
-                data.previousYears.forEachIndexed { index, (year, amount) ->
+            if (nextDueDate != null) item("fees.reminders") {
+                ListGroup(
+                    "Due-date reminders",
+                    footer = "Reminders aren't available yet — nothing is scheduled and no " +
+                        "notification will arrive. When they land they'll use the due dates " +
+                        "printed in ERP and never open a payment page.",
+                ) {
                     GroupItem(
-                        year,
-                        "fees.previous.$index.$year",
-                        Lucide.History.autoMirrored(),
-                        // A negative settled total is a credit with the
-                        // college, not a paid amount: never "-₹500 · Paid".
-                        supporting = if (amount < 0L) {
-                            "${rupeesAbs(amount)} credit with the college"
-                        } else {
-                            "${rupees(amount)} · nothing outstanding"
-                        },
-                        tone = tones.success,
-                        trailing = {
-                            StatusChip(if (amount < 0L) "Credit" else "Paid", tones.success)
-                        },
+                        "Remind me before the due date",
+                        "fees.remind",
+                        Lucide.BellRing,
+                        supporting = "Not available yet — no reminder is scheduled.",
+                        enabled = false,
+                        trailing = { ItemSwitch(checked = false, onCheckedChange = null, enabled = false) },
                     )
                 }
             }

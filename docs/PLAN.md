@@ -52,7 +52,7 @@ proposed hooks and open decisions L1–L10 there — it does not decide D2).
 > rows still marked UNVERIFIED are listed there explicitly. Kunal's scope
 > call: **all ERP data into the app — jitna le sakte hain utna sab** — v1 is
 > read-all; writes (OD apply, grievance, feedback, registrations) are
-> read-first, write-later with two-step confirm; **no payment in app**
+> read-first, write-later with two-step confirm (write sequencing superseded 22 Dec, §4d); **no payment in app**
 > (Kunal, 21 Dec 2026, like Vitap Mate) — fees read-only only (§4d). No credentials, login or real
 > student data are recorded in this doc.
 >
@@ -86,6 +86,28 @@ proposed hooks and open decisions L1–L10 there — it does not decide D2).
 > source, deep-link only with permission/credit. Exam dates are never
 > hard-coded (calendar-vs-timetable MSE conflict, §3b).
 
+> **22 DEC 2026 UPDATE (supersedes stale lines below where they conflict;
+> full log in `docs/COORDINATION.md`).** Real-structure analysis landed
+> (`docs/REAL-STRUCTURE-ANALYSIS-22DEC.md`): menu **20+5** (+3 singles,
+> 3 payment labels excluded), Student Complete Detail **11 tabs**,
+> registry **22 active pages** (`marks_details`/`disciplinary`/
+> `revaluation_details` disabled — no real page; delete-vs-keep is
+> Kunal's pending call). Assumption order (08:53): no parser work on
+> guesses — audit stands at 19/158 confirmed, 45 contradicted, 94
+> unverified. Captcha (08:20): **auto first** (max 1 auto attempt per
+> login, confident+calibrated pre-fill, student reviews/submits),
+> manual permanent fallback, no retry/lockout loop; calibration
+> pending (`AUTO_CAPTCHA_CALIBRATED = false`). Writes pulled forward:
+> OD apply app-submit clear (09:05) and write seams built on
+> form-discovery for the other actions — **asli submit sirf Kunal ke
+> order pe**, payment never. Profile-photo pattern seam added (08:59;
+> fetch gated on real-structure checklist). Data layer: cache I/O,
+> sync sweep, fees/notices FFI and MCP cache-backed reader done;
+> exact remaining gaps in `docs/DATA-LAYER-BRIDGE.md`. Real login
+> still hard-disabled/demo-only. Phase status at a glance: §9 table
+> preamble. Nothing below marked done is done unless that table (or
+> COORDINATION evidence) says so.
+
 **Revision stance (21 Dec 2026).** The first draft planned around two unknowns as if
 retired: MasterSoft's actual login/data shape, and whether this renamed tree compiles
 at all. Neither is retired. This revision therefore (a) treats a **captcha-present,
@@ -102,7 +124,7 @@ as a decision gate with an owner — not silently assumed.
 > **Current build truth (recount): demo-only.** Real ERP login is hard-disabled
 > (`features/login/.../LoginScreen.kt`, `core/.../DemoGate.kt`, shell fail-closed
 > gate): no username/password field, no ERP session, only the labelled demo
-> account. `erp-proto` (26 PageSpec consts — 25 active in `each()` + `HOSTEL_FEES` disabled/out-of-scope, never visited — + parsers over **mock** fixtures),
+> account. (21 Dec snapshot; 22 Dec: registry 22 active pages, bridge/cache/sweep/MCP-reader landed — §9 status table.) `erp-proto` parsers over **mock** fixtures,
 > `public-proto` (line-format parsers over mock fixtures) and `mmate-mcp`
 > (stdio skeleton, mock core, §4e) exist, but none is wired to a real ERP
 > session; `vmate-core` depends on `erp-proto` only for its excluded-payment
@@ -128,7 +150,7 @@ as a decision gate with an owner — not silently assumed.
 | Themes | **8 registered theme packs** = Expressive (default) + 6 copied packs (cyberpunk, holiday, liquidglass, notebook, nothing, retropixel) + BuiltInExtras. "6 themes" / "7 presets" elsewhere mean subsets of this; this plan says "8 registered" when it means all of them (F30) |
 | `app/` size | 62 files at round-4 recount (the §2 table's earlier "61 / 3,186" mixed counts; LOC figures in §2 are upstream HEAD text LOC, file counts are this tree — do not add them together) |
 | ERP recon | **DONE (loop 2).** Menu/dashboard/Complete-Detail tabs mapped (§4); session-encrypted paths + page-spec navigation confirmed. Still UNVERIFIED: captcha/session-lifetime/lockout mechanics, identifier name (PRN vs roll), SGPA/grade scale (Result/Marks pages exist but were empty), IA/MSE/ESE scheme, assignment detail beyond dashboard count. **No credentials held or used from chat; no real data in docs/fixtures** (§5) |
-| Local build | This VM has no Android SDK and no cargo. Nothing compiles locally. GitHub Actions is the compiler (§8, docs/CI.md) — App Build has gone green once (#22); Rust Check is still red, so Loop 1 is incomplete (F9) |
+| Local build | GitHub Actions is the compiler (§8, docs/CI.md). Update 22 Dec: green baseline evidenced — App Build #60 SUCCESS (`e3423642`), Rust Check #27 SUCCESS (`f18a8feb`), debug APK uploaded (COORDINATION green-baseline record). That is Phase 0.5 toolchain proof, not v1; later heads need their own green runs, recheck before quoting |
 | Public web (second pass, 21 Dec 2026) | Only 2 subdomains found (**verified**): `moodle`, `alumni` (alumni has a public jobs feed with salary bands). No public results/exam-form/fee/placement/transport portals, faculty directory or class timetable (**verified** absence in search) — ERP is the route (**inferred**). Detail + guards in §3b/§4b |
 | README drift | Fixed: README now states the demo-only status and timetable-first design language; it no longer claims a today-first home or attendance rings (F30) |
 
@@ -230,7 +252,7 @@ Upstream sizes are text LOC at HEAD `935395e`. Tree today: ~293k LOC of
 including modules this plan drops. **Every kept module needs a named MITAOE-student
 reason, not "upstream has it" (F19).**
 
-### 2a. MVP re-scoped on real data (loop 2): read-all v1, write-later v1.1
+### 2a. MVP re-scoped on real data (loop 2): read-all v1; writes pulled forward 22 Dec
 
 Kunal's call — all ERP data into the app — plus recon showing the data
 actually exists, re-scopes the old "true MVP" cut. **v1 = read-all**:
@@ -238,13 +260,13 @@ login/session + dashboard widgets + timetable (code-only) + attendance
 (subject table, date-wise PRESENT/ABSENT/OD popup, app-side 75% line) +
 internal marks (component popup) + Result/Marks (empty-state until ERP
 posts) + academic fees + hostel fees (both read-only display, §4d) + notices/news + exam TT/registration
-status/admit card + revaluation/backlog/re-medial status + Complete Detail
+status/admit card + Complete Detail (11 tabs; no revaluation/disciplinary/marks-details page exists)
 profile tabs + Course Registered + OD records + placement + holidays +
 assignments count + mentor-mentee + grievance history + feedback status +
 Open-ERP WebView. That is E1–E20 + E24 in §4a, read-only.
-**v1.1 = write-later** (§4d): OD apply, grievance submit, feedback submit,
-exam/backlog/re-medial/course registration submits — each read-first,
-two-step confirm, read-back verification. **No payment in app**
+**Writes (pulled forward 22 Dec, §4d update)**: OD apply + other write
+seams on form-discovery — confirmation summary, one confirmation = one
+POST, read-back; asli submit sirf Kunal ke order pe. **No payment in app**
 (Kunal, 21 Dec 2026, like Vitap Mate): fees are read-only display only;
 the ERP's Online Payment pages are OUT OF SCOPE — not parsed, not
 navigated to (§4d).
@@ -291,7 +313,7 @@ File/LOC figures in this table are **upstream HEAD sizes**, not this tree
 | `features/attendance` | 19 / 2,399 | **Write clean**: subject table + overall % + date-wise popup (PRESENT/ABSENT/**OD**); calculator on app-side 75% config (no ERP threshold) |
 | `features/marks` | 8 / 619 | **Write clean** to Internal Marks: component popup (Type, Obtained, Max) rendered generically; IA/MSE/ESE scheme still UNVERIFIED, never assumed 30/20/50 |
 | `features/grades` | 24 / 1,655 | **Write clean** to Result/Marks tabs — **empty in recon**; honest empty state, SGPA/planner hidden until ERP posts + scale sourced |
-| `features/exams` | 8 / 587 | **Write clean**: Exam TT (Date, Slot, CCode, Course, Sem, Reg/Backlog), EXAM REGISTRATION status, Admit Card seat no., revaluation/backlog/re-medial status |
+| `features/exams` | 8 / 587 | **Write clean**: Exam TT (Date, Slot, CCode, Course, Sem, Reg/Backlog), EXAM REGISTRATION, Admit Card Hall Ticket (no seat-no/status column in real ERP) |
 | `features/profile` | 8 / 584 | **Write clean**: Student Complete Detail tabs (Student Info, Personal, Address, Qualification, Disciplinary) + Student Information; identifier name still UNVERIFIED |
 | `features/settings` | 17 / 3,048 | **Write clean, small**: Appearance + essentials; Theme Studio + Tabs editor post-v1 |
 | `features/login` | 24 / 3,532 | **Write clean**: login screen inspired by upstream shape + **captcha entry UX** (§5); drop OTP sheet/Gmail forwarding/**invite gate** (F23) unless recon proves an OTP step |
@@ -467,8 +489,8 @@ Every menu item, dashboard widget and Complete-Detail tab below maps to a
 feature; nothing readable is left behind. The one exception is payment
 (21 Dec 2026, like Vitap Mate): the Online Payment / Online Payment
 Hostel pages exist in the ERP but are OUT OF SCOPE — not parsed, not
-navigated to. Writes follow §4d (read-first, write-later, two-step
-confirm); fees are read-only display only (§4d).
+navigated to. Writes follow §4d as updated 22 Dec (form-discovery seams,
+asli submit sirf Kunal ke order pe); fees read-only (§4d).
 
 **Still UNVERIFIED (do not assert):** IA/MSE/ESE scheme and lab/project
 variants; SGPA/CGPA formula + grade scale (Result/Marks tabs exist but were
@@ -482,37 +504,36 @@ line, never as an ERP rule, until sourced from the rulebook.
 
 | # | Feature (ERP source) | Status | Notes / failure branch |
 |---|---|---|---|
-| E1 | Login + session restore, page-spec resolution over session-encrypted paths, expiry nudge, auth-safety (§5) | **Partial** | Host + encrypted-path/page-spec navigation verified; captcha/session/lockout UNVERIFIED — measure before promising sync. WebView-login fallback kept. No automated captcha solving, ever |
+| E1 | Login + session restore, page-spec resolution over session-encrypted paths, expiry nudge, auth-safety (§5) | **Partial** | Host + encrypted-path/page-spec navigation verified; captcha/session/lockout UNVERIFIED — measure before promising sync. WebView-login fallback kept. Captcha auto-first/manual-fallback per 22 Dec 08:20 order (§5), calibration pending |
 | E2 | Dashboard: Institute Details, Announcement, Notifications + widget summaries | **Verified** | Summary surface; detail pages win on conflict. Announcements/notifications also feed E9 |
 | E3 | Attendance: overall %, subject table, date-wise popup PRESENT/ABSENT/OD, 75% calculator (can-skip/must-attend) | **Verified** | OD is a real status. No ERP threshold → 75% config, labelled app-side. ERP-printed % preferred |
 | E4 | Timetable: Today's TT (Slot, CCode), Class TT Mon–Sat | **Verified** | **Code-only: no faculty, no room** — never invent them. Course name joined from E13 by CCode |
 | E5 | Internal Marks: per-subject, component popup (Type, Obtained, Max) | **Verified** | Render components generically from popup; no assumed IA 30/MSE 20/ESE 50 split |
-| E6 | Result + Marks tabs (Complete Detail) | **Verified-empty** | Pages exist, no data in recon. Honest empty state; SGPA/grade/planner hidden until ERP posts + scale sourced |
+| E6 | Result Details tab (Complete Detail) | **Verified shape 22 Dec** | Per-semester summary rows (registered/failed, credits, SGPA/CGPA) parse into `ResultData.summaries`; bridge record does not carry summaries yet (DATA-LAYER-BRIDGE gap 3). No Marks Details tab exists — `marks_details` disabled |
 | E7 | Academic fees (Fees Details tab, read-only): total/paid/balance/due as printed; instalments/fine shown if the tab prints them (source to confirm, §5 item 9) | **Verified** (tab fields) | Display + due-date reminders only; **no pay button, no payment flow** (§4d). The Academic → Online Payment page exists in the ERP but is **OUT OF SCOPE — not parsed, not navigated to**. Public FY 2026-27 fee ₹2,12,737 (verified, second pass) feeds only the P6 calculator — ERP balance wins |
 | E8 | Hostel fees (read-only display; separate balance from E7, never merged) | **Partial — read source to re-verify** | The only verified hostel route was Academic → Online Payment Hostel, now **OUT OF SCOPE — not parsed, not navigated to** (§4d). Hostel display ships only if a non-payment read page (e.g. the Fees Details tab) prints hostel total/paid/balance/due; until that is verified the screen is an honest empty state, never fed by navigating to the payment page. No pay button. (No mess ERP module; public mess menu is P9.) Hostel reference: 4 blocks / 386 seats (verified, second pass) |
 | E9 | Notice/News + attachment, Announcement, Notifications | **Verified** | Attachment → Docs viewer. Local read state |
-| E10 | Exams: Exam TT (Date, Slot, CCode, Course, Sem, Reg/Backlog), EXAM REGISTRATION (REGISTERED status), Admit Card (seat no.) | **Verified** | Registration submit = write-later (§4d); status read in v1. Public MSE dates come only from the P5 timetable parser with source+date — **never hard-coded** (calendar said MSE 21–28 Sep, actual 5–9 Oct; verified conflict, second pass) |
-| E11 | Revaluation, Backlog Reg, Re-Medial Reg | **Verified** | Status/history read in v1; submits write-later (§4d) |
-| E12 | Profile: Student Complete Detail (Student Info, Personal, Address, Qualification, Disciplinary) + Student Information | **Verified** | All tabs read; missing fields omitted, never faked. Identifier name UNVERIFIED |
-| E13 | Course Registered (credits/flags/slip) + Course Registration | **Verified** | Credits/flags read, slip → Docs; registration submit write-later. Also the CCode→course-name join for E4/E10 |
-| E14 | OD Apply + OD records | **Verified** | Records/status read in v1 (feeds E3 OD column); apply = write-later, two-step confirm |
+| E10 | Exams: Exam TT (Date, Slot, CCode, Course, Sem, Reg/Backlog), EXAM REGISTRATION, Admit Card (Hall Ticket download) | **Verified shape 22 Dec** | Real check: exam-registration table has **no Status column**, admit card has **no Seat No column** — never invent either. Registration submit = write seam (§4d update). Public MSE dates come only from the P5 timetable parser with source+date — **never hard-coded** |
+| E11 | Revaluation, Backlog Reg, Re-Medial Reg | **No real page found 22 Dec** | No revaluation tab/menu in the real ERP — `revaluation_details` disabled (delete-vs-keep: Kunal). Improvement Exam Registration exists as a menu item with a write seam; backlog/re-medial surfaces unverified, do not invent |
+| E12 | Profile: Student Complete Detail (11 tabs, 22 Dec) | **Verified tabs** | Personal/Parents/Fees/Course Registered/Attendance/Address/Result/Previous Education/Educational Gap/Internal Marks/Mentor-Mentee. **No Disciplinary tab** — `disciplinary` disabled. Missing fields omitted, never faked; profile photo = pattern seam only until checklist ticks |
+| E13 | Course Registered (credits/flags/slip) + Course Registration | **Verified** | Credits/flags read, slip → Docs; registration submit = write seam (§4d). Also the CCode→course-name join for E4/E10 |
+| E14 | OD Apply + OD records | **App-submit decided 22 Dec 09:05** | Apply submits for real from the app via form-discovery seam (one confirmation = one POST, unknown outcome never retried, demo disabled); form capture checklist still owed, asli submit sirf Kunal ke order pe. Records read feeds E3 OD column |
 | E15 | Placement Scheduled (Company, Date, Salary, Eligibility, Degree & Branch) | **Verified** | Dashboard widget source; eligibility shown as printed, no inferred eligibility verdict. Any public placement statistic beside it cites year + source — public numbers conflict by year (verified, second pass; P12) |
 | E16 | Holiday List | **Verified** | Dashboard widget; feeds Calendar |
 | E17 | Assignments | **Partial** | Dashboard **count** verified; detail list UNVERIFIED — v1 shows count + Open-ERP; detail screen only if a page is found |
 | E18 | Mentor-Mentee (Complete Detail tab) | **Verified** | Read as printed; no messaging assumed |
-| E19 | Grievance + history (Administration) | **Verified** | History read in v1; submit write-later, two-step confirm |
-| E20 | Feedback (Academic) | **Partial** | Menu item verified; form fields UNVERIFIED. Status read if shown; submit write-later after form recon |
+| E19 | Grievance + history (Administration) | **Verified** | History read; submit = write seam (§4d), asli submit sirf Kunal ke order pe |
+| E20 | Feedback (Academic) | **Partial** | `Academic > FeedBack > Feedback Submission` verified; form fields UNVERIFIED — write seam discovers the served form verbatim, asli submit sirf Kunal ke order pe |
 | E21 | Change inbox | **Gated** | Post-v1; re-entry on measured session freshness |
 | E22 | Widgets | **Gated** | Post-v1; staleness labelling required |
 | E23 | Background sync + notifications | **Gated** | Post-v1; only if session/lockout measurements make it safe |
 | E24 | Open ERP WebView escape hatch (non-payment only) | **Verified** | Every data screen may link here for verify-in-portal / unparsed non-payment flows, session-shared. **Not a payment surface**: no deep link to Online Payment pages, no pay button routes here (§4d) |
-| E25 | MCP server over the same Rust core (§4e): 12 read tools first, 2 write tools later | **Decided YES, gated post-v1** | Not a v1 feature and not in the 40–67 d total. Starts only after the core data layer's parsers are verified vs the real ERP; local stdio first, hosted remote via gate D3. No payment in app or via MCP (§4d) |
+| E25 | MCP server over the same Rust core (§4e): read tools first, write tools later | **Cache-backed reader built 22 Dec** | `mmate-mcp` `CacheCore` reads app cache envelopes read-only (absent cache = unavailable, never mock; fees read-only; no payment/write/credential surface). Not in the 40–67 d v1 total; hosted remote via gate D3, write tools off-by-default future (§9P) |
 
-Count: **25 E-rows — 16 verified, 1 verified-empty (E6), 4 partial
-(E1/E8/E17/E20; E8 partial since the no-payment decision removed its
-only verified route), 4 gated post-v1 (E21–E23, E25 MCP).** v1 read-all =
-E1–E20 + E24 (read parts); v1.1 writes = §4d; MCP = §4e, priced
-separately in §9N–P.
+Count (22 Dec): **25 E-rows; E11 has no real page, E6/E10/E12 shapes
+verified against real structure, E14/E20/E25 pulled forward as seams/
+cache reader, E21–E23 still gated.** v1 read-all = E1–E20 + E24 (read
+parts); writes = §4d seams; MCP = §4e, priced separately in §9N–P.
 
 ### 4b. Public web / not in ERP
 
@@ -552,13 +573,18 @@ PYQ bundling/scraping (deep-link only, P3), Gmail OTP forwarding,
 automated captcha solving, embedded library OPAC (P11), guessed
 YourDost/Ranangan surfaces (§3b).
 
-### 4d. Writes policy + no-payment rule (read-first, write-later; fees read-only)
+### 4d. Writes policy + no-payment rule (form-discovery seams, 22 Dec; fees read-only)
 
-1. **Read first, always.** Every write feature ships its read surface in v1
-   (OD records, grievance history, feedback status, registration statuses,
-   fee balances). A submit button appears only in v1.1, per feature, after
-   its form is recon-verified (fields, validations, deadlines, edit/cancel
-   semantics).
+1. **Read first, writes by form-discovery (updated 22 Dec 2026).** The
+   original "submit only in v1.1 after form recon" sequencing is
+   superseded: Kunal ordered app-submit (OD clear 09:05; write seams
+   for the other actions the same day). A write seam discovers the
+   served form verbatim at runtime — no hardcoded field/option/
+   success wording — and unknown required fields block loudly, so an
+   uncaptured form is a loud drift error, never a guessed submit.
+   **Asli submit sirf Kunal ke order pe**: seams are mock-tested;
+   a real ERP submission happens only on his explicit order for that
+   action. Read surfaces still ship with every write feature.
 2. **Two-step confirm.** Step 1: form filled in-app, validated locally.
    Step 2: explicit review sheet — exactly what will be submitted, to which
    ERP page, irreversible-or-not as the ERP states — with a deliberate
@@ -634,7 +660,7 @@ rather than treating either list as final.
 | `get_marks` | Internal marks per subject with component breakdown (E5) | Components rendered generically; no assumed IA/MSE/ESE scheme |
 | `get_fees` | Academic fees (+ hostel fees once E8's read-only source is verified), balances/instalments/fine as printed (E7/E8) | Read-only. **No payment in app or via MCP** (§4d) — no pay tool, no payment link handling |
 | `get_notices` | Notice/News + announcements/notifications, attachment metadata (E9/E2) | Attachment download stays in-app/Docs; MCP returns metadata, not other students' data |
-| `get_exams` | Exam TT, EXAM REGISTRATION status, admit-card seat no. (E10) | Registration submit is not an MCP write (below) |
+| `get_exams` | Exam TT, EXAM REGISTRATION, admit-card Hall Ticket (E10; no seat-no/status column) | Registration submit is not an MCP write (below) |
 | `get_placement` | Placement Scheduled as printed (E15) | No inferred eligibility verdict |
 | `get_holidays` | Holiday List (E16) | As printed |
 | `get_courses` | Course Registered: credits/flags (E13) | The CCode→course-name join source |
@@ -755,16 +781,21 @@ Still to measure/source before the dependent code ships:
 
 ### Captcha + session: base case and hard rules (F6/F7/F8)
 
-- **Base case: every fresh login needs a human-solved captcha.** UX for captcha
-  entry, session-expiry nudges ("session expired — tap to log in again"), and
-  honest staleness is a Phase 2 deliverable, not polish.
-- **Automated captcha solving is ruled OUT** — by reasoning, not omission: it
-  circumvents a control the college/ERP deliberately placed (ToS and Play
-  deceptive-behaviour risk, F22/F23), upstream's solver (881 LOC `captcha.rs` + model + 50
-  sample JPEGs in this tree) is trained on VTOP's captcha and does not transfer, and the
-  student's own login solved by the student is the defensible posture. The VTOP
-  captcha assets are deleted with `vtop-proto` (F17). Reopening this needs Kunal's
-  explicit decision with the ToS reading in hand.
+- **Captcha: auto first, manual fallback (Kunal, 22 Dec 2026 08:20 IST —
+  supersedes the earlier manual-only / "automated solving ruled OUT"
+  rule).** Solver tries once per challenge image, **max 1 auto attempt
+  per login**; only a confident, calibrated answer pre-fills for the
+  student to review/edit; submission only on the student's tap through
+  the attempt gate. Low confidence/failure/wrong auto answer → manual
+  entry for that login; **no retry loop, no challenge-farming, no
+  lockout loop**. Manual entry is the permanent fallback. Calibration
+  pending: no real sample captured yet (4-character text seen),
+  `AUTO_CAPTCHA_CALIBRATED = false`, solver declines, every challenge
+  is manual in practice today. Enable bar + ToS/Play reading (F22)
+  gate shipping auto-fill. The legacy VTOP solver/assets are still
+  deleted with `vtop-proto` (F17) — the new solver is clean code under
+  these bounds, not a carry-over. Session-expiry nudges and honest
+  staleness remain deliverables, not polish.
 - **No silent auto-relogin promise.** Sealed password may prefill; submission with
   captcha is user-initiated. Background sync (E23) is gated on **measured** session
   lifetime (guide: survives ≥ ~24 h and refreshes without captcha) **and** a known
@@ -1013,6 +1044,25 @@ than adapting copied ones (F–I grow). Net **+3 to +6 focused days**:
 v1 **40–67** (was 37–61). The estimate holds only for the deliberately
 narrow MITAOE-only core — no replication of upstream breadth.
 
+**Phase status at a glance (22 Dec 2026 — evidence in COORDINATION /
+DATA-LAYER-BRIDGE; "partial" is not done):**
+
+| # | Status | Sach (one line) |
+|---|---|---|
+| A | **Done (baseline)** | App Build #60 + Rust Check #27 green, debug APK uploaded; per-head green still required |
+| B | **Not done** | Legacy crates/modules still in tree (`gmail`/`otp`/`remote`, 8 server crates); D1 delete-vs-freeze still Kunal's call |
+| C | Partial | Absence work in progress; invite/OTP/Gmail code not yet excised (see B) |
+| D | Partial | Logo/branding assets exist; font swap + one-icon-variant + licences screen not evidenced done |
+| E | Partial | Real-structure analysis landed (menu 20+5, 11 tabs, 22 active pages); assumption audit 19/45/94, session/lockout/identifier measurement + ToS still owed |
+| F | Partial | Auth taxonomy/gate, `erp-client` + login/captcha seams, Kotlin captcha form — all behind `REAL_ERP_LOGIN_ENABLED = false`; calibration pending, real login NOT enabled |
+| G–I | Partial | Parsers + bridge records (11/22 pages), cache I/O, sync sweep, fees/notices FFI done; screens still mock-fed, watch rows + remaining records + real-layout extraction left (bridge gap list) |
+| J | Not started | No device pass evidenced |
+| K–L | Not started | D2/distribution/targetSdk/signing undecided |
+| M | **Pulled forward, partial** | Write seams built (OD + others, form-discovery, mock-tested); asli submit sirf Kunal ke order pe — no real submit done or claimed |
+| N | Partial (ahead of plan) | MCP cache-backed read-only reader built; consent/audit/client-docs completeness not claimed |
+| O–P | Not started | D3-gated hosting; MCP writes off-by-default future |
+| Q | Not started | Post-v1 public feeds |
+
 | # | Work package | Focused days | Blocked on |
 |---|---|---|---|
 | A | **Phase 0.5 green-CI baseline** (§8): toolchain proof on design copy + minimal clean skeleton; fix compileSdk/signing/detekt inputs, measure latency, record run. **Not** green-at-any-cost on copied logic — blockers are deleted, not patched | 2–4 | Nothing — start now |
@@ -1027,10 +1077,10 @@ narrow MITAOE-only core — no replication of upstream breadth.
 | J | **Device testing**: real-device pass (friend's phone), font scale/OEM fonts, session-expiry + WebView escape-hatch flows, offline/stale states, screenshot-diff vs upstream | 4–6 | F–I; friend's device (§11) |
 | K | **Distribution** (§7/F16/F23): D2 name decision, Play listing, Data Safety + privacy-policy URL, credential-collection rationale, closed-testing setup, sideload fallback + update check | 3–5 focused **+ closed-test calendar duration** (tester count/duration requirements verified at submission time; budget weeks of calendar, not days) | D2; Play account state |
 | L | **Release engineering** (F31): targetSdk set to Play-current requirement, versionCode bump discipline, keystore custody + backup, update channel, ABI decision | 1–2 | K |
-| M | **v1.1 writes** (§4d): OD apply, grievance, feedback, exam/backlog/re-medial/course registration submits — form recon + two-step confirm + read-back, per feature | 4–7 | v1 shipped; form recon per feature |
+| M | **Writes** (§4d, pulled forward 22 Dec): OD apply + grievance/feedback/registration/bonafide/scholarship/branch-change/document-upload/hostel-leave/assignment seams — form-discovery + confirmation + read-back. Seams mock-tested; asli submit sirf Kunal ke order pe | 4–7 (part spent) | Kunal's order per real submit; form capture checklists |
 | | **v1 read-all total (A–L)** | **40–67 focused days** | |
 | | **v1 + v1.1 writes (A–M)** | **44–74 focused days** | |
-| N | **MCP read-only, local stdio** (§4e/E25): `mmate-mcp`/`mmate-engine` **written clean** (upstream MCP read for pattern only) over `erp-proto`/`erp-client`/`erp-analytics`/`mmate-core`, 12 read tools, consent gate, freshness/drift/session-expired semantics, local audit log, client setup docs | 7–11 | G–I done (parsers verified vs real ERP); D1 freeze-and-exclude landed in B |
+| N | **MCP read-only, local stdio** (§4e/E25): cache-backed reader built 22 Dec over bridge envelopes (freshness/stale, whitelist, fees read-only); consent/audit/client-docs to complete | 7–11 (part spent) | G–I parser verification for full trust; D1 for legacy MCP crates |
 | O | **MCP hosted remote** (§4e, only if D3 chooses it): session-proof (Burn-After-Proving-style) feasibility spike first — no-custody design or no launch — then OAuth 2.1 + scoped access keys, rate limits, server audit log + retention, revoke, hosting/abuse/cessation runbook. Excludes ongoing hosting/support cost | 8–14 | N; **gate D3** (user-hosted vs Kunal-hosted, credential custody) |
 | P | **MCP write tools** (§4e): `apply_od` + `submit_grievance`, off by default, separate consent scope, two-step confirm + read-back, failure-path tests. No payment in app or via MCP (§4d) | 3–5 | M (same writes proven in-app); N (O only if writes are offered remotely) |
 | | **MCP total, local read-only (N)** | **7–11 focused days, separate from v1** | |
@@ -1323,7 +1373,7 @@ transport dropped permanently (no ERP module); timetable is code-only (no
 faculty/room); attendance carries the OD status + date-wise popup with an
 app-side 75% line; internal marks render the component popup generically;
 Result/Marks empty → SGPA unverified. MVP re-scoped to read-all v1
-(E1–E20+E24) + write-later v1.1 (§4d two-step confirm; the payment
+(E1–E20+E24) + write-later v1.1 (historical; writes pulled forward 22 Dec, §4d; the payment
 handoff recorded here was superseded the same day by loop 5 — no
 payment in app). Effort re-priced: v1 37–61 focused days, +4–7 for
 writes. SCREENS.md revised in the same change.

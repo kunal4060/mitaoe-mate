@@ -55,12 +55,14 @@ private const val UNREAD = "Unread"
 
 /**
  * Notices (docs/SCREENS.md #19): unread hero, All/Unread/category filter, day-grouped
- * connected rows, detail route per notice. [notices] is mock until ERP sync lands:
- * demo notices are gated to the demo account and labelled at the top when shown.
+ * connected rows, detail route per notice. [notices] is the labelled demo bundle
+ * (bridge-record shape through the adapter) until the FFI watch row lands; then only
+ * the source changes. Demo notices are gated to the demo account and labelled at the
+ * top when shown.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun NoticesScreen(notices: List<Notice> = mockNotices) {
+fun NoticesScreen(notices: List<Notice> = demoNotices) {
     val tones = AppTheme.tones
     val openDetail = LocalOpenDetail.current
     val account = AppStore.view.account.username
@@ -89,125 +91,132 @@ fun NoticesScreen(notices: List<Notice> = mockNotices) {
         UNREAD -> visible.filter { NoticeReadState.isUnread(account, it) }
         else -> visible.filter { it.inCategory(activeFilter) }
     }
-    LazyColumn(
-        Modifier.fillMaxSize().testTag("notices.list"),
-        contentPadding = PaddingValues(bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
-    ) {
-        if (showingDemo) item("notices.demo_label") {
+    Column(Modifier.fillMaxSize()) {
+        // Above the list, not its first item: the label must stay
+        // visible however far the fictional notices are scrolled
+        // (docs/SCREENS-DATA-AUDIT.md L6).
+        if (showingDemo) {
             DemoDataLabel(Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.xs))
         }
-        if (unreadCount > 0) item("notices.hero") {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .tappable({ filter = UNREAD }, "Show unread notices", Role.Button)
-                    .testTag("notices.hero"),
-                padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                color = tones.accentTone.subtle,
-                role = SurfaceRole.Card,
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().heroCookie(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+        LazyColumn(
+            Modifier.fillMaxSize().testTag("notices.list"),
+            contentPadding = PaddingValues(
+                bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg,
+            ),
+        ) {
+            if (unreadCount > 0) item("notices.hero") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                        .tappable({ filter = UNREAD }, "Show unread notices", Role.Button)
+                        .testTag("notices.hero"),
+                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    color = tones.accentTone.subtle,
+                    role = SurfaceRole.Card,
                 ) {
-                    ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(44.dp)) {
-                        Icon(Lucide.Megaphone, null, Modifier.size(20.dp), tint = tones.onAccent)
+                    Row(
+                        Modifier.fillMaxWidth().heroCookie(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(44.dp)) {
+                            Icon(Lucide.Megaphone, null, Modifier.size(20.dp), tint = tones.onAccent)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (unreadCount == 1) "1 new notice" else "$unreadCount new notices",
+                                style = MaterialTheme.typography.titleMediumEmphasized,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                "Tap to see only what's unread",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tones.accentTone.onSubtle,
+                            )
+                        }
+                        Chevron()
                     }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (unreadCount == 1) "1 new notice" else "$unreadCount new notices",
-                            style = MaterialTheme.typography.titleMediumEmphasized,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            "Tap to see only what's unread",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = tones.accentTone.onSubtle,
-                        )
-                    }
-                    Chevron()
                 }
             }
-        }
-        item("notices.filter") {
-            ConnectedChoice(
-                options,
-                activeFilter,
-                onSelect = { filter = it },
-                tag = "notices.filter",
-                key = { it.lowercase() },
-                label = { it },
-                badge = { if (it == UNREAD) unreadCount else 0 },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = Space.sm),
-            )
-        }
-        // Only when the shown filter actually has unread notices to clear.
-        if (shown.any { NoticeReadState.isUnread(account, it) }) item("notices.mark_all") {
-            ListGroup(null) {
-                GroupItem(
-                    // Scoped to the active filter: marking from the Exams
-                    // filter must not silently clear unread Fees notices
-                    // the user is not looking at.
-                    if (activeFilter == ALL || activeFilter == UNREAD) {
-                        "Mark all read"
-                    } else {
-                        "Mark $activeFilter read"
-                    },
-                    "notices.mark_all",
-                    Lucide.CheckCheck,
-                    onClick = { NoticeReadState.markAllRead(account, shown) },
+            item("notices.filter") {
+                ConnectedChoice(
+                    options,
+                    activeFilter,
+                    onSelect = { filter = it },
+                    tag = "notices.filter",
+                    key = { it.lowercase() },
+                    label = { it },
+                    badge = { if (it == UNREAD) unreadCount else 0 },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = Space.sm),
                 )
             }
-        }
-        if (shown.isEmpty()) {
-            item("notices.empty") {
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    EmptyView(
-                        Lucide.Megaphone,
-                        when {
-                            gatedDemo -> "Notices aren't synced yet"
-                            activeFilter == UNREAD -> "You're all caught up"
-                            activeFilter == ALL -> "No notices yet"
-                            else -> "No $activeFilter notices"
+            // Only when the shown filter actually has unread notices to clear.
+            if (shown.any { NoticeReadState.isUnread(account, it) }) item("notices.mark_all") {
+                ListGroup(null) {
+                    GroupItem(
+                        // Scoped to the active filter: marking from the Exams
+                        // filter must not silently clear unread Fees notices
+                        // the user is not looking at.
+                        if (activeFilter == ALL || activeFilter == UNREAD) {
+                            "Mark all read"
+                        } else {
+                            "Mark $activeFilter read"
                         },
-                        Modifier.testTag("notices.empty"),
-                        message = when {
-                            gatedDemo ->
-                                "ERP sync isn't wired yet, so there are no real notices to show. " +
-                                    "Demo notices only appear on the demo account."
-                            activeFilter == ALL -> "College notices from ERP will appear here."
-                            else -> null
-                        },
+                        "notices.mark_all",
+                        Lucide.CheckCheck,
+                        onClick = { NoticeReadState.markAllRead(account, shown) },
                     )
                 }
             }
-        }
-        noticeGroups(shown).forEach { (group, dayNotices) ->
-            // Keyed by the block's first notice, not the label: the same
-            // label can head two blocks (see noticeGroups), and duplicate
-            // LazyColumn keys crash the list.
-            item("notices.group.${dayNotices.first().id}") {
-                ListGroup(group) {
-                    dayNotices.forEach { notice ->
-                        val unread = NoticeReadState.isUnread(account, notice)
-                        GroupItem(
-                            notice.displayTitle(),
-                            "notices.item.${notice.id}",
+            if (shown.isEmpty()) {
+                item("notices.empty") {
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        EmptyView(
                             Lucide.Megaphone,
-                            supporting = noticeMeta(notice.source, notice.date),
-                            onClick = { openDetail.open(notice.id, notice.displayTitle()) },
-                            highlight = unread,
-                            trailing = {
-                                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (unread) StatusChip("New", tones.accentTone)
-                                    val attachment = notice.attachment?.takeIf { it.isNotBlank() }
-                                    attachment?.let {
-                                        StatusChip(attachmentChipLabel(it), tones.lab, icon = Lucide.Paperclip)
-                                    }
-                                    if (!unread && attachment == null) Chevron()
-                                }
+                            when {
+                                gatedDemo -> "Notices aren't synced yet"
+                                activeFilter == UNREAD -> "You're all caught up"
+                                activeFilter == ALL -> "No notices yet"
+                                else -> "No $activeFilter notices"
+                            },
+                            Modifier.testTag("notices.empty"),
+                            message = when {
+                                gatedDemo ->
+                                    "ERP sync isn't wired yet, so there are no real notices to show. " +
+                                        "Demo notices only appear on the demo account."
+                                activeFilter == ALL -> "College notices from ERP will appear here."
+                                else -> null
                             },
                         )
+                    }
+                }
+            }
+            noticeGroups(shown).forEach { (group, dayNotices) ->
+                // Keyed by the block's first notice, not the label: the same
+                // label can head two blocks (see noticeGroups), and duplicate
+                // LazyColumn keys crash the list.
+                item("notices.group.${dayNotices.first().id}") {
+                    ListGroup(group) {
+                        dayNotices.forEach { notice ->
+                            val unread = NoticeReadState.isUnread(account, notice)
+                            GroupItem(
+                                notice.displayTitle(),
+                                "notices.item.${notice.id}",
+                                Lucide.Megaphone,
+                                supporting = noticeMeta(notice.source, notice.date),
+                                onClick = { openDetail.open(notice.id, notice.displayTitle()) },
+                                highlight = unread,
+                                trailing = {
+                                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (unread) StatusChip("New", tones.accentTone)
+                                        val attachment = notice.attachment?.takeIf { it.isNotBlank() }
+                                        attachment?.let {
+                                            StatusChip(attachmentChipLabel(it), tones.lab, icon = Lucide.Paperclip)
+                                        }
+                                        if (!unread && attachment == null) Chevron()
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -218,7 +227,7 @@ fun NoticesScreen(notices: List<Notice> = mockNotices) {
 /** One notice: body paragraphs as printed, attachment row, mark-read on open. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun NoticeDetailScreen(item: String, notices: List<Notice> = mockNotices) {
+fun NoticeDetailScreen(item: String, notices: List<Notice> = demoNotices) {
     val tones = AppTheme.tones
     val account = AppStore.view.account.username
     val notice = notices.visibleNotices(AppStore.view.account.demo).firstOrNull { it.id == item }
@@ -241,101 +250,112 @@ fun NoticeDetailScreen(item: String, notices: List<Notice> = mockNotices) {
     // Keyed on account too: switching accounts with this detail open marks it read
     // for the new account only, never carrying the old account's read state over.
     LaunchedEffect(account, notice.id) { NoticeReadState.markRead(account, notice.id) }
-    LazyColumn(
-        Modifier.fillMaxSize().testTag("notices.detail"),
-        contentPadding = PaddingValues(bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
-    ) {
-        if (notice.isDemo) item("notices.detail.demo_label") {
+    Column(Modifier.fillMaxSize()) {
+        if (notice.isDemo) {
             DemoDataLabel(Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.xs))
         }
-        item("notices.detail.hero") {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                color = tones.accentTone.subtle,
-                role = SurfaceRole.Card,
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().heroCookie(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+        LazyColumn(
+            Modifier.fillMaxSize().testTag("notices.detail"),
+            contentPadding = PaddingValues(
+                bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg,
+            ),
+        ) {
+            item("notices.detail.hero") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    color = tones.accentTone.subtle,
+                    role = SurfaceRole.Card,
                 ) {
-                    ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(44.dp)) {
-                        Icon(Lucide.Megaphone, null, Modifier.size(20.dp), tint = tones.onAccent)
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            notice.displayTitle(),
-                            style = MaterialTheme.typography.titleMediumEmphasized,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        noticeMeta(notice.source, notice.date)?.let { meta ->
+                    Row(
+                        Modifier.fillMaxWidth().heroCookie(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(44.dp)) {
+                            Icon(Lucide.Megaphone, null, Modifier.size(20.dp), tint = tones.onAccent)
+                        }
+                        Column(Modifier.weight(1f)) {
                             Text(
-                                meta,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = tones.accentTone.onSubtle,
+                                notice.displayTitle(),
+                                style = MaterialTheme.typography.titleMediumEmphasized,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            noticeMeta(notice.source, notice.date)?.let { meta ->
+                                Text(
+                                    meta,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = tones.accentTone.onSubtle,
+                                )
+                            }
+                            notice.expiresOn?.let { expires ->
+                                Text(
+                                    "Expires $expires",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = tones.accentTone.onSubtle,
+                                )
+                            }
+                        }
+                        notice.category?.let { category ->
+                            StatusChip(normalizeNoticeCategory(category), tones.accentTone)
+                        }
+                    }
+                }
+            }
+            item("notices.detail.body") {
+                ListGroup(null) {
+                    // Not GroupItem: its headline caps at 2 lines with ellipsis, which
+                    // truncates notice paragraphs. GroupSegment keeps the segmented
+                    // card look while the Text wraps to the paragraph's full length.
+                    val paragraphs = notice.body.map { it.trim() }.filter { it.isNotEmpty() }
+                    if (paragraphs.isEmpty()) {
+                        GroupSegment {
+                            Text(
+                                "No body text was printed for this notice in ERP.",
+                                Modifier.testTag("notices.detail.body.empty"),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
-                    if (notice.category.isNotBlank()) {
-                        StatusChip(normalizeNoticeCategory(notice.category), tones.accentTone)
+                    paragraphs.forEachIndexed { index, paragraph ->
+                        GroupSegment {
+                            Text(
+                                paragraph,
+                                Modifier.testTag("notices.detail.body.$index"),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
                 }
             }
-        }
-        item("notices.detail.body") {
-            ListGroup(null) {
-                // Not GroupItem: its headline caps at 2 lines with ellipsis, which
-                // truncates notice paragraphs. GroupSegment keeps the segmented
-                // card look while the Text wraps to the paragraph's full length.
-                val paragraphs = notice.body.map { it.trim() }.filter { it.isNotEmpty() }
-                if (paragraphs.isEmpty()) {
-                    GroupSegment {
-                        Text(
-                            "No body text was printed for this notice in ERP.",
-                            Modifier.testTag("notices.detail.body.empty"),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                paragraphs.forEachIndexed { index, paragraph ->
-                    GroupSegment {
-                        Text(
-                            paragraph,
-                            Modifier.testTag("notices.detail.body.$index"),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-        }
-        notice.attachment?.takeIf { it.isNotBlank() }?.let { attachment ->
-            item("notices.detail.attachment") {
-                ListGroup(
-                    "Attachment",
-                    footer = if (notice.isDemo) {
-                        "Attachments open in Docs once ERP sync lands; nothing is downloaded in demo data."
-                    } else {
-                        // The row is disabled: do not promise Docs until
-                        // attachment download is actually wired.
-                        "Attachment download isn't wired yet — open it in ERP for now."
-                    },
-                ) {
-                    GroupItem(
-                        attachment,
-                        "notices.detail.attachment",
-                        Lucide.FileText,
-                        supporting = listOf(
-                            attachmentChipLabel(attachment),
-                            notice.source.trim().takeIf { it.isNotEmpty() }?.let { "from $it" },
-                        ).filterNotNull().joinToString(" "),
-                        enabled = false,
-                        trailing = {
-                            StatusChip(attachmentChipLabel(attachment), tones.lab, icon = Lucide.Paperclip)
+            notice.attachment?.takeIf { it.isNotBlank() }?.let { attachment ->
+                item("notices.detail.attachment") {
+                    ListGroup(
+                        "Attachment",
+                        footer = if (notice.isDemo) {
+                            "Attachments open in Docs once ERP sync lands; nothing is downloaded in demo data."
+                        } else {
+                            // The row is disabled: do not promise Docs until
+                            // attachment download is actually wired.
+                            "Attachment download isn't wired yet — open it in ERP for now."
                         },
-                    )
+                    ) {
+                        GroupItem(
+                            attachment,
+                            "notices.detail.attachment",
+                            Lucide.FileText,
+                            supporting = listOf(
+                                attachmentChipLabel(attachment),
+                                notice.source?.trim()?.takeIf { it.isNotEmpty() }?.let { "from $it" },
+                            ).filterNotNull().joinToString(" "),
+                            enabled = false,
+                            trailing = {
+                                StatusChip(attachmentChipLabel(attachment), tones.lab, icon = Lucide.Paperclip)
+                            },
+                        )
+                    }
                 }
             }
         }

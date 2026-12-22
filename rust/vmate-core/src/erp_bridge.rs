@@ -11,7 +11,7 @@
 //! bridge increment 2 also `ErpInternalMarks` (+ detail popup),
 //! `ErpResults`, `ErpExamSchedule`, `ErpHolidays`, `ErpPlacements`,
 //! `ErpCourseRegistered`, `ErpProfile`) — derived display values
-//! (ERP-printed percent preferred, fee balance/due sums, cleared/next-due
+//! (computed percent kept apart from the ERP-printed one, fee outstanding sum, cleared/next-due
 //! verdicts, weekday slot order, marks totals, credit sums, date order)
 //! are computed at read time, never cached, so a derivation fix never
 //! needs a cache migration. An absent optional stays `None`, never 0 or
@@ -26,10 +26,25 @@
 //! read-only display: no pay/gateway/hand-off field exists in the
 //! domain records or the cached payload.
 //!
-//! Not yet wired: BoltFFI exports + generated Kotlin bindings, the
-//! `PageId`/`PageContent` variants, and screen consumption. Those land
-//! with the FFI increment (docs/DATA-LAYER-BRIDGE.md gap list); until
-//! then these records are the typed contract that increment exposes.
+//! Cache file I/O (atomic write, read envelope, generation guard,
+//! demo/real namespaces, sign-out teardown) lives in
+//! [`cache_io`], over the existing `store` filesystem port.
+//!
+//! FFI increment (22 Dec 2026): `ErpFees`/`ErpNotices` (and their row
+//! types) moved to `vmate_domain::erp_pages` with `boltffi::data`, and
+//! `PageId::Fees`/`Notices` + `PageContent::Fees`/`Notices` carry them
+//! to Kotlin — re-exported below so this module stays the one bridge
+//! path. The remaining records move the same way, page by page, as
+//! their screens adopt them. Still not wired: the watch cache/fetch
+//! rows for fees/notices (the watch reads nothing and refuses the
+//! fetch until a row reads [`cache_io`] envelopes), screen
+//! consumption, and a real transport behind the sync sweep
+//! ([`sweep`] landed: TTL planner + executor over a mock-transport
+//! seam, change-inbox diffs; Phase F supplies the session transport).
+//! See docs/DATA-LAYER-BRIDGE.md gap list + Kotlin checklist.
+
+pub(crate) mod cache_io;
+pub(crate) mod sweep;
 
 use std::fmt;
 
@@ -45,8 +60,16 @@ use erp_proto::term::TermKey;
 use erp_proto::types::{
     AttendanceData, CourseRegisteredData, ExamRegistrationKind, ExamScheduleData, FeeKind,
     FeeStatus, HolidaysData, InternalMarkComponent, InternalMarksData, InternalMarksDetailData,
-    NoticesData, OdRule, PlacementData, ResultData, StudentProfile, TimetableData, Weekday,
+    NoticesData, OdRule, PhotoPattern, PlacementData, ResultData, StudentProfile, TimetableData,
+    Weekday,
 };
+
+/// The fees/notices records live in `vmate-domain` (below this crate)
+/// so `PageContent` can hold them over BoltFFI; re-exported so bridge
+/// callers keep one path. Conversion from the parsed payloads is
+/// [`fees_record`] / [`notices_record`] below — a `From` impl would be
+/// an orphan (neither type is local to this crate).
+pub use vmate_domain::erp_pages::{ErpFeeInstallment, ErpFeeRow, ErpFees, ErpNotice, ErpNotices};
 
 /// Why a cache envelope was refused. Distinct from [`ErpError`] (a fetch/
 /// parse outcome): these mean the stored bytes are not this page's
@@ -242,14 +265,32 @@ pub struct ErpAttendanceCourse {
     pub course_name: String,
     /// `Theory` / `Lab` / the ERP's verbatim label.
     pub course_type: String,
+    /// Shape A's `Component` column verbatim; `None` in Shape B.
+    #[serde(default)]
+    pub component: Option<String>,
+    /// Shape A's `Faculty Name` column verbatim; `None` in Shape B.
+    #[serde(default)]
+    pub faculty_name: Option<String>,
     pub classes_total: u32,
     pub classes_present: u32,
     pub classes_absent: u32,
-    pub classes_od: u32,
-    /// Percent to display: the ERP-printed figure when present and sane,
-    /// else the conservative present-only computed figure.
-    pub display_percent: Option<f32>,
-    /// Present + absent + OD equals total; `false` is a consistency
+    /// Shape B's per-subject `Total OD`; `None` in Shape A, whose
+    /// table prints no per-subject OD (never distributed from the
+    /// summary, never 0-invented).
+    #[serde(default)]
+    pub classes_od: Option<u32>,
+    /// The percent exactly as the ERP printed it (Kunal, 22 Dec 2026:
+    /// the ERP's numbers are the truth) — the primary figure a screen
+    /// shows, at the ERP's own precision. `None` when the ERP printed
+    /// none (or a corrupt cache value outside 0..=100): the screen
+    /// shows no figure there, never a recomputed one in its place.
+    pub erp_percent: Option<f32>,
+    /// App-derived present-only percent, for clearly-labelled extras
+    /// only (calculator / 75%-warning surfaces). It can disagree with
+    /// [`Self::erp_percent`] (rounding, the unmeasured OD rule), so it
+    /// must never occupy the ERP figure's place.
+    pub computed_percent: Option<f32>,
+    /// Present + absent (+ OD where printed) equals total; `false` is a consistency
     /// warning for the screen, never a reason to blank it.
     pub counts_add_up: bool,
     /// Planner verdicts, withheld (`None`) while whether the ERP counts
@@ -259,7 +300,10 @@ pub struct ErpAttendanceCourse {
     pub classes_needed: Option<u32>,
 }
 
-/// The attendance page, ready to render.
+/// The attendance page, ready to render. The `summary_*` fields are
+/// the ERP's own summary boxes verbatim — never the sum of the course
+/// rows, which can legitimately differ (partial table, double-counted
+/// OD); `summary_matches_courses` only flags that difference.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErpAttendance {
     pub semester: Option<String>,
@@ -268,6 +312,8 @@ pub struct ErpAttendance {
     pub summary_present: u32,
     pub summary_absent: u32,
     pub summary_od: u32,
+    /// Overall percent exactly as the ERP's summary box printed it;
+    /// `None` when unprinted or corrupt, with no computed fallback.
     pub summary_percent: Option<f32>,
     /// Summary boxes equal the sum of the course rows (warning if not).
     pub summary_matches_courses: bool,
@@ -284,7 +330,10 @@ impl From<&AttendanceData> for ErpAttendance {
             summary_present: data.summary.present,
             summary_absent: data.summary.absent,
             summary_od: data.summary.od,
-            summary_percent: data.summary.percent,
+            summary_percent: data
+                .summary
+                .percent
+                .filter(|p| p.is_finite() && (0.0..=100.0).contains(p)),
             summary_matches_courses: data.summary_matches_courses(),
             courses: data
                 .courses
@@ -293,11 +342,16 @@ impl From<&AttendanceData> for ErpAttendance {
                     course_code: course.course_code.clone(),
                     course_name: course.course_name.clone(),
                     course_type: course.course_type.label().to_string(),
+                    component: course.component.clone(),
+                    faculty_name: course.faculty_name.clone(),
                     classes_total: course.classes_total,
                     classes_present: course.classes_present,
                     classes_absent: course.classes_absent,
                     classes_od: course.classes_od,
-                    display_percent: course.percent(),
+                    erp_percent: course
+                        .erp_percent
+                        .filter(|p| p.is_finite() && (0.0..=100.0).contains(p)),
+                    computed_percent: course.computed_percent(),
                     counts_add_up: course.counts_add_up(),
                     skippable: course.skippable_with_rule(
                         erp_proto::types::ATTENDANCE_THRESHOLD_PERCENT,
@@ -330,6 +384,8 @@ pub struct ErpTimetableSlot {
 
 /// The timetable page, slots ordered Mon→Sun then by start time
 /// (unparseable slot labels last within their day, label order kept).
+/// Empty `slots` is legitimate (real check 22 Dec 2026: dashboard
+/// widgets showed headers only; no separate Time Table menu exists).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErpTimetable {
     pub semester: Option<String>,
@@ -391,141 +447,76 @@ impl From<&TimetableData> for ErpTimetable {
     }
 }
 
-/// One Fees Details row, amounts integer paise, read-only display.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErpFeeRow {
-    pub year: String,
-    pub semester: Option<String>,
-    pub category: String,
-    pub total_paise: i64,
-    pub paid_paise: i64,
-    pub balance_paise: i64,
-    pub concession_paise: i64,
-    pub refund_paise: i64,
-    pub total_due_paise: i64,
-}
-
-/// One instalment's read-only schedule info. There is deliberately no
-/// pay action, gateway or hand-off anywhere in these records: payment
-/// is permanently out of the app (Kunal's decision); the ERP payment
-/// pages are never navigated.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErpFeeInstallment {
-    pub label: Option<String>,
-    pub due_date: Option<String>,
-    pub fine_paise: Option<i64>,
-    pub payable_paise: Option<i64>,
-}
-
-/// A fee ledger (academic or hostel), ready to render, read-only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErpFees {
-    /// `Academic` or `Hostel`.
-    pub kind: String,
-    pub rows: Vec<ErpFeeRow>,
-    pub installments: Vec<ErpFeeInstallment>,
-    /// Sum of the ERP-printed row balances / Total Due column (paise).
-    pub balance_paise: i64,
-    pub total_due_paise: i64,
-    /// Every row and instalment settled (per-row, never netted).
-    pub is_cleared: bool,
-    /// Earliest due date with an amount still due, when one is printed.
-    pub next_due_date: Option<String>,
-    pub fetched_at_unix: u64,
-}
-
-impl From<&FeeStatus> for ErpFees {
-    fn from(data: &FeeStatus) -> Self {
-        Self {
-            kind: match data.kind {
-                FeeKind::Academic => "Academic".to_string(),
-                FeeKind::Hostel => "Hostel".to_string(),
-            },
-            rows: data
-                .rows
-                .iter()
-                .map(|row| ErpFeeRow {
-                    year: row.year.clone(),
-                    semester: row.semester.clone(),
-                    category: row.category.clone(),
-                    total_paise: row.total_paise,
-                    paid_paise: row.paid_paise,
-                    balance_paise: row.balance_paise,
-                    concession_paise: row.concession_paise,
-                    refund_paise: row.refund_paise,
-                    total_due_paise: row.total_due_paise,
-                })
-                .collect(),
-            installments: data
-                .installments
-                .iter()
-                .map(|installment| ErpFeeInstallment {
-                    label: installment.label.clone(),
-                    due_date: installment.due_date.clone(),
-                    fine_paise: installment.fine_paise,
-                    payable_paise: installment.payable_paise,
-                })
-                .collect(),
-            balance_paise: data.balance_paise(),
-            total_due_paise: data.total_due_paise(),
-            is_cleared: data.is_cleared(),
-            next_due_date: data.next_due_date().map(str::to_string),
-            fetched_at_unix: data.fetched_at_unix,
-        }
+/// The fees record for a parsed Fees Details payload: derived
+/// outstanding sum and cleared/next-due verdicts resolved here, at
+/// read time. Read-only — no pay/gateway/hand-off value is produced.
+pub fn fees_record(data: &FeeStatus) -> ErpFees {
+    ErpFees {
+        kind: match data.kind {
+            FeeKind::Academic => "Academic".to_string(),
+            FeeKind::Hostel => "Hostel".to_string(),
+        },
+        rows: data
+            .rows
+            .iter()
+            .map(|row| ErpFeeRow {
+                year: row.year.clone(),
+                semester: row.semester.clone(),
+                category: row.category.clone(),
+                applied_paise: row.applied_paise,
+                paid_paise: row.paid_paise,
+                excess_paise: row.excess_paise,
+                outstanding_paise: row.outstanding_paise,
+                receipt_date: row.receipt_date.clone(),
+                receipt_no: row.receipt_no.clone(),
+                cancelled: row.cancelled.clone(),
+            })
+            .collect(),
+        installments: data
+            .installments
+            .iter()
+            .map(|installment| ErpFeeInstallment {
+                label: installment.label.clone(),
+                due_date: installment.due_date.clone(),
+                fine_paise: installment.fine_paise,
+                payable_paise: installment.payable_paise,
+            })
+            .collect(),
+        outstanding_paise: data.outstanding_paise(),
+        is_cleared: data.is_cleared(),
+        next_due_date: data.next_due_date().map(str::to_string),
+        fetched_at_unix: data.fetched_at_unix,
     }
 }
 
-/// One notice, ready to render. `attachment_url` is only ever a plain
-/// public https URL: session-discovered hrefs are dropped by the parser
-/// before the payload (and therefore this record) exists.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErpNotice {
-    pub id: Option<String>,
-    pub title: String,
-    pub date: Option<String>,
-    pub category: Option<String>,
-    pub body: Option<String>,
-    pub source: Option<String>,
-    pub expires_on: Option<String>,
-    pub has_attachment: bool,
-    pub attachment_label: Option<String>,
-    pub attachment_url: Option<String>,
-}
-
-/// The notices page, ready to render, ERP order kept.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErpNotices {
-    pub notices: Vec<ErpNotice>,
-    pub fetched_at_unix: u64,
-}
-
-impl From<&NoticesData> for ErpNotices {
-    fn from(data: &NoticesData) -> Self {
-        Self {
-            notices: data
-                .notices
-                .iter()
-                .map(|notice| ErpNotice {
-                    id: notice.id.clone(),
-                    title: notice.title.clone(),
-                    date: notice.date.clone(),
-                    category: notice.category.clone(),
-                    body: notice.body.clone(),
-                    source: notice.source.clone(),
-                    expires_on: notice.expires_on.clone(),
-                    has_attachment: notice.attachment.is_some(),
-                    attachment_label: notice
-                        .attachment
-                        .as_ref()
-                        .and_then(|attachment| attachment.label.clone()),
-                    attachment_url: notice
-                        .attachment
-                        .as_ref()
-                        .and_then(|attachment| attachment.url.clone()),
-                })
-                .collect(),
-            fetched_at_unix: data.fetched_at_unix,
-        }
+/// The notices record for a parsed notices payload, ERP order kept,
+/// attachment affordance lifted. `attachment_url` is always `None`:
+/// the parser never stores an attachment URL (session hrefs are
+/// re-discovered live by the host), so only the label survives.
+pub fn notices_record(data: &NoticesData) -> ErpNotices {
+    ErpNotices {
+        notices: data
+            .notices
+            .iter()
+            .map(|notice| ErpNotice {
+                id: notice.id.clone(),
+                title: notice.title.clone(),
+                date: notice.date.clone(),
+                category: notice.category.clone(),
+                body: notice.body.clone(),
+                source: notice.source.clone(),
+                expires_on: notice.expires_on.clone(),
+                has_attachment: notice.attachment.is_some(),
+                attachment_label: notice
+                    .attachment
+                    .as_ref()
+                    .and_then(|attachment| attachment.label.clone()),
+                // Never surfaced, even if a tampered cache payload
+                // carries one: URLs are re-discovered live.
+                attachment_url: None,
+            })
+            .collect(),
+        fetched_at_unix: data.fetched_at_unix,
     }
 }
 
@@ -629,13 +620,18 @@ fn marks_summary(components: &[InternalMarkComponent]) -> MarksSummary {
     }
 }
 
-/// One course line of Internal Marks, ready to render. Components are
-/// present only once the detail popup has been fetched and joined;
-/// until then the totals honestly stay `None`/0-declared.
+/// One course line of Internal Marks, ready to render. `obtained` is
+/// the tab's own printed figure (real check 22 Dec 2026: obtained
+/// only, no maximum printed — `percent_of_declared_max` therefore
+/// stays `None` until a popup prints maxima). Components are present
+/// only once the detail popup has been fetched and joined.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErpInternalMarksCourse {
+    /// Full code incl. `T`/`L` type suffix; joins key on this verbatim.
     pub course_code: String,
     pub course_name: Option<String>,
+    /// Obtained as printed on the tab; `None` = not posted, never 0.
+    pub obtained: Option<f32>,
     pub components: Vec<ErpInternalMarkComponent>,
     /// Derived at read: sum of declared components, `None` if none.
     pub obtained_total: Option<f32>,
@@ -668,6 +664,7 @@ impl From<&InternalMarksData> for ErpInternalMarks {
                     ErpInternalMarksCourse {
                         course_code: course.course_code.clone(),
                         course_name: course.course_name.clone(),
+                        obtained: sane_nonnegative(course.obtained),
                         components: course
                             .components
                             .iter()
@@ -719,9 +716,10 @@ impl From<&InternalMarksDetailData> for ErpInternalMarksDetail {
     }
 }
 
-/// One course line on a semester result. Every figure is `Option`: the
-/// result schema is provisional/unverified in `erp-proto`, so an absent
-/// grade/credit/point stays absent, never 0.
+/// One course line on a semester result (legacy/mock shape: the real
+/// Result Details tab prints per-semester summaries, no per-course
+/// rows). Every figure is `Option`: an absent grade/credit/point
+/// stays absent, never 0.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErpResultCourse {
     pub course_code: String,
@@ -732,6 +730,23 @@ pub struct ErpResultCourse {
     pub total_marks: Option<f32>,
 }
 
+/// One semester summary row from Result Details, exactly as printed
+/// (real shape verified 22 Dec 2026). SGPA/CGPA are the ERP's printed
+/// figures, never recomputed; registered and earned credits stay
+/// separate. `Option` is "not printed", never zero.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ErpResultSummary {
+    pub session: Option<String>,
+    pub section: Option<String>,
+    pub registered_courses: Option<u32>,
+    pub failed_courses: Option<u32>,
+    pub registered_credits: Option<f32>,
+    pub earned_credits: Option<f32>,
+    pub sgpa: Option<f32>,
+    pub cgpa: Option<f32>,
+    pub result_date: Option<String>,
+}
+
 /// The Result Details page, ready to render. Empty (nothing published)
 /// is a legitimate state: `is_published` false, totals `None`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -739,15 +754,23 @@ pub struct ErpResults {
     pub semester: Option<String>,
     pub session: Option<String>,
     pub courses: Vec<ErpResultCourse>,
+    /// Real Result Details rows, one per semester, in printed order.
+    #[serde(default)]
+    pub summaries: Vec<ErpResultSummary>,
+    /// Printed SGPA/CGPA of the (last) summary row, mirrored from the
+    /// payload; per-semester figures live in `summaries`.
     pub sgpa: Option<f32>,
     pub cgpa: Option<f32>,
-    /// Derived at read: any course row or printed SGPA/CGPA exists.
+    /// Derived at read: any summary row (the real shape), legacy
+    /// course row, or printed SGPA/CGPA exists.
     pub is_published: bool,
-    /// Derived at read: sum of credits when every course printed one.
+    /// Derived at read: sum of the summaries' earned credits when
+    /// every summary printed one; with no summaries (legacy/mock
+    /// shape) the sum of course credits when every course printed
+    /// one. A partial sum is never presented as a total.
     pub total_credits: Option<f32>,
-    /// The ERP result schema was empty in recon and is unverified;
-    /// screens must not present these figures as confirmed until a
-    /// real published result verifies the columns.
+    /// The Result Details schema is verified against the real tab
+    /// (22 Dec 2026): summary rows under the exact printed headers.
     pub schema_verified: bool,
     pub fetched_at_unix: u64,
 }
@@ -771,11 +794,33 @@ impl From<&ResultData> for ErpResults {
                     total_marks: sane_nonnegative(course.total_marks),
                 })
                 .collect(),
+            summaries: data
+                .summaries
+                .iter()
+                .map(|summary| ErpResultSummary {
+                    session: summary.session.clone(),
+                    section: summary.section.clone(),
+                    registered_courses: summary.registered_courses,
+                    failed_courses: summary.failed_courses,
+                    registered_credits: sane_nonnegative(summary.registered_credits),
+                    earned_credits: sane_nonnegative(summary.earned_credits),
+                    sgpa: sane_nonnegative(summary.sgpa),
+                    cgpa: sane_nonnegative(summary.cgpa),
+                    result_date: summary.result_date.clone(),
+                })
+                .collect(),
             sgpa,
             cgpa,
-            is_published: !data.courses.is_empty() || sgpa.is_some() || cgpa.is_some(),
-            total_credits: credit_total(data.courses.iter().map(|course| course.credits)),
-            schema_verified: false,
+            is_published: !data.summaries.is_empty()
+                || !data.courses.is_empty()
+                || sgpa.is_some()
+                || cgpa.is_some(),
+            total_credits: if data.summaries.is_empty() {
+                credit_total(data.courses.iter().map(|course| course.credits))
+            } else {
+                credit_total(data.summaries.iter().map(|summary| summary.earned_credits))
+            },
+            schema_verified: true,
             fetched_at_unix: data.fetched_at_unix,
         }
     }
@@ -948,6 +993,15 @@ pub struct ErpRegisteredCourse {
     pub course_type: Option<String>,
     pub session: Option<String>,
     pub semester: Option<String>,
+    /// Real-tab columns verbatim; `None` when not printed.
+    #[serde(default)]
+    pub section: Option<String>,
+    #[serde(default)]
+    pub course_status: Option<String>,
+    #[serde(default)]
+    pub exam_type: Option<String>,
+    #[serde(default)]
+    pub registration_type: Option<String>,
 }
 
 /// The Course Registered page, ERP order kept. Also the join source
@@ -989,6 +1043,10 @@ impl From<&CourseRegisteredData> for ErpCourseRegistered {
                     .map(|course_type| course_type.label().to_string()),
                 session: course.session.clone(),
                 semester: course.semester.clone(),
+                section: course.section.clone(),
+                course_status: course.course_status.clone(),
+                exam_type: course.exam_type.clone(),
+                registration_type: course.registration_type.clone(),
             })
             .collect();
         Self {
@@ -1042,6 +1100,13 @@ pub struct ErpProfile {
     /// Derived at read: `programme · branch` with whichever parts the
     /// ERP printed; `None` when it printed neither.
     pub display_subtitle: Option<String>,
+    /// Photo pattern metadata (never a URL): `Some` only when the
+    /// profile page carried one unambiguous photo candidate. The
+    /// bytes are fetched live through the origin-pinned session and
+    /// cached app-private as the avatar file; absent/ambiguous means
+    /// the initials placeholder. See `erp_proto::types::PhotoPattern`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo_pattern: Option<PhotoPattern>,
     pub fetched_at_unix: u64,
 }
 
@@ -1075,6 +1140,7 @@ impl From<&StudentProfile> for ErpProfile {
             division: data.division.clone(),
             batch: data.batch.clone(),
             display_subtitle: (!subtitle_parts.is_empty()).then(|| subtitle_parts.join(" · ")),
+            photo_pattern: data.photo_pattern.clone(),
             fetched_at_unix: data.fetched_at_unix,
         }
     }

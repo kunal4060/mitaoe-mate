@@ -47,10 +47,11 @@ internal fun CourseCard(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    // Calculated surfaces read no-counted-class as no classes yet (incl. a
-    // corrupt total > 0 with nothing counted); insights off shows ERP's own
-    // counts, so only ERP's total decides there.
-    val noClasses = if (insights) course.noClassesYet else course.total <= 0
+    // The card's primary numbers are ERP's own in both modes (printed
+    // percent, attended/total), so only ERP's total decides "no
+    // classes yet" here; calculated surfaces keep their own
+    // no-counted-class reading (Standing.noClassesYet).
+    val noClasses = course.total <= 0
     val standing = when {
         insights -> course.standing
         course.debarred -> Standing.Debarred
@@ -68,14 +69,17 @@ internal fun CourseCard(
     // With no classes left this semester there is nothing to skip or attend, so no chip.
     val advice = if (insights && plan?.semesterOver != true) course.advice(showSkipAdvice) else null
     val name = course.displayName
-    val attended = if (insights) course.countedAttended else course.attended.coerceAtLeast(0)
-    val held = if (insights) course.countedHeld else course.total.coerceAtLeast(0)
+    // ERP's attended/total are the primary count in both modes; the
+    // app's counted sessions (labs halved, unposted excluded) are a
+    // labelled extra beside them, never a replacement figure.
+    val attended = course.attended.coerceAtLeast(0)
+    val held = course.total.coerceAtLeast(0)
     // The plan also counts classes held since ERP's last update; ERP's own gap until it loads.
     val unposted = if (insights) (plan?.unposted ?: course.sessionsUnposted).coerceAtLeast(0) else 0
-    val percentLabel = if (insights) course.percentLabel else course.reportedPercentLabel
-    // No counted class: an empty bar under the "–", never a partial fill
-    // from a corrupt nonzero percent (the ring's rule, AttendancePill).
-    val barPercent = if (insights) (if (noClasses) 0.0 else course.percent) else (course.reportedPercent ?: 0.0)
+    val percentLabel = course.percentLabel
+    // The bar fills to the ERP-printed percent; no printed figure is
+    // an empty bar under the "–", never a computed fill.
+    val barPercent = course.reportedPercent ?: 0.0
     // The core's debar line names legacy exams ("Debarred for CAT-II");
     // map those names, but leave ERP's verbatim status exactly as printed.
     val debarLine = if (insights) course.debarLine?.let { examDisplayName(it) } else course.verbatimDebar
@@ -92,9 +96,9 @@ internal fun CourseCard(
             .semantics {
                 contentDescription = listOfNotNull(
                     name,
-                    // Insights off, ERP can still report a percent beside
-                    // a zero total: the badge shows it, so say it too
-                    // instead of only "no classes yet".
+                    // ERP can still report a percent beside a zero
+                    // total: the badge shows it, so say it too instead
+                    // of only "no classes yet".
                     when {
                         !noClasses -> "$percentLabel, $attended of $held attended"
                         percentLabel != "–" -> percentLabel
@@ -130,8 +134,12 @@ internal fun CourseCard(
                 Row(Modifier.weight(1f)) {
                     RollingText("$attended", style = countStyle.copy(fontWeight = FontWeight.Bold), color = scheme.onSurface)
                     RollingText("/$held", style = countStyle, color = scheme.onSurfaceVariant)
-                    // Held but not posted yet: beside the count it belongs with, not in the outlook.
-                    val rest = "${if (insights && course.isLab) " sessions" else ""}${if (unposted > 0) " · $unposted not posted" else ""}"
+                    // Labelled extras beside ERP's count: the app's
+                    // counted lab sessions, and classes held but not
+                    // posted yet (beside the count they belong with,
+                    // not in the outlook).
+                    val sessions = if (insights && course.isLab) " · ${course.countedAttended}/${course.countedHeld} sessions" else ""
+                    val rest = "$sessions${if (unposted > 0) " · $unposted not posted" else ""}"
                     if (rest.isNotEmpty()) Text(rest, style = countStyle, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -191,7 +199,7 @@ private fun StandingBadge(standing: Standing, label: String, tone: Tone) {
         }
         ThemeBadge(BadgeRole.Status, fill, Modifier.size(62.dp), variant = variant) {
             val style = MaterialTheme.typography.titleLargeEmphasized.nums(
-                fontSize = if (label.length > 3) 16.sp else 19.sp,
+                fontSize = when { label.length > 5 -> 13.sp; label.length > 3 -> 16.sp; else -> 19.sp },
                 fontWeight = FontWeight.W800,
                 letterSpacing = (-0.5).sp,
             )
@@ -255,7 +263,7 @@ private fun StandingBadge(standing: Standing, label: String, tone: Tone) {
         }
     }
     Box(badgeModifier, Alignment.Center) {
-        val style = MaterialTheme.typography.titleLargeEmphasized.nums(fontSize = if (label.length > 3) 16.sp else 19.sp, fontWeight = FontWeight.W800, letterSpacing = (-0.5).sp)
+        val style = MaterialTheme.typography.titleLargeEmphasized.nums(fontSize = when { label.length > 5 -> 13.sp; label.length > 3 -> 16.sp; else -> 19.sp }, fontWeight = FontWeight.W800, letterSpacing = (-0.5).sp)
         RollingText(label, style = style, color = ink)
     }
 }

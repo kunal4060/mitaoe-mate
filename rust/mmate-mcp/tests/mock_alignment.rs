@@ -1,13 +1,13 @@
 //! Mock-data honesty + `erp-proto` shape alignment (Phase N prep).
 //!
-//! `mmate-mcp` deliberately does not depend on `erp-proto` (JSON-only
-//! dependency list; no credential-adjacent code in the skeleton), so
-//! alignment is pinned here instead: exact key sets per tool,
-//! mirroring the `erp-proto` parser types field for field. If an
-//! `erp-proto` type gains/renames a field, update the mock and this
-//! file together — a client built against the mock must never be
-//! trained on shapes the real core will not emit. Deliberate
-//! divergences are listed in `src/core.rs` module docs.
+//! The cache core decodes the typed `erp-proto` payloads directly
+//! (see `src/cache_core.rs`); the mock mirrors those parser types by
+//! field name, and alignment is pinned here: exact key sets per
+//! tool. If an `erp-proto` type gains/renames a field, update the
+//! mock, the cache core's whitelist emission and this file together
+//! — a client built against the mock must never be trained on
+//! shapes the real core will not emit. Deliberate divergences are
+//! listed in `src/core.rs` module docs.
 
 use mmate_mcp::tools::TOOL_NAMES;
 use mmate_mcp::{ConsentGate, MockCore, Server};
@@ -163,10 +163,12 @@ fn mock_shapes_mirror_erp_proto_field_names() {
                 "classes_od",
                 "classes_present",
                 "classes_total",
+                "component",
                 "course_code",
                 "course_name",
                 "course_type",
                 "erp_percent",
+                "faculty_name",
                 "history"
             ]
         );
@@ -264,7 +266,7 @@ fn mock_shapes_mirror_erp_proto_field_names() {
     );
     assert_eq!(
         keys(&marks["courses"][0]),
-        ["components", "course_code", "course_name"]
+        ["components", "course_code", "course_name", "obtained"]
     );
     assert_eq!(
         keys(&marks["courses"][0]["components"][0]),
@@ -283,10 +285,12 @@ fn mock_shapes_mirror_erp_proto_field_names() {
             "published",
             "semester",
             "session",
-            "sgpa"
+            "sgpa",
+            "summaries"
         ]
     );
     assert_eq!(results["courses"], json!([]));
+    assert_eq!(results["summaries"], json!([]));
     assert_eq!(results["sgpa"], Value::Null);
     assert_eq!(results["cgpa"], Value::Null);
     assert_eq!(results["published"], false);
@@ -304,20 +308,22 @@ fn mock_shapes_mirror_erp_proto_field_names() {
     assert_eq!(
         keys(row),
         [
-            "balance_paise",
+            "applied_paise",
+            "cancelled",
             "category",
-            "concession_paise",
+            "excess_paise",
+            "outstanding_paise",
             "paid_paise",
-            "refund_paise",
+            "receipt_date",
+            "receipt_no",
             "semester",
-            "total_due_paise",
-            "total_paise",
             "year"
         ]
     );
     assert_eq!(
-        row["total_paise"].as_i64().expect("total"),
-        row["paid_paise"].as_i64().expect("paid") + row["balance_paise"].as_i64().expect("balance")
+        row["applied_paise"].as_i64().expect("applied"),
+        row["paid_paise"].as_i64().expect("paid")
+            + row["outstanding_paise"].as_i64().expect("outstanding")
     );
     assert_eq!(fees["hostel"], Value::Null);
 

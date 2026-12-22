@@ -61,8 +61,8 @@ fun AttendanceGuide() {
         item("numbers") {
             SectionCard(title = "What each number means") {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.lg)) {
-                    Explained(1, "92%", "The percentage ERP reports, shown rounded to a whole number. When ERP reports a percentage, Safe or Below follows that reported figure itself, not the rounded label and not attended ÷ held: a reported 75% or more never says Attend (it may say Don't skip when the counts leave no margin), while a reported figure just under 75% can still label as 75% and say Attend. Treat a borderline 75% as no margin.")
-                    Explained(2, "22/24", "Attended out of held, for classes ERP has posted. The app counts on duty as attended. For labs both numbers are sessions, not periods (see Labs).")
+                    Explained(1, "92%", "The percentage exactly as ERP reports it, at ERP's own precision (89.23% stays 89.23%, never rounded to 89%). Safe or Below follows that reported figure itself, not attended ÷ held: a reported 75% or more never says Attend (it may say Don't skip when the counts leave no margin), while a reported figure just under 75% says Attend. Treat a borderline 75% as no margin. When ERP reports no percentage, the badge shows –; the app's own computed figure appears only in the calculator and other labelled estimates, never in the badge.")
+                    Explained(2, "22/24", "Attended out of total, exactly as ERP's Present and Total columns show them. For labs the app's counted sessions appear beside them as a labelled extra (see Labs); ERP's own counts stay first.")
                     Explained(3, "1 not posted", "Classes already held that ERP hasn't posted yet. They are not counted as left, but the app can't know whether you went, so it counts them as open, together with the classes left, for to spare, needed and max.")
                     Explained(
                         4,
@@ -94,7 +94,7 @@ fun AttendanceGuide() {
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.md)) {
                     Icon(Lucide.FlaskConical, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
-                        "The app counts a lab session as one unit everywhere here: attended/held, Can skip, left and to spare are all sessions. If ERP lists a two-period lab as 2 classes, the app halves ERP's attended and held counts into sessions before working out Can skip (an odd held count rounds up, an odd attended count rounds down); the percentage shown is still ERP's reported figure. The app also stops counting labs at the lab-exam days on its calendar. Whether MITAOE's ERP counts labs either way is unverified, so check ERP.",
+                        "The card and detail always show ERP's own attended/total and percentage first. Inside the estimates, the app counts a lab session as one unit: Can skip, left, to spare and the calculator are all sessions, shown beside ERP's counts as a labelled extra. If ERP lists a two-period lab as 2 classes, the app halves ERP's attended and held counts into sessions before working out Can skip (an odd held count rounds up, an odd attended count rounds down). The app also stops counting labs at the lab-exam days on its calendar. Whether MITAOE's ERP counts labs either way is unverified, so check ERP.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }

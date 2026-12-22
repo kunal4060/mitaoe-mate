@@ -1,0 +1,1352 @@
+//! The ERP sync sweep: refresh orchestration over the whole
+//! [`pagespec`] registry (22 active pages; `hostel_fees` is disabled
+//! and not visited by [`pagespec::each`], so it can never be planned,
+//! and the executor refuses it again by name as defence in depth).
+//!
+//! Two halves, deliberately separate:
+//!
+//! - [`plan`] is pure. Given the sweep request (term, generation,
+//!   clock, stale-only vs forced) and a snapshot of what the cache
+//!   holds (per-page stamps + the course codes a cached popup parent
+//!   already knows), it decides which pages are due, in which order,
+//!   and why the rest are skipped. No I/O, no transport, no clock of
+//!   its own — every input is a value, so the TTL/term/popup rules are
+//!   unit-testable without a filesystem.
+//! - [`run_sweep`] executes a plan against an [`ErpTransport`] and the
+//!   cache. The transport is a seam: today only the test mock
+//!   implements it (request mechanics are still `ReconPending`, and
+//!   there is no login/session code in this module — the sweep never
+//!   sees credentials, cookies or discovered hrefs). When Phase F
+//!   lands, the real transport resolves the page's [`NavSpec`] label
+//!   to this session's href, builds the request with
+//!   `PageSpec::build_request`, and returns the body; the sweep's
+//!   contract does not change.
+//!
+//! Rules the orchestration enforces:
+//!
+//! - **Payment is never fetched.** The registry contains no payment
+//!   page and no spec's nav points at an excluded menu label; the
+//!   executor re-checks both before every transport call and refuses
+//!   the step instead of fetching. Fees are the read-only
+//!   `Fees Details` tab only.
+//! - **TTL stale check.** A page is due when its cache is absent,
+//!   older than its spec's `freshness_ttl_secs`, stamped under another
+//!   parser schema, stamped for another term, or stamped implausibly
+//!   far in the future (clock moved backwards — a future stamp must
+//!   not read as fresh forever). Fresh pages are skipped, not
+//!   refetched. `ForceAll` (manual refresh) makes every plannable page
+//!   due but changes nothing else.
+//! - **Term-scoped pages need the term.** Without a [`TermKey`] they
+//!   are skipped as `NoTerm`, never fetched into a guessed term;
+//!   global pages still sweep. A stamp filed under another term is
+//!   stale evidence, not current data.
+//! - **Popups run after their parent.** `attendance_history` and
+//!   `internal_marks_detail` expand to one step per course code,
+//!   ordered immediately after the parent page's slot. Codes known
+//!   from the cached parent are planned up front; codes that only a
+//!   freshly fetched parent reveals are inserted right behind the
+//!   parent step by the executor (same TTL check), so a first-ever
+//!   sweep still reaches the popups. Duplicate/blank/malformed codes
+//!   never become steps.
+//! - **One page failing never stops the rest** — drift, an empty parse
+//!   over good cache, a network/server error, a cache I/O failure:
+//!   recorded per step, sweep continues. The one exception is an
+//!   auth-class failure (session expired, locked out, captcha,
+//!   credentials): every later fetch would fail the same way against
+//!   a dead session, and the auth taxonomy's whole point is not to
+//!   replay into a lockout, so the remaining steps are marked
+//!   `Aborted` unfetched.
+//! - **Drift keeps the good cache.** Bodies go through
+//!   [`cache_io::ErpCache::ingest_and_store`], i.e. the
+//!   [`super::ingest`] parse + `cache_guard` seam: an unrecognised
+//!   layout or an empty parse over a non-empty cache leaves the stored
+//!   envelope byte-identical and reports `KeptExisting`.
+//! - **One generation per sweep.** Every page stored by a sweep is
+//!   stamped with the same [`SyncGeneration`]. The caller may supply
+//!   it; when it does not, the planner derives `max(existing) + 1`
+//!   from the snapshot so a sweep can never roll the cache back over
+//!   a newer one (the cache layer also refuses older generations).
+//! - **Change inbox.** A stored page is diffed against the payload it
+//!   replaced: attendance percent moves (per course and summary, the
+//!   ERP-printed figure) and notices that were not in the previous
+//!   copy become [`InboxChange`]s. A first fetch primes silently —
+//!   everything is "new" then, which is not a change. Kept/rejected
+//!   pages produce no changes: drift must not manufacture inbox noise.
+//!
+//! Cache access goes through `cache_io` exactly as it stands
+//! (`ErpCache::read` / `ingest_and_store`, namespace passed per call);
+//! this module owns no files and duplicates no envelope logic.
+//! [`Core::erp_sweep`] is the wired entry point: identity-gated
+//! (real vs demo namespace), with the `erp_cache` file lock taken
+//! per cache operation — never across a transport fetch — and the
+//! gate re-checked per operation, so a sign-out mid-sweep fails the
+//! remaining steps instead of resurrecting the torn-down cache. A
+//! genuine cache read failure is never
+//! read as "absent": the page is skipped as unreadable rather than
+//! fetched over a cache that merely could not be read.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::PoisonError;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use erp_proto::auth::{FailureKind, classify};
+use erp_proto::cache_guard::{KeepReason, PageStamp, SyncGeneration};
+use erp_proto::error::ErpError;
+use erp_proto::pagespec::{self, NavSpec, PageSpec, Query, Visit, is_excluded_menu_label};
+use erp_proto::term::{TermKey, escape_cache_segment};
+
+use super::IngestOutcome;
+use super::cache_io::{CacheIoError, CacheNamespace, ErpCache};
+use crate::Core;
+
+/// How far ahead of the sweep clock a stamp may sit before it counts
+/// as future-dated (clock moved backwards) rather than fresh. Small
+/// skew (NTP steps, a fetch stamped by a slightly fast clock) stays
+/// fresh; anything past this refetches instead of trusting a stamp
+/// from the future until the clock catches up.
+const FUTURE_SKEW_ALLOWANCE_SECS: u64 = 300;
+
+/// One cache identity in the sweep: a registry page plus its declared
+/// argument values (popups key by `course_code`). Argument order is
+/// the spec's declared order, so keys compare and hash stably.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct PageKey {
+    pub(crate) page: &'static str,
+    pub(crate) args: Vec<(String, String)>,
+}
+
+impl PageKey {
+    fn plain(page: &'static str) -> Self {
+        Self {
+            page,
+            args: Vec::new(),
+        }
+    }
+
+    fn popup(page: &'static str, course_code: &str) -> Self {
+        Self {
+            page,
+            args: vec![("course_code".to_string(), course_code.to_string())],
+        }
+    }
+
+    /// The `course_code` argument, for popup keys.
+    pub(crate) fn course_code(&self) -> Option<&str> {
+        self.args
+            .iter()
+            .find(|(name, _)| name == "course_code")
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// Registry metadata the planner needs, snapshotted from
+/// [`pagespec::each`] so planning never touches a typed payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RegistryPage {
+    pub(crate) name: &'static str,
+    pub(crate) args: &'static [&'static str],
+    pub(crate) nav: NavSpec,
+    pub(crate) freshness_ttl_secs: u64,
+    pub(crate) schema_version: u32,
+    pub(crate) term_scoped: bool,
+}
+
+impl RegistryPage {
+    pub(crate) fn is_popup(&self) -> bool {
+        self.nav.popup_of.is_some()
+    }
+
+    /// True when this page must never be fetched: a disabled spec (no
+    /// route at all), an excluded (payment) menu label, or the
+    /// disabled `hostel_fees` by name. No registry page trips this
+    /// today; the check exists so a future registry edit that
+    /// repoints a spec at a payment page fails closed in the sweep
+    /// instead of fetching it.
+    pub(crate) fn is_excluded(&self) -> bool {
+        if self.name == "hostel_fees" {
+            return true;
+        }
+        let nav = &self.nav;
+        if nav.menu_label.is_none()
+            && nav.tab_label.is_none()
+            && nav.dashboard_widget.is_none()
+            && nav.popup_of.is_none()
+        {
+            return true;
+        }
+        match (nav.menu_section, nav.menu_label) {
+            (Some(section), Some(label)) => is_excluded_menu_label(section, label),
+            (_, Some(label)) => is_excluded_menu_label("", label),
+            _ => false,
+        }
+    }
+}
+
+/// The active registry, in [`pagespec::each`] order (22 pages;
+/// `hostel_fees` absent by construction).
+pub(crate) fn registry() -> Vec<RegistryPage> {
+    struct Collect(Vec<RegistryPage>);
+    impl Visit for Collect {
+        fn page<T: Serialize + DeserializeOwned + Send + 'static>(
+            &mut self,
+            spec: &'static PageSpec<T>,
+        ) {
+            self.0.push(RegistryPage {
+                name: spec.name,
+                args: spec.args,
+                nav: spec.nav,
+                freshness_ttl_secs: spec.freshness_ttl_secs,
+                schema_version: spec.schema_version,
+                term_scoped: spec.term_scoped,
+            });
+        }
+    }
+    let mut collect = Collect(Vec::new());
+    pagespec::each(&mut collect);
+    collect.0
+}
+
+#[cfg(test)]
+fn registry_page(name: &str) -> Option<RegistryPage> {
+    registry().into_iter().find(|page| page.name == name)
+}
+
+/// Stale-only background refresh, or a manual refresh that refetches
+/// every plannable page regardless of TTL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SweepMode {
+    StaleOnly,
+    ForceAll,
+}
+
+/// What one sweep is asked to do. `generation: None` derives the next
+/// generation from the cache snapshot (see module docs); `term: None`
+/// sweeps global pages only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SweepRequest {
+    pub(crate) term: Option<TermKey>,
+    pub(crate) generation: Option<SyncGeneration>,
+    pub(crate) now_unix: u64,
+    pub(crate) mode: SweepMode,
+}
+
+/// What the snapshot found for one page key. `Unreadable` is a genuine
+/// cache I/O failure: never treated as absent (a suspect-empty fetch
+/// must not overwrite a good cache that merely could not be read).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StampState {
+    Absent,
+    Present(PageStamp),
+    Unreadable,
+}
+
+/// The planner's view of the cache, built by the executor from
+/// `cache_io` reads (or by hand in planner tests).
+#[derive(Debug, Default)]
+pub(crate) struct SweepInputs {
+    /// Stamp per page key; a missing entry means absent.
+    pub(crate) stamps: HashMap<PageKey, StampState>,
+    /// Course codes the cached parent page already lists, keyed by
+    /// parent page name (`attendance`, `internal_marks`). Empty/absent
+    /// means the popup expansion is deferred to the executor, which
+    /// expands from the freshly fetched parent.
+    pub(crate) popup_courses: HashMap<&'static str, Vec<String>>,
+}
+
+impl SweepInputs {
+    fn stamp(&self, key: &PageKey) -> StampState {
+        self.stamps.get(key).cloned().unwrap_or(StampState::Absent)
+    }
+}
+
+/// Why a step is due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DueReason {
+    /// Nothing cached yet.
+    Missing,
+    /// Cached, but at/past the spec's freshness TTL.
+    Expired { age_secs: u64, ttl_secs: u64 },
+    /// Stamped under another parser schema; refetch before trusting.
+    SchemaMismatch { stamped: u32, current: u32 },
+    /// Stamped for another term (or no term) on a term-scoped page.
+    TermMismatch,
+    /// Stamped implausibly far ahead of the sweep clock.
+    FutureDated { fetched_at_unix: u64 },
+    /// Manual refresh: due regardless of freshness.
+    Forced,
+}
+
+/// Why a page was not planned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SkipReason {
+    /// Inside its freshness TTL.
+    Fresh { age_secs: u64, ttl_secs: u64 },
+    /// Term-scoped page but the sweep has no term.
+    NoTerm,
+    /// Cache read failed; fetching over it could destroy good data.
+    CacheUnreadable,
+    /// Disabled/payment page; never fetched (defence in depth — the
+    /// registry holds none).
+    Excluded,
+    /// A popup course code from the parent payload is blank/malformed;
+    /// it never becomes a fetch or a cache path.
+    InvalidCourseCode { course_code: String },
+}
+
+/// One planned fetch, in execution order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SweepStep {
+    pub(crate) key: PageKey,
+    pub(crate) due: DueReason,
+}
+
+/// A page the planner left out, with the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SkippedPage {
+    pub(crate) key: PageKey,
+    pub(crate) reason: SkipReason,
+}
+
+/// The planner's verdict for one sweep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SweepPlan {
+    /// The generation every store in this sweep is stamped with.
+    pub(crate) generation: SyncGeneration,
+    pub(crate) steps: Vec<SweepStep>,
+    pub(crate) skipped: Vec<SkippedPage>,
+    /// Popup pages whose course codes were not known at plan time
+    /// (no cached parent); the executor expands them from the parent
+    /// it fetches. Empty when every parent was cached.
+    pub(crate) deferred_popups: Vec<&'static str>,
+}
+
+/// The due verdict for one page against its stamp state, shared by
+/// the planner and the executor's popup expansion so both apply the
+/// identical TTL/term/schema rules. `Ok(reason)` = due,
+/// `Err(reason)` = skip.
+fn due_verdict(
+    page: &RegistryPage,
+    request: &SweepRequest,
+    stamp: &StampState,
+) -> Result<DueReason, SkipReason> {
+    if page.is_excluded() {
+        return Err(SkipReason::Excluded);
+    }
+    if page.term_scoped && request.term.is_none() {
+        return Err(SkipReason::NoTerm);
+    }
+    let stamp = match stamp {
+        StampState::Unreadable => return Err(SkipReason::CacheUnreadable),
+        StampState::Absent => {
+            return Ok(if request.mode == SweepMode::ForceAll {
+                DueReason::Forced
+            } else {
+                DueReason::Missing
+            });
+        }
+        StampState::Present(stamp) => stamp,
+    };
+    if request.mode == SweepMode::ForceAll {
+        return Ok(DueReason::Forced);
+    }
+    if stamp.schema_mismatch(page.schema_version) {
+        return Ok(DueReason::SchemaMismatch {
+            stamped: stamp.schema_version,
+            current: page.schema_version,
+        });
+    }
+    if page.term_scoped && stamp.term.as_ref() != request.term.as_ref() {
+        return Ok(DueReason::TermMismatch);
+    }
+    if stamp.fetched_at_unix > request.now_unix.saturating_add(FUTURE_SKEW_ALLOWANCE_SECS) {
+        return Ok(DueReason::FutureDated {
+            fetched_at_unix: stamp.fetched_at_unix,
+        });
+    }
+    let age_secs = request.now_unix.saturating_sub(stamp.fetched_at_unix);
+    if age_secs >= page.freshness_ttl_secs {
+        Ok(DueReason::Expired {
+            age_secs,
+            ttl_secs: page.freshness_ttl_secs,
+        })
+    } else {
+        Err(SkipReason::Fresh {
+            age_secs,
+            ttl_secs: page.freshness_ttl_secs,
+        })
+    }
+}
+
+/// A course code safe to fetch and to file cache under: the same
+/// rules `Query::require_arg` + `cache_path` enforce (trimmed,
+/// non-empty, bounded, no control characters, escaped segment within
+/// the filename budget), checked at plan time so a malformed code
+/// from a drifted parent payload is skipped, never fetched.
+fn valid_course_code(raw: &str) -> Option<String> {
+    let code = raw.trim();
+    if code.is_empty()
+        || code.chars().count() > 256
+        || code.chars().any(char::is_control)
+        || escape_cache_segment(code).len() > 200
+    {
+        None
+    } else {
+        Some(code.to_string())
+    }
+}
+
+/// Plans one sweep over the registry. Pure: same request + inputs,
+/// same plan. Popup steps sit immediately after their parent's slot
+/// (whether the parent itself is due or skipped fresh), one per
+/// known course code, deduplicated in parent order.
+pub(crate) fn plan(request: &SweepRequest, inputs: &SweepInputs) -> SweepPlan {
+    let pages = registry();
+    let generation = request.generation.unwrap_or_else(|| {
+        let max_existing = inputs
+            .stamps
+            .values()
+            .filter_map(|state| match state {
+                StampState::Present(stamp) => Some(stamp.generation.0),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        SyncGeneration(max_existing.saturating_add(1).max(1))
+    });
+
+    let mut steps: Vec<SweepStep> = Vec::new();
+    let mut skipped: Vec<SkippedPage> = Vec::new();
+    let mut deferred_popups: Vec<&'static str> = Vec::new();
+
+    // Non-popup pages in registry order; each popup's expanded steps
+    // are emitted right after its parent's slot.
+    for page in pages.iter().filter(|page| !page.is_popup()) {
+        let key = PageKey::plain(page.name);
+        match due_verdict(page, request, &inputs.stamp(&key)) {
+            Ok(due) => steps.push(SweepStep { key, due }),
+            Err(reason) => skipped.push(SkippedPage { key, reason }),
+        }
+        for popup in pages
+            .iter()
+            .filter(|popup| popup.nav.popup_of == Some(page.name))
+        {
+            plan_popup(
+                popup,
+                request,
+                inputs,
+                &mut steps,
+                &mut skipped,
+                &mut deferred_popups,
+            );
+        }
+    }
+    // A popup whose parent is not in the registry (cannot happen
+    // today) is deferred, never silently dropped or fetched blind.
+    for popup in pages.iter().filter(|page| page.is_popup()) {
+        let parent_known = popup
+            .nav
+            .popup_of
+            .is_some_and(|parent| pages.iter().any(|page| page.name == parent));
+        if !parent_known {
+            deferred_popups.push(popup.name);
+        }
+    }
+
+    SweepPlan {
+        generation,
+        steps,
+        skipped,
+        deferred_popups,
+    }
+}
+
+fn plan_popup(
+    popup: &RegistryPage,
+    request: &SweepRequest,
+    inputs: &SweepInputs,
+    steps: &mut Vec<SweepStep>,
+    skipped: &mut Vec<SkippedPage>,
+    deferred_popups: &mut Vec<&'static str>,
+) {
+    if popup.args != ["course_code"] {
+        // A popup keyed by anything else cannot be expanded from
+        // course codes; defer rather than guess its arguments.
+        if !deferred_popups.contains(&popup.name) {
+            deferred_popups.push(popup.name);
+        }
+        return;
+    }
+    let parent = popup.nav.popup_of.unwrap_or_default();
+    let Some(courses) = inputs.popup_courses.get(parent) else {
+        // No cached parent: codes are unknown until the parent is
+        // fetched; the executor expands then. Recorded, not dropped.
+        if !deferred_popups.contains(&popup.name) {
+            deferred_popups.push(popup.name);
+        }
+        return;
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    for raw in courses {
+        let Some(code) = valid_course_code(raw) else {
+            skipped.push(SkippedPage {
+                key: PageKey::popup(popup.name, raw.trim()),
+                reason: SkipReason::InvalidCourseCode {
+                    course_code: raw.trim().to_string(),
+                },
+            });
+            continue;
+        };
+        if !seen.insert(code.clone()) {
+            continue;
+        }
+        let key = PageKey::popup(popup.name, &code);
+        match due_verdict(popup, request, &inputs.stamp(&key)) {
+            Ok(due) => steps.push(SweepStep { key, due }),
+            Err(reason) => skipped.push(SkippedPage { key, reason }),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Change inbox diffs (attendance percent, new notices).
+// ---------------------------------------------------------------------------
+
+/// One change-inbox entry a sweep produced. Percent figures are the
+/// ERP-printed ones, never recomputed; `None` means the ERP printed
+/// none on that side.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum InboxChange {
+    AttendancePercentChanged {
+        course_code: String,
+        course_name: Option<String>,
+        old_percent: Option<f32>,
+        new_percent: Option<f32>,
+    },
+    AttendanceSummaryPercentChanged {
+        old_percent: Option<f32>,
+        new_percent: Option<f32>,
+    },
+    NewNotice {
+        id: Option<String>,
+        title: String,
+        date: Option<String>,
+    },
+}
+
+/// Printed percents move at the ERP's own precision; anything inside
+/// half a hundredth is the same figure re-serialised, not a change.
+fn percent_changed(old: Option<f32>, new: Option<f32>) -> bool {
+    match (old, new) {
+        (Some(old), Some(new)) => (old - new).abs() > 0.005,
+        (None, None) => false,
+        _ => true,
+    }
+}
+
+fn json_percent(value: Option<&Value>) -> Option<f32> {
+    value
+        .and_then(Value::as_f64)
+        .map(|figure| figure as f32)
+        .filter(|figure| figure.is_finite() && (0.0..=100.0).contains(figure))
+}
+
+fn json_text(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+/// Course codes a parent payload lists, in payload order (the popup
+/// expansion source). Blank codes are kept here and refused by the
+/// planner/executor validation, so the refusal is recorded.
+fn course_codes(payload: &Value) -> Vec<String> {
+    payload
+        .get("courses")
+        .and_then(Value::as_array)
+        .map(|courses| {
+            courses
+                .iter()
+                .filter_map(|course| json_text(course.get("course_code")))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Diffs a stored payload against the one it replaced. `previous:
+/// None` (first fetch) primes silently. Only attendance and notices
+/// produce inbox entries today; every other page diffs to nothing
+/// rather than inventing change copy.
+pub(crate) fn diff_inbox(page: &str, previous: Option<&Value>, new: &Value) -> Vec<InboxChange> {
+    let Some(previous) = previous else {
+        return Vec::new();
+    };
+    match page {
+        "attendance" => diff_attendance(previous, new),
+        "notices" => diff_notices(previous, new),
+        _ => Vec::new(),
+    }
+}
+
+fn diff_attendance(previous: &Value, new: &Value) -> Vec<InboxChange> {
+    let mut changes = Vec::new();
+    let old_summary = json_percent(previous.pointer("/summary/percent"));
+    let new_summary = json_percent(new.pointer("/summary/percent"));
+    if percent_changed(old_summary, new_summary) {
+        changes.push(InboxChange::AttendanceSummaryPercentChanged {
+            old_percent: old_summary,
+            new_percent: new_summary,
+        });
+    }
+    let old_courses: HashMap<String, Option<f32>> = previous
+        .get("courses")
+        .and_then(Value::as_array)
+        .map(|courses| {
+            courses
+                .iter()
+                .filter_map(|course| {
+                    json_text(course.get("course_code"))
+                        .map(|code| (code, json_percent(course.get("erp_percent"))))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(courses) = new.get("courses").and_then(Value::as_array) {
+        for course in courses {
+            let Some(code) = json_text(course.get("course_code")) else {
+                continue;
+            };
+            // A course that was not in the previous copy is new
+            // enrolment data, not a percent move; only courses
+            // present on both sides can change percent.
+            let Some(old_percent) = old_courses.get(&code) else {
+                continue;
+            };
+            let new_percent = json_percent(course.get("erp_percent"));
+            if percent_changed(*old_percent, new_percent) {
+                changes.push(InboxChange::AttendancePercentChanged {
+                    course_code: code,
+                    course_name: json_text(course.get("course_name")),
+                    old_percent: *old_percent,
+                    new_percent,
+                });
+            }
+        }
+    }
+    changes
+}
+
+/// Notice identity for dedupe: the ERP id when it provides one, else
+/// normalised title + date (the host-hash fallback `erp-proto`
+/// documents).
+fn notice_identity(notice: &Value) -> Option<String> {
+    if let Some(id) = json_text(notice.get("id")) {
+        return Some(format!("id:{id}"));
+    }
+    let title = json_text(notice.get("title"))?;
+    let date = json_text(notice.get("date")).unwrap_or_default();
+    Some(format!(
+        "title:{}|{date}",
+        title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase()
+    ))
+}
+
+fn diff_notices(previous: &Value, new: &Value) -> Vec<InboxChange> {
+    let known: HashSet<String> = previous
+        .get("notices")
+        .and_then(Value::as_array)
+        .map(|notices| notices.iter().filter_map(notice_identity).collect())
+        .unwrap_or_default();
+    let mut changes = Vec::new();
+    let mut emitted: HashSet<String> = HashSet::new();
+    if let Some(notices) = new.get("notices").and_then(Value::as_array) {
+        for notice in notices {
+            let Some(identity) = notice_identity(notice) else {
+                continue;
+            };
+            if known.contains(&identity) || !emitted.insert(identity) {
+                continue;
+            }
+            if let Some(title) = json_text(notice.get("title")) {
+                changes.push(InboxChange::NewNotice {
+                    id: json_text(notice.get("id")),
+                    title,
+                    date: json_text(notice.get("date")),
+                });
+            }
+        }
+    }
+    changes
+}
+
+// ---------------------------------------------------------------------------
+// Executor: transport seam + per-step outcomes.
+// ---------------------------------------------------------------------------
+
+/// One fetch the sweep asks the transport for. Carries no credential,
+/// cookie or href: resolving `nav` to this session's encrypted href
+/// and building the request is the transport's job (Phase F), exactly
+/// so the sweep can never log or persist them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FetchRequest {
+    pub(crate) page: &'static str,
+    pub(crate) args: Vec<(String, String)>,
+    pub(crate) term: Option<TermKey>,
+    pub(crate) nav: NavSpec,
+}
+
+/// The network seam. Implementations return the response body for one
+/// read page, or the typed failure. Read pages only: there is no
+/// write/payment request shape here to abuse.
+pub(crate) trait ErpTransport {
+    fn fetch(&mut self, request: &FetchRequest) -> Result<String, ErpError>;
+}
+
+/// How one planned step ended.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StepStatus {
+    /// Fetched, parsed and stored under the sweep generation.
+    /// `suspect_empty` is the cache guard's first-fetch-empty flag.
+    Stored { suspect_empty: bool },
+    /// Fetched (or failed to parse) but the guard kept the existing
+    /// cache byte-identical: drift / empty-over-good / session bounce.
+    KeptExisting { reason: KeepReason },
+    /// No cache to protect and the parse failed; nothing stored.
+    Rejected { error: ErpError },
+    /// The transport itself failed (network, server, auth, …).
+    TransportFailed { error: ErpError },
+    /// Cache read/write failed; the step did not fetch over (or
+    /// overwrite) a cache it could not read. Message is the cache
+    /// layer's display text (page + I/O kind, no payload).
+    CacheFailed { message: String },
+    /// Disabled/payment page refused before any transport call.
+    RefusedExcluded,
+    /// Never fetched: an earlier auth-class failure aborted the sweep.
+    Aborted,
+}
+
+/// One step's outcome, in execution order (executor-expanded popup
+/// steps included where they ran).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StepOutcome {
+    pub(crate) key: PageKey,
+    pub(crate) due: DueReason,
+    pub(crate) status: StepStatus,
+}
+
+/// The whole sweep's result: what ran, what was skipped and why, the
+/// inbox changes the stored pages produced, and whether an auth-class
+/// failure cut it short.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SweepReport {
+    pub(crate) generation: SyncGeneration,
+    pub(crate) outcomes: Vec<StepOutcome>,
+    pub(crate) skipped: Vec<SkippedPage>,
+    pub(crate) changes: Vec<InboxChange>,
+    /// The auth-class failure kind that aborted the sweep, if any.
+    pub(crate) aborted: Option<FailureKind>,
+}
+
+impl SweepReport {
+    pub(crate) fn stored_count(&self) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome.status, StepStatus::Stored { .. }))
+            .count()
+    }
+
+    pub(crate) fn kept_count(&self) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome.status, StepStatus::KeptExisting { .. }))
+            .count()
+    }
+
+    pub(crate) fn failed_count(&self) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|outcome| {
+                matches!(
+                    outcome.status,
+                    StepStatus::Rejected { .. }
+                        | StepStatus::TransportFailed { .. }
+                        | StepStatus::CacheFailed { .. }
+                )
+            })
+            .count()
+    }
+}
+
+/// Auth-class failures abort the sweep (dead session / lockout /
+/// captcha: later fetches fail identically and must not replay);
+/// page-class failures (drift, network, server, recon-pending) are
+/// per-step and the sweep continues.
+fn aborts_sweep(kind: FailureKind) -> bool {
+    matches!(
+        kind,
+        FailureKind::CaptchaRequired
+            | FailureKind::CaptchaWrong
+            | FailureKind::LockedOut
+            | FailureKind::SessionExpired
+            | FailureKind::InvalidCredentials
+            | FailureKind::PasswordExpired
+    )
+}
+
+// Typed dispatch into `cache_io`: the registry walk hands each spec
+// its payload type, so one visitor performs whichever cache operation
+// the sweep needs for the named page. This is the only place the
+// sweep touches `cache_io` signatures — if that interface moves, the
+// conflict is local to this visitor.
+pub(crate) enum CacheOp<'a> {
+    Stamp,
+    Payload,
+    Ingest { body: &'a str },
+}
+
+pub(crate) enum CacheOpResult {
+    Stamp(Result<StampState, CacheIoError>),
+    Payload(Result<Option<Value>, CacheIoError>),
+    Ingest(Result<IngestOutcome<Value>, CacheIoError>),
+    UnknownPage,
+}
+
+struct CacheDispatch<'a> {
+    cache: &'a ErpCache<'a>,
+    namespace: CacheNamespace,
+    key: &'a PageKey,
+    term: Option<&'a TermKey>,
+    generation: SyncGeneration,
+    now_unix: u64,
+    op: CacheOp<'a>,
+    result: Option<CacheOpResult>,
+}
+
+impl Visit for CacheDispatch<'_> {
+    fn page<T: Serialize + DeserializeOwned + Send + 'static>(
+        &mut self,
+        spec: &'static PageSpec<T>,
+    ) {
+        if spec.name != self.key.page || self.result.is_some() {
+            return;
+        }
+        let args: Vec<(&str, &str)> = self
+            .key
+            .args
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        let query = Query {
+            term: if spec.term_scoped { self.term } else { None },
+            args: &args,
+            discovered_href: None,
+        };
+        self.result = Some(match &self.op {
+            CacheOp::Stamp => {
+                CacheOpResult::Stamp(self.cache.read(self.namespace, spec, &query).map(
+                    |envelope| match envelope {
+                        Some(envelope) => StampState::Present(envelope.stamp),
+                        None => StampState::Absent,
+                    },
+                ))
+            }
+            CacheOp::Payload => {
+                CacheOpResult::Payload(self.cache.read(self.namespace, spec, &query).map(
+                    |envelope| {
+                        envelope.and_then(|envelope| serde_json::to_value(envelope.payload).ok())
+                    },
+                ))
+            }
+            CacheOp::Ingest { body } => CacheOpResult::Ingest(
+                self.cache
+                    .ingest_and_store(
+                        self.namespace,
+                        spec,
+                        &query,
+                        self.generation,
+                        self.now_unix,
+                        body,
+                    )
+                    .map(|outcome| match outcome {
+                        IngestOutcome::Store {
+                            cache_path,
+                            json,
+                            suspect_empty,
+                            payload,
+                        } => IngestOutcome::Store {
+                            cache_path,
+                            json,
+                            suspect_empty,
+                            payload: serde_json::to_value(payload).unwrap_or(Value::Null),
+                        },
+                        IngestOutcome::KeepExisting { reason } => {
+                            IngestOutcome::KeepExisting { reason }
+                        }
+                        IngestOutcome::Reject { error } => IngestOutcome::Reject { error },
+                    }),
+            ),
+        });
+    }
+}
+
+fn dispatch_cache_op(
+    cache: &ErpCache<'_>,
+    namespace: CacheNamespace,
+    key: &PageKey,
+    term: Option<&TermKey>,
+    generation: SyncGeneration,
+    now_unix: u64,
+    op: CacheOp<'_>,
+) -> CacheOpResult {
+    let mut dispatch = CacheDispatch {
+        cache,
+        namespace,
+        key,
+        term,
+        generation,
+        now_unix,
+        op,
+        result: None,
+    };
+    pagespec::each(&mut dispatch);
+    dispatch.result.unwrap_or(CacheOpResult::UnknownPage)
+}
+
+/// The cache side of the sweep, one operation at a time. The
+/// executor never holds a lock across a transport fetch: each `op`
+/// is independently gated/serialised by the implementation.
+pub(crate) trait SweepStore {
+    fn op(
+        &self,
+        key: &PageKey,
+        term: Option<&TermKey>,
+        generation: SyncGeneration,
+        now_unix: u64,
+        op: CacheOp<'_>,
+    ) -> CacheOpResult;
+}
+
+/// Direct `cache_io` access under one namespace (tests, and any
+/// caller already holding the identity/lock contract).
+pub(crate) struct NamespacedCache<'a> {
+    pub(crate) cache: ErpCache<'a>,
+    pub(crate) namespace: CacheNamespace,
+}
+
+impl SweepStore for NamespacedCache<'_> {
+    fn op(
+        &self,
+        key: &PageKey,
+        term: Option<&TermKey>,
+        generation: SyncGeneration,
+        now_unix: u64,
+        op: CacheOp<'_>,
+    ) -> CacheOpResult {
+        dispatch_cache_op(
+            &self.cache,
+            self.namespace,
+            key,
+            term,
+            generation,
+            now_unix,
+            op,
+        )
+    }
+}
+
+/// `Core`-backed store: identity gate re-checked and the `erp_cache`
+/// file lock taken per operation, so sign-out teardown can neither
+/// interleave with a write nor be undone by one.
+struct CoreSweepStore<'a> {
+    core: &'a Core,
+    namespace: CacheNamespace,
+}
+
+impl SweepStore for CoreSweepStore<'_> {
+    fn op(
+        &self,
+        key: &PageKey,
+        term: Option<&TermKey>,
+        generation: SyncGeneration,
+        now_unix: u64,
+        op: CacheOp<'_>,
+    ) -> CacheOpResult {
+        if let Err(error) = self.core.erp_namespace_allowed(self.namespace) {
+            return match op {
+                CacheOp::Stamp => CacheOpResult::Stamp(Err(error)),
+                CacheOp::Payload => CacheOpResult::Payload(Err(error)),
+                CacheOp::Ingest { .. } => CacheOpResult::Ingest(Err(error)),
+            };
+        }
+        let _lock = self
+            .core
+            .shared
+            .locks
+            .erp_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        dispatch_cache_op(
+            &self.core.erp_cache(),
+            self.namespace,
+            key,
+            term,
+            generation,
+            now_unix,
+            op,
+        )
+    }
+}
+
+impl Core {
+    /// Runs one ERP sync sweep in `namespace` over `transport`
+    /// (mock today, Phase F session transport later), identity-gated
+    /// exactly like the per-page cache wrappers. Scheduling (when to
+    /// sweep, which term, persisting the report's inbox changes) is
+    /// the caller's; ordering, TTL, generation and failure isolation
+    /// are the sweep's.
+    pub(crate) fn erp_sweep(
+        &self,
+        namespace: CacheNamespace,
+        transport: &mut dyn ErpTransport,
+        request: &SweepRequest,
+    ) -> Result<SweepReport, CacheIoError> {
+        self.erp_namespace_allowed(namespace)?;
+        Ok(run_sweep(
+            &CoreSweepStore {
+                core: self,
+                namespace,
+            },
+            transport,
+            request,
+        ))
+    }
+}
+
+/// Builds the planner snapshot from the cache: every registry page's
+/// stamp (popups expanded from the cached parents' course codes, so
+/// their stamps are read too). A read failure marks that key
+/// `Unreadable`; it never masquerades as absent.
+fn snapshot(pages: &[RegistryPage], store: &dyn SweepStore, request: &SweepRequest) -> SweepInputs {
+    let mut inputs = SweepInputs::default();
+    let stamp_of = |inputs: &mut SweepInputs, key: PageKey| {
+        let state = match store.op(
+            &key,
+            request.term.as_ref(),
+            SyncGeneration(0),
+            request.now_unix,
+            CacheOp::Stamp,
+        ) {
+            CacheOpResult::Stamp(Ok(state)) => state,
+            _ => StampState::Unreadable,
+        };
+        inputs.stamps.insert(key, state);
+    };
+    for page in pages {
+        if page.is_popup() {
+            continue;
+        }
+        stamp_of(&mut inputs, PageKey::plain(page.name));
+    }
+    // Popup parents: course codes from the cached payload, then each
+    // popup key's stamp. A parent with no readable cache leaves the
+    // popup deferred to executor expansion.
+    for popup in pages.iter().filter(|page| page.is_popup()) {
+        let Some(parent) = popup.nav.popup_of else {
+            continue;
+        };
+        if !inputs.popup_courses.contains_key(parent) {
+            let parent_key = PageKey::plain(parent);
+            if let CacheOpResult::Payload(Ok(Some(payload))) = store.op(
+                &parent_key,
+                request.term.as_ref(),
+                SyncGeneration(0),
+                request.now_unix,
+                CacheOp::Payload,
+            ) {
+                inputs.popup_courses.insert(parent, course_codes(&payload));
+            }
+        }
+        // Each popup's own keys are stamped even when several popups
+        // share a parent: a missing stamp would read as absent and
+        // refetch a fresh popup.
+        if let Some(courses) = inputs.popup_courses.get(parent).cloned() {
+            for raw in &courses {
+                if let Some(code) = valid_course_code(raw) {
+                    stamp_of(&mut inputs, PageKey::popup(popup.name, &code));
+                }
+            }
+        }
+    }
+    inputs
+}
+
+/// Runs one sweep: snapshot → plan → fetch/ingest each due page in
+/// order, expanding popups behind their parent, isolating per-page
+/// failures, diffing stored pages into the change inbox.
+///
+/// Namespace identity gating and serialisation against sign-out
+/// teardown live in the [`SweepStore`] implementation
+/// ([`Core::erp_sweep`] wires both); this function owns ordering,
+/// TTL, generation and failure isolation.
+pub(crate) fn run_sweep(
+    store: &dyn SweepStore,
+    transport: &mut dyn ErpTransport,
+    request: &SweepRequest,
+) -> SweepReport {
+    let pages = registry();
+    let inputs = snapshot(&pages, store, request);
+    let plan = plan(request, &inputs);
+    let generation = plan.generation;
+    let mut steps = plan.steps;
+    let mut skipped = plan.skipped;
+    let mut outcomes: Vec<StepOutcome> = Vec::new();
+    let mut changes: Vec<InboxChange> = Vec::new();
+    let mut aborted: Option<FailureKind> = None;
+    let mut attempted: HashSet<PageKey> = HashSet::new();
+
+    let mut cursor = 0;
+    while cursor < steps.len() {
+        let step = steps.get(cursor).cloned();
+        let Some(step) = step else { break };
+        cursor += 1;
+        if aborted.is_some() {
+            outcomes.push(StepOutcome {
+                key: step.key,
+                due: step.due,
+                status: StepStatus::Aborted,
+            });
+            continue;
+        }
+        attempted.insert(step.key.clone());
+        let Some(page) = pages
+            .iter()
+            .find(|page| page.name == step.key.page)
+            .copied()
+        else {
+            outcomes.push(StepOutcome {
+                key: step.key,
+                due: step.due,
+                status: StepStatus::RefusedExcluded,
+            });
+            continue;
+        };
+        // Defence in depth: the planner only emits registry pages and
+        // the registry holds no payment page, but a step is refused
+        // here, before any transport call, if that ever changes.
+        if page.is_excluded() {
+            outcomes.push(StepOutcome {
+                key: step.key,
+                due: step.due,
+                status: StepStatus::RefusedExcluded,
+            });
+            continue;
+        }
+
+        // Previous payload for the inbox diff (and popup expansion if
+        // the fetch keeps the existing cache). A read failure fails
+        // the step without fetching: never fetch over unreadable data.
+        let previous = match store.op(
+            &step.key,
+            request.term.as_ref(),
+            generation,
+            request.now_unix,
+            CacheOp::Payload,
+        ) {
+            CacheOpResult::Payload(Ok(payload)) => payload,
+            CacheOpResult::Payload(Err(error)) => {
+                outcomes.push(StepOutcome {
+                    key: step.key,
+                    due: step.due,
+                    status: StepStatus::CacheFailed {
+                        message: error.to_string(),
+                    },
+                });
+                continue;
+            }
+            _ => {
+                outcomes.push(StepOutcome {
+                    key: step.key,
+                    due: step.due,
+                    status: StepStatus::RefusedExcluded,
+                });
+                continue;
+            }
+        };
+
+        let fetch = FetchRequest {
+            page: page.name,
+            args: step.key.args.clone(),
+            term: if page.term_scoped {
+                request.term.clone()
+            } else {
+                None
+            },
+            nav: page.nav,
+        };
+        let body = match transport.fetch(&fetch) {
+            Ok(body) => body,
+            Err(error) => {
+                let kind = classify(&error);
+                if aborts_sweep(kind) {
+                    aborted = Some(kind);
+                }
+                outcomes.push(StepOutcome {
+                    key: step.key,
+                    due: step.due,
+                    status: StepStatus::TransportFailed { error },
+                });
+                continue;
+            }
+        };
+
+        let outcome = store.op(
+            &step.key,
+            request.term.as_ref(),
+            generation,
+            request.now_unix,
+            CacheOp::Ingest { body: &body },
+        );
+        let mut stored_payload: Option<Value> = None;
+        let status = match outcome {
+            CacheOpResult::Ingest(Ok(IngestOutcome::Store {
+                suspect_empty,
+                payload,
+                ..
+            })) => {
+                changes.extend(diff_inbox(page.name, previous.as_ref(), &payload));
+                stored_payload = Some(payload);
+                StepStatus::Stored { suspect_empty }
+            }
+            CacheOpResult::Ingest(Ok(IngestOutcome::KeepExisting { reason })) => {
+                if reason == KeepReason::SessionExpired {
+                    aborted = Some(FailureKind::SessionExpired);
+                }
+                StepStatus::KeptExisting { reason }
+            }
+            CacheOpResult::Ingest(Ok(IngestOutcome::Reject { error })) => {
+                let kind = classify(&error);
+                if aborts_sweep(kind) {
+                    aborted = Some(kind);
+                }
+                StepStatus::Rejected { error }
+            }
+            CacheOpResult::Ingest(Err(error)) => StepStatus::CacheFailed {
+                message: error.to_string(),
+            },
+            _ => StepStatus::RefusedExcluded,
+        };
+        outcomes.push(StepOutcome {
+            key: step.key.clone(),
+            due: step.due,
+            status,
+        });
+
+        // Popup expansion: a stored parent may list course codes the
+        // planner never saw (first fetch, new enrolment). Their popup
+        // steps go immediately behind the parent — parent first,
+        // always — under the same TTL verdict as planned popups.
+        if let Some(payload) = stored_payload {
+            let expanded = expand_popups(
+                &pages,
+                store,
+                request,
+                generation,
+                page.name,
+                &payload,
+                &attempted,
+                &steps,
+                &mut skipped,
+            );
+            for (offset, expanded_step) in expanded.into_iter().enumerate() {
+                steps.insert(cursor + offset, expanded_step);
+            }
+        }
+    }
+
+    SweepReport {
+        generation,
+        outcomes,
+        skipped,
+        changes,
+        aborted,
+    }
+}
+
+/// Popup steps for course codes a freshly stored parent revealed that
+/// were neither attempted nor already queued. Fresh/unreadable/
+/// invalid codes are recorded as skips, exactly as the planner would.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "expansion needs the cache, request and queue state together"
+)]
+fn expand_popups(
+    pages: &[RegistryPage],
+    store: &dyn SweepStore,
+    request: &SweepRequest,
+    generation: SyncGeneration,
+    parent: &'static str,
+    payload: &Value,
+    attempted: &HashSet<PageKey>,
+    queued: &[SweepStep],
+    skipped: &mut Vec<SkippedPage>,
+) -> Vec<SweepStep> {
+    let mut expanded = Vec::new();
+    for popup in pages
+        .iter()
+        .filter(|page| page.nav.popup_of == Some(parent) && page.args == ["course_code"])
+    {
+        let mut seen: HashSet<String> = HashSet::new();
+        for raw in course_codes(payload) {
+            let Some(code) = valid_course_code(&raw) else {
+                skipped.push(SkippedPage {
+                    key: PageKey::popup(popup.name, raw.trim()),
+                    reason: SkipReason::InvalidCourseCode {
+                        course_code: raw.trim().to_string(),
+                    },
+                });
+                continue;
+            };
+            if !seen.insert(code.clone()) {
+                continue;
+            }
+            let key = PageKey::popup(popup.name, &code);
+            // Already attempted, queued, or judged fresh/unreadable by
+            // the planner: the parent storing does not change the
+            // popup's own stamp, so re-judging would only duplicate
+            // the skip record.
+            if attempted.contains(&key)
+                || queued.iter().any(|step| step.key == key)
+                || skipped.iter().any(|skip| skip.key == key)
+            {
+                continue;
+            }
+            let stamp = match store.op(
+                &key,
+                request.term.as_ref(),
+                generation,
+                request.now_unix,
+                CacheOp::Stamp,
+            ) {
+                CacheOpResult::Stamp(Ok(state)) => state,
+                _ => StampState::Unreadable,
+            };
+            match due_verdict(popup, request, &stamp) {
+                Ok(due) => expanded.push(SweepStep { key, due }),
+                Err(reason) => skipped.push(SkippedPage { key, reason }),
+            }
+        }
+    }
+    expanded
+}
+
+#[cfg(test)]
+#[path = "sweep/tests.rs"]
+mod tests;

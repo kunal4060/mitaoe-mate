@@ -6,6 +6,7 @@ modules:
   - design
   - features/account
   - features/admitcard
+  - features/assignments
   - features/attendance
   - features/calendar
   - features/coursepage

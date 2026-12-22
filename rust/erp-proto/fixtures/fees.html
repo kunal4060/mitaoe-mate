@@ -1,14 +1,14 @@
 <!DOCTYPE html>
 <!-- MOCK FIXTURE: invented sample data, amounts in paise, encoding the
-     recon-verified Fees Details columns (Year, Semester, Category, Total,
-     Paid, Balance, Concession, Refund, Total Due) plus read-only
-     instalment schedule info (due date, fine, amount due). Fees are
-     display-only: no payment in the app (Kunal's decision).
-     Not a real ERP page. No real student data. -->
+     real-check Fees Details amount columns (Applied, Paid, Excess,
+     Outstanding Amount; 22 Dec 2026 — no Total/Paid/Balance summary)
+     plus read-only instalment schedule info (due date, fine, amount
+     due). Fees are display-only: no payment in the app (Kunal's
+     decision). Not a real ERP page. No real student data. -->
 <html><body>
 <table>
-  <tr data-mock-row="fee-row" data-year="2026-27" data-semester="Sem 5" data-category="Mock Tuition Fee" data-total-paise="11000000" data-paid-paise="5500000" data-balance-paise="5500000" data-concession-paise="0" data-refund-paise="0" data-total-due-paise="5500000"></tr>
-  <tr data-mock-row="fee-row" data-year="2026-27" data-semester="Sem 5" data-category="Mock Development Fee" data-total-paise="1500000" data-paid-paise="1000000" data-balance-paise="500000" data-concession-paise="100000" data-refund-paise="0" data-total-due-paise="400000"></tr>
+  <tr data-mock-row="fee-row" data-year="2026-27" data-semester="Sem 5" data-category="Mock Tuition Fee" data-applied-paise="11000000" data-paid-paise="5500000" data-excess-paise="0" data-outstanding-paise="5500000"></tr>
+  <tr data-mock-row="fee-row" data-year="2026-27" data-semester="Sem 5" data-category="Mock Development Fee" data-applied-paise="1500000" data-paid-paise="1000000" data-excess-paise="0" data-outstanding-paise="500000"></tr>
   <tr data-mock-row="fee-installment" data-label="Mock Installment 2" data-due-date="2027-01-15" data-fine-paise="0" data-payable-paise="3000000"></tr>
   <tr data-mock-row="fee-installment" data-label="Mock Installment 3" data-due-date="2027-03-15" data-fine-paise="50000" data-payable-paise="2950000"></tr>
 </table>

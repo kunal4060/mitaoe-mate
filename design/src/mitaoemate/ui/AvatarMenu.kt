@@ -14,8 +14,18 @@ import mitaoemate.data.attempt
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
 
+/**
+ * Avatar change menu. [erpPhoto] is the student's own ERP photo (base64)
+ * when sync has fetched it live through the origin-pinned session —
+ * the src it came from is never stored (see
+ * `erp_proto::types::PhotoPattern`); only the decoded bytes land in
+ * the app-private avatar file, under [AvatarPhoto]'s size/decode caps.
+ * Absent photo => no ERP item and the initials placeholder stands.
+ * Demo preview refuses every change (see below), so no real photo can
+ * be written over — or read as — the demo account's.
+ */
 @Composable
-fun AvatarMenu(expanded: Boolean, onDismiss: () -> Unit, vtopPhoto: String? = null) {
+fun AvatarMenu(expanded: Boolean, onDismiss: () -> Unit, erpPhoto: String? = null) {
     val scope = rememberCoroutineScope()
     // A save still decoding: "Remove photo" stays offered so it can cancel the
     // in-flight change (remove bumps the generation, the stale commit drops).
@@ -63,7 +73,7 @@ fun AvatarMenu(expanded: Boolean, onDismiss: () -> Unit, vtopPhoto: String? = nu
             leadingIcon = { Icon(Lucide.ImagePlus, null) },
             modifier = Modifier.testTag("avatar.choose"),
         )
-        if (!vtopPhoto.isNullOrBlank()) {
+        if (!erpPhoto.isNullOrBlank()) {
             DropdownMenuItem(
                 text = { Text("Use ERP photo") },
                 onClick = {
@@ -74,7 +84,7 @@ fun AvatarMenu(expanded: Boolean, onDismiss: () -> Unit, vtopPhoto: String? = nu
                         try {
                             attempt {
                                 flow("profile.photo.erp") { id ->
-                                    saveErpPhoto(vtopPhoto, token)
+                                    saveErpPhoto(erpPhoto, token)
                                     Log.info("ui.profile", "photo set from ERP", id)
                                 }
                             }.onFailure { showToast("Couldn't use the ERP photo", "Choose one instead.", tone = ToastTone.Error) }

@@ -1,0 +1,159 @@
+//! reqwest transport (feature `reqwest`): desktop, MCP and tests.
+//!
+//! rustls + ring + bundled webpki roots, like `vtop-client` — no
+//! system certificate store, no OpenSSL (deny.toml bans both).
+//! Redirects are never followed and reqwest's cookie store is
+//! never enabled: the client's host-pinned jar is the only jar.
+//! Body caps are enforced while streaming, and failures are
+//! classified never-sent vs sent-unknown for the attempt gate
+//! (see [`crate::transport`]).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use erp_proto::http::{MAX_RESPONSE_HEADERS, Method, Request, Response};
+
+use crate::transport::{Transport, TransportError, TransportErrorKind};
+
+/// One-hop reqwest transport. Clone shares the connection pool.
+#[derive(Clone)]
+pub struct ReqwestTransport {
+    client: reqwest::Client,
+}
+
+impl std::fmt::Debug for ReqwestTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReqwestTransport").finish_non_exhaustive()
+    }
+}
+
+impl ReqwestTransport {
+    /// Default timeouts: 10 s connect, 30 s whole hop.
+    pub fn new() -> Result<Self, TransportError> {
+        Self::with_timeouts(Duration::from_secs(10), Duration::from_secs(30))
+    }
+
+    pub fn with_timeouts(
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Self, TransportError> {
+        let mut roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        // Loopback mock servers in tests speak plain http; the
+        // roots only matter for the real https ERP origin.
+        let _ = &mut roots;
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|_| {
+            TransportError::new(
+                TransportErrorKind::InvalidRequest,
+                "TLS configuration failed",
+            )
+        })?;
+        let mut tls = tls.with_root_certificates(roots).with_no_client_auth();
+        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        let client = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls)
+            // The client follows redirects manually, collecting
+            // Set-Cookie per hop; reqwest must not.
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(connect_timeout)
+            .timeout(request_timeout)
+            .build()
+            .map_err(|_| {
+                TransportError::new(
+                    TransportErrorKind::InvalidRequest,
+                    "HTTP client setup failed",
+                )
+            })?;
+        Ok(Self { client })
+    }
+}
+
+impl Transport for ReqwestTransport {
+    async fn send(&self, request: Request, body_limit: usize) -> Result<Response, TransportError> {
+        let method = match request.method {
+            Method::Get => reqwest::Method::GET,
+            Method::Post => reqwest::Method::POST,
+        };
+        let mut builder = self.client.request(method, &request.url);
+        for (name, value) in &request.headers {
+            builder = builder.header(name, value);
+        }
+        if !request.body.is_empty() {
+            builder = builder.body(request.body);
+        }
+        let mut response = builder.send().await.map_err(classify_error)?;
+
+        // Cap up front when the server declares a length, then
+        // enforce while streaming regardless.
+        if response
+            .content_length()
+            .is_some_and(|len| len > body_limit as u64)
+        {
+            return Err(TransportError::new(
+                TransportErrorKind::TooLarge,
+                "response body over cap",
+            ));
+        }
+        let status = response.status().as_u16();
+        let mut headers: Vec<(String, String)> = Vec::new();
+        let mut set_cookies: Vec<String> = Vec::new();
+        for (name, value) in response.headers() {
+            let Ok(value) = value.to_str() else {
+                continue;
+            };
+            if name.as_str().eq_ignore_ascii_case("set-cookie") {
+                if set_cookies.len() < MAX_RESPONSE_HEADERS {
+                    set_cookies.push(value.to_string());
+                }
+            } else if headers.len() < MAX_RESPONSE_HEADERS {
+                headers.push((name.as_str().to_string(), value.to_string()));
+            }
+        }
+        let mut body: Vec<u8> = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if body.len().saturating_add(chunk.len()) > body_limit {
+                        return Err(TransportError::new(
+                            TransportErrorKind::TooLarge,
+                            "response body over cap",
+                        ));
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(error) => return Err(classify_error(error)),
+            }
+        }
+        Ok(Response {
+            status,
+            headers,
+            set_cookies,
+            body,
+        })
+    }
+}
+
+/// reqwest error → gate-relevant kind. Connect/DNS/TLS-handshake
+/// failures mean no request bytes left; everything else (timeout
+/// waiting, dropped mid-response, decode) is sent-unknown, the
+/// conservative side for a login attempt. Messages carry no URL.
+fn classify_error(error: reqwest::Error) -> TransportError {
+    if error.is_connect() {
+        TransportError::never_sent("could not connect to the ERP")
+    } else if error.is_builder() {
+        TransportError::new(
+            TransportErrorKind::InvalidRequest,
+            "request could not be built",
+        )
+    } else if error.is_timeout() {
+        TransportError::sent_unknown("ERP did not answer in time")
+    } else {
+        TransportError::sent_unknown("connection to the ERP failed mid-request")
+    }
+}

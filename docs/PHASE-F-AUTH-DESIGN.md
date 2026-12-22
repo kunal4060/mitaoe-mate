@@ -1,15 +1,19 @@
 # Phase F — Login/auth clean design (MasterSoft session state machine)
 
-Design prep only, 22 Dec 2026. **No code changed, no ERP login attempted, no
-credentials used or recorded.** Green baseline this design sits on: App Build
-#60 SUCCESS at commit `e3423642` (`docs/COORDINATION.md:432-442`).
+Design prep, 22 Dec 2026; captcha sections updated the same day for
+Kunal's 08:20 IST auto-captcha order (below). **No ERP login attempted
+for this doc, no credentials used or recorded.** Green baseline this
+design sits on: App Build #60 SUCCESS at commit `e3423642`
+(`docs/COORDINATION.md` green-baseline record).
 
 Phase F in the plan is package **F — "Login + auth safety, written clean
 (E1): captcha UX, session machine, restore/expiry, backoff/circuit breaker,
 WebView fallback", 4–6 focused days, blocked on E (recon remainder)**
 (`docs/PLAN.md:1023`). E1 is "Login + session restore, page-spec resolution
 over session-encrypted paths, expiry nudge, auth-safety (§5)… WebView-login
-fallback kept. No automated captcha solving, ever" (`docs/PLAN.md:485`).
+fallback kept" (`docs/PLAN.md` E1 — its earlier "No automated captcha
+solving, ever" line was superseded 22 Dec 08:20 IST, see constraint
+below).
 
 **Fixed constraints (decided, not reopened here):**
 
@@ -18,11 +22,27 @@ fallback kept. No automated captcha solving, ever" (`docs/PLAN.md:485`).
   read-only display (`docs/PLAN.md:556-589`, §4d; `docs/PLAN.md:543-553`,
   §4c). Auth design must never create a session state whose purpose is
   reaching a payment page.
-- **Captcha is manual, base case.** "Every fresh login needs a human-solved
-  captcha"; automated solving is ruled OUT (circumvents a deliberate
-  control, ToS/Play risk, upstream solver is VTOP-trained and does not
-  transfer) (`docs/PLAN.md:756-766`). Reopening needs Kunal's explicit
-  decision with the ToS reading in hand.
+- **Captcha: auto first, manual fallback (Kunal's order, 22 Dec 2026
+  08:20 IST — supersedes the earlier "manual only / no automated solving
+  ever" rule and the 08:08 manual-first sequencing).** On a fresh login
+  the app tries the on-device solver first, **once per challenge image
+  and at most 1 auto attempt per login**; only a confident, calibrated
+  answer is pre-filled for the student to review/edit, and submission
+  still happens only on the student's tap through `AttemptGate` (one
+  permit = one POST). Low confidence, solver decline/failure, or a wrong
+  auto answer → manual entry for that login (auto-fill disabled for the
+  rest of that login session); **no retry loop, no challenge-farming, no
+  lockout loop**. Manual entry is the permanent fallback, never removed.
+  Calibration is **pending**: no real ERP captcha sample has been
+  captured (real check saw 4-character text), so
+  `AUTO_CAPTCHA_CALIBRATED = false` (`rust/erp-proto/src/captcha_solver.rs`),
+  the shipped solver has zero templates and declines, and every
+  challenge currently falls back to manual. `AUTO_CAPTCHA_ENABLED = true`
+  wires the path; flipping calibration needs consented labelled samples
+  meeting the enable bar in `docs/AUTO-CAPTCHA-PREP.md`, plus the
+  ToS/Play reading (F22) before shipping auto-fill to students. The
+  legacy VTOP solver (40-attempt loop, VTOP-trained) stays deleted —
+  it is not this solver (§2.4).
 - **No silent auto-relogin promise.** Sealed password may prefill;
   submission with captcha is user-initiated. Background sync (E23) is gated
   on measured session lifetime (≥ ~24 h, refreshes without captcha) **and**
@@ -96,6 +116,10 @@ that seam, not around invented mechanics.
   credentials… Restore a real form only once the MasterSoft erp-client
   (with manual captcha and no silent re-login) is wired in place of the
   legacy VTOP client." (RED-TEAM-2 P0-1, `docs/RED-TEAM-2.md:56`.)
+  Update 22 Dec: a Kotlin captcha form now exists
+  (`features/login/.../CaptchaChallenge.kt`, auto status + manual field)
+  but stays unreachable behind `REAL_ERP_LOGIN_ENABLED = false`; the
+  demo-only statement above still describes the shipped build.
 - The only sign-in call is `openDemo()` → `core().signIn(id, DEMO_USERNAME,
   DEMO_PASSWORD)` with compile-time demo constants
   (`LoginScreen.kt:144-156`, constants at `:364-365`); a `NeedsOtp` result
@@ -118,9 +142,12 @@ that seam, not around invented mechanics.
 ### 2.2 Rust clean layer — `erp-proto` auth taxonomy + attempt gate already exist
 
 `rust/erp-proto` is sans-I/O (serde + thiserror only,
-`rust/erp-proto/Cargo.toml`), 26 `PageSpec`s / 26 mock fixtures
-(`pagespec.rs:571` `each()`; `HOSTEL_FEES` disabled at `pagespec.rs:870`,
-`FEES` read-only at `:823`). Already built for Phase F, ahead of any login:
+`rust/erp-proto/Cargo.toml`). Registry after the 22 Dec real-structure
+check: **22 active pages** in `pagespec::each()`; `marks_details`,
+`disciplinary` and `revaluation_details` are disabled (no such real
+tab/menu — delete-vs-keep is Kunal's pending call, see
+`docs/COORDINATION.md`), `HOSTEL_FEES` disabled/out-of-scope, `FEES`
+read-only. Already built for Phase F, ahead of any login:
 
 - **Failure taxonomy** (`rust/erp-proto/src/auth.rs:44-68`): 10
   `FailureKind`s — `CaptchaRequired`, `CaptchaWrong`, `LockedOut`,
@@ -167,12 +194,15 @@ that seam, not around invented mechanics.
   Caps: page 4 MiB, download 16 MiB, **captcha image 512 KiB**
   (`http.rs:129-144`), enforced while streaming.
 
-What does **not** exist yet: any `erp-client` crate (login dance, session
-restore, label→href discovery, fetch) — PLAN target in §2c
-(`docs/PLAN.md:346`), and no Kotlin captcha form. `AttemptGate`/
-`FailureKind` have no consumer outside `erp-proto` yet; `vmate-core`
-depends on `erp-proto` only for the payment-label exclusion
-(`rust/vmate-core/src/vtop_recent.rs:6,19`).
+Update 22 Dec: an `erp-client` crate now exists (`rust/erp-client/`,
+login/menu/transport + write-action seams) and `erp-proto` carries
+`login_flow.rs` + `captcha_solver.rs` implementing the auto-first /
+manual-fallback rule above; the Kotlin captcha form exists behind
+`REAL_ERP_LOGIN_ENABLED = false`. What still does **not** exist: a
+real, enabled login — real ERP login stays hard-disabled/demo-only
+until the login dance is verified end-to-end and calibration lands;
+request builders for uncaptured mechanics still return
+`ReconPending` page by page.
 
 ### 2.3 Cookie custody — already MasterSoft-pinned on Android
 
@@ -212,10 +242,12 @@ model/samples (`docs/PLAN.md:344`); `vtop-client` → `erp-client` written
 clean (`:346`); `vmate-core`/`vmate-domain`/`vmate-ffi` → narrow clean
 `mmate-*` (`:347-349`). The legacy behaviours Phase F must **not** inherit:
 
-- **Automated captcha solving with retry loop**: `Solver` fn type and
-  `MAX_CAPTCHA_ATTEMPTS = 40` (`rust/vtop-proto/src/login.rs:12-18`,
-  loop `:205`), solver wired in `rust/vtop-client/src/client/auth.rs:98`.
-  Directly contradicts the manual base case.
+- **Legacy automated captcha solving with retry loop**: `Solver` fn
+  type and `MAX_CAPTCHA_ATTEMPTS = 40` (`rust/vtop-proto/src/login.rs`,
+  loop in the same file), solver wired in
+  `rust/vtop-client/src/client/auth.rs`. This 40-attempt VTOP-trained
+  loop is **not** inherited: the new solver (§2.2) is clean-written,
+  on-device, max 1 auto attempt per login, manual fallback, no loop.
 - **Silent re-login with saved password**: `relogin` /
   `sign_in_again` / `ensure_fresh_session`
   (`rust/vmate-core/src/session.rs:289-345`, `:422-470`) replay the saved
@@ -291,7 +323,7 @@ or is refused with a typed reason the UI can explain — no catch-all retry
 | `Active` | Session authenticated this process (login or fetch succeeded); label→href map live in memory. | Jar sealed; map never |
 | `Expired` | Session known dead (`SessionExpired` signalled); caches kept, stale-labelled; nudge shown. | Identity + caches; jar may be kept for Remember-Me [O] or dropped — §9 flag |
 | `Authenticating` | One `AttemptPermit` in flight; form locked; exactly one POST will be sent. | Gate (in-flight) |
-| `CaptchaChallenge` | Login page + captcha image fetched, awaiting student entry. No credential submitted yet. | Challenge in memory only |
+| `CaptchaChallenge` | Login page + captcha image fetched; solver tried once (08:20 rule) — confident calibrated answer pre-filled for review, else blank for manual entry. No credential submitted yet. | Challenge in memory only |
 | `Cooldown { until }` | Credential-failure backoff running (gate-owned). Form visible, submit disabled with countdown. | Gate |
 | `LockedOut { until? }` | ERP lockout signalled; unknown duration needs student confirmation exit. | Gate |
 | `PasswordExpired` | ERP demands password change; login blocked until changed on ERP. | Gate flag |
@@ -311,7 +343,11 @@ lockout on the same identity without full sign-out (§6).
    Fetching the challenge is **not** a credential attempt and does not
    consume budget; refreshing the captcha image is allowed but rate-shaped
    (one in flight, §4) because each refresh may rotate server-side
-   challenge state [O].
+   challenge state [O]. The solver runs on the fetched image first —
+   once for that image, max 1 auto attempt per login; low confidence /
+   decline / uncalibrated (`AUTO_CAPTCHA_CALIBRATED = false` today)
+   leaves the field blank for manual entry. A refresh does not reset
+   the per-login auto budget into a farming loop.
 2. `CaptchaChallenge` + student submits → `AttemptGate::begin(
    user_initiated = true, now)`; refusal (`AttemptInFlight` /
    `CoolingDown` / `LockedOut`) renders the typed reason, sends nothing.
@@ -324,7 +360,9 @@ lockout on the same identity without full sign-out (§6).
      in memory (`pagespec.rs:18-27`); seal jar; reset gate budget.
    - `CaptchaWrong` → fresh challenge fetch, back to `CaptchaChallenge`
      with error copy; budget consumed, cooldown applies before next
-     submit. Credentials are **not** resubmitted; password field is
+     submit. If the wrong answer was the auto-filled one, auto-fill is
+     disabled for the rest of this login session — the next entry is
+     manual. Credentials are **not** resubmitted; password field is
      cleared or kept per §9 flag (default: kept in the form only, never
      persisted by this path).
    - `InvalidCredentials` → `SignedOut|Expired` + `Cooldown`; form returns
@@ -370,10 +408,13 @@ lockout on the same identity without full sign-out (§6).
 
 - Never submits credentials without a permit; never holds two permits;
   never retries a login POST at transport level.
-- Never solves, OCRs, or sends the captcha anywhere; the image goes from
-  ERP → memory → screen, answer from student → POST body. Captcha image
-  and answer are never persisted, logged, or included in fixtures with
-  real values.
+- Never sends the captcha anywhere: solving, when it happens, is the
+  on-device solver only (08:20 rule, max 1 auto attempt per login,
+  confident+calibrated pre-fill for student review, manual fallback);
+  the image goes ERP → memory → screen, the answer (auto-filled and
+  reviewed, or typed) → POST body only on the student's tap. Captcha
+  image and answer are never persisted, logged, uploaded, or included
+  in fixtures with real values. No retry/challenge-farming loop.
 - Never persists discovered hrefs, session-encrypted paths, or form
   action URLs (`pagespec.rs:24-27`); they live in the in-memory map only.
 - Never navigates to, resolves, or deep-links the excluded payment labels
@@ -385,9 +426,13 @@ lockout on the same identity without full sign-out (§6).
 
 ---
 
-## 4. Captcha manual flow UX [I]
+## 4. Captcha flow UX — auto first, manual fallback [I]
 
-Base case per PLAN §5: friction is designed for, not apologised for.
+Per Kunal's 22 Dec 08:20 order: solver tries first (once, §3), the
+student reviews/edits any pre-fill, and manual entry is always there.
+Until calibration lands (`AUTO_CAPTCHA_CALIBRATED = false`) every
+challenge is manual in practice — the UX must say so honestly, never
+imply an auto answer is coming.
 
 - **One screen**: identifier, password (show/hide toggle, no autofill
   save prompt until §9 decision), captcha image at readable size with
@@ -406,8 +451,8 @@ Base case per PLAN §5: friction is designed for, not apologised for.
   0:42; this protects your ERP account from lockout"), never a bare
   spinner or generic "try again".
 - **Accessibility**: captcha image has no alt-text shortcut (that would be
-  the answer); provide zoom/enlarge, high-contrast rendering of the image
-  as served (no enhancement that becomes solving), and the Open ERP
+  the answer); provide zoom/enlarge and high-contrast rendering of the
+  image as served, and the Open ERP
   WebView fallback as the accessible alternative path (E24;
   ERP-MECHANICS §5 option C — fallback only, never the presented normal
   flow). Screen-reader users must not be locked out of their own data:
@@ -626,11 +671,13 @@ decision with those numbers, capped at one gated attempt.
 
 **Replace / delete (legacy VTOP-specific):**
 
-- `vtop-proto` login machine + captcha solver + OTP (`login.rs` 499,
-  `captcha.rs` 897, `otp.rs` 622 lines) — delete with crate (F17).
+- `vtop-proto` login machine + legacy captcha solver + OTP — delete
+  with crate (F17). The new `erp-proto` solver is separate clean code
+  under the 08:20 bounds, not a carry-over.
 - `vtop-client` auth/session/sync (`client/auth.rs` 979, `session.rs`
   1,021 lines) — `erp-client` written clean: transport shape inspired,
-  auth written for manual-captcha MasterSoft (`docs/PLAN.md:346`).
+  auth written for MasterSoft captcha (auto-first/manual-fallback,
+  08:20 rule) (`docs/PLAN.md` §2c).
 - `vmate-core` session orchestration: silent relogin, OTP prompts,
   server/VITian/forwarding sign-out, identifier upper-casing (§2.4).
 - `vmate-domain` `SignIn::NeedsOtp`, `ProblemKind` VTOP/OTP/invite
@@ -642,9 +689,11 @@ decision with those numbers, capped at one gated attempt.
 
 **Write new in Phase F:**
 
-- `erp-client` login dance (challenge fetch → one POST → outcome
-  classification) over captured mechanics; session restore + label→href
-  discovery; expiry detection per captured signal.
+- `erp-client` login dance (challenge fetch → solver once → student
+  review/manual → one POST → outcome classification) over captured
+  mechanics; session restore + label→href discovery; expiry detection
+  per captured signal. (Crate + seams exist 22 Dec; enabled real login
+  and calibration do not.)
 - Clean-core session orchestration implementing §3 (states, gate
   persistence per identity, teardown §7, demo separation §6).
 - Kotlin captcha login form + cooldown/lockout/expiry/drift screens +
@@ -697,8 +746,10 @@ placeholder hrefs.
    fresh image, cooldown countdown, locked, password-expired, drift),
    double-tap single submission, accessibility (zoom, TalkBack labels,
    Open ERP alternative), disclaimer copy matches behaviour.
-8. **Absence audits** (PLAN §9 stage 4, `docs/PLAN.md:1131-1136`): grep
-   proves no captcha-solver, no OTP/invite/Gmail-forwarding, no payment
+8. **Absence/bounds audits** (PLAN §9 stage 4): grep proves no legacy
+   VTOP captcha solver / 40-attempt loop (the new solver's bounds —
+   1 auto attempt per login, calibration gate, manual fallback — are
+   test-pinned instead), no OTP/invite/Gmail-forwarding, no payment
    surface/pay link/payment deep link, no `vtop` strings outside
    licence/history; secret scan (gitleaks) over history clean.
 9. **Device pass** (package J, `docs/PLAN.md:1029`): friend's phone,
@@ -713,7 +764,8 @@ stage counts recorded (`docs/PLAN.md:1106-1154`).
 
 ## 12. Sequencing note
 
-Phase F is blocked on E (recon remainder) for mechanics, not for design:
+Phase F is blocked on E (recon remainder) for mechanics and on captcha
+calibration samples for auto-fill, not for design:
 the machine, taxonomy, gate, custody and UX above are buildable and
 testable against fixtures now; only the login dance's field names, POST
 shape, expiry/lockout wording classification, and Remember-Me handling

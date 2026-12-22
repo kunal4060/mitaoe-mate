@@ -1,10 +1,20 @@
 //! Timetable parser contract tests (docs/ERP-DATA-LAYER.md):
 //! Class Time Table is a Mon–Sat grid of slot + course code only —
-//! no faculty, no room, no course name in the ERP — and slot labels
-//! are kept verbatim with start/end minutes derived only when the
-//! label is a time range. All values are invented MOCK data.
+//! no faculty, no room, no course name is ever carried — and slot
+//! labels are kept verbatim with start/end minutes derived only
+//! when the label is a time range. Real structure 22 Dec 2026
+//! (docs/REAL-STRUCTURE-ANALYSIS-22DEC.md): the dashboard widget
+//! headers are `[Time | Day | Monday..Saturday]` with seven
+//! time-slot rows of course codes, Today's Time Table is
+//! `[Slot | CCode]` with zero rows, and an earlier check found
+//! both widgets headers-only, so empty is legitimate too. A
+//! `My Time Table` menu item exists but its page shape is not
+//! captured, so no shape is assumed for it. The mock fixture
+//! format remains as a fallback. All values are invented.
 
+use erp_proto::cache_guard::EmptyPolicy;
 use erp_proto::error::ErpError;
+use erp_proto::pagespec;
 use erp_proto::parsers::timetable::parse_timetable;
 use erp_proto::types::Weekday;
 
@@ -278,8 +288,9 @@ fn control_character_in_course_code_is_drift() {
 #[test]
 fn empty_grid_parses_empty_for_the_cache_guard() {
     // No rows is not a parse error: the page spec is
-    // ExpectedNonEmpty and its is_empty/cache guard decides
-    // whether this may replace a good cache.
+    // LegitimatelyEmpty (real-check widgets were headers-only) and
+    // its is_empty/cache guard decides whether this may replace a
+    // good cache.
     let data = parse_timetable("<!-- MOCK FIXTURE --><html><body></body></html>", NOW)
         .expect("empty grid parses");
     assert!(data.slots.is_empty());
@@ -301,4 +312,388 @@ fn conflicting_semester_page_values_read_as_absent() {
     assert_eq!(data.semester, None);
     assert_eq!(data.session.as_deref(), Some("2026-27"));
     assert_eq!(data.slots.len(), 1);
+}
+
+#[test]
+fn headers_only_empty_timetable_is_a_legitimate_state() {
+    // An earlier real check found the dashboard Today's/Class
+    // widgets headers-only with zero rows, even though a later
+    // check found the Class grid filled: a recognised page with
+    // no slot rows parses empty — never drift, never invented
+    // slots — and the spec treats empty as legitimate (first-fetch
+    // stores cleanly; it still never overwrites a non-empty cache,
+    // per the cache guard).
+    let data = parse_timetable(&page(&[]), NOW).expect("empty timetable parses");
+    assert!(data.slots.is_empty());
+    assert!(pagespec::TIMETABLE.is_empty(&data));
+    assert_eq!(
+        pagespec::TIMETABLE.empty_policy,
+        EmptyPolicy::LegitimatelyEmpty
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Real dashboard HTML (no mock marker). Verified shape, 22 Dec 2026:
+// Class Time Table grid headers [Time | Day | Monday..Saturday],
+// seven time-slot rows, course codes in the weekday cells; Today's
+// Time Table [Slot | CCode], zero rows. An earlier check found both
+// widgets headers-only, so empty is legitimate too. All codes and
+// time labels below are invented.
+// ---------------------------------------------------------------------------
+
+const GRID_HEADER: &str = "<tr><th>Time</th><th>Day</th><th>Monday</th>\
+    <th>Tuesday</th><th>Wednesday</th><th>Thursday</th><th>Friday</th>\
+    <th>Saturday</th></tr>";
+
+/// One grid data row: time label, an empty `Day`-column cell, then
+/// the Monday–Saturday cells.
+fn grid_row(time: &str, codes: [&str; 6]) -> String {
+    let cells: String = codes
+        .iter()
+        .map(|code| format!("<td>{code}</td>"))
+        .collect();
+    format!("<tr><td>{time}</td><td></td>{cells}</tr>")
+}
+
+fn grid_page(rows: &str) -> String {
+    format!(
+        "<html><body><h3>Class Time Table</h3><table>{GRID_HEADER}{rows}\
+         </table></body></html>"
+    )
+}
+
+#[test]
+fn real_grid_seven_rows_parse_one_slot_per_filled_cell() {
+    // The verified grid shape: seven time-slot rows, a course code
+    // per filled weekday cell. Blank and dash cells are free
+    // periods and produce no slot: 42 cells − 7 empty = 35 slots.
+    let rows = [
+        grid_row(
+            "09:00 - 10:00",
+            [
+                "MOCK101", "MOCK102", "MOCK103", "MOCK104", "MOCK105", "MOCK106",
+            ],
+        ),
+        grid_row(
+            "10:00-11:00",
+            ["MOCK102", "MOCK101", "MOCK104", "", "MOCK103", "MOCK105"],
+        ),
+        grid_row(
+            "11:00-12:00",
+            ["MOCK103", "-", "MOCK101", "MOCK102", "MOCK106", "MOCK104"],
+        ),
+        grid_row(
+            "12:00-13:00",
+            ["MOCK104", "MOCK105", "MOCK106", "MOCK101", "", ""],
+        ),
+        grid_row(
+            "13:00-14:00",
+            ["MOCK105", "MOCK106", "—", "MOCK103", "MOCK102", "MOCK101"],
+        ),
+        grid_row(
+            "14:00-15:00",
+            ["MOCK106", "MOCK103", "MOCK102", "MOCK105", "MOCK104", ""],
+        ),
+        grid_row(
+            "15:00-16:00",
+            ["MOCK101", "MOCK104", "MOCK105", "MOCK106", "MOCK102", "--"],
+        ),
+    ]
+    .concat();
+    let data = parse_timetable(&grid_page(&rows), NOW).expect("real grid parses");
+    assert_eq!(data.slots.len(), 35);
+    // Printed order is row-major: the first row is Mon–Sat in order.
+    let first_row_days: Vec<Weekday> = data.slots[..6].iter().map(|s| s.weekday).collect();
+    assert_eq!(
+        first_row_days,
+        [
+            Weekday::Mon,
+            Weekday::Tue,
+            Weekday::Wed,
+            Weekday::Thu,
+            Weekday::Fri,
+            Weekday::Sat
+        ]
+    );
+    let first_row_codes: Vec<&str> = data.slots[..6]
+        .iter()
+        .map(|s| s.course_code.as_str())
+        .collect();
+    assert_eq!(
+        first_row_codes,
+        [
+            "MOCK101", "MOCK102", "MOCK103", "MOCK104", "MOCK105", "MOCK106"
+        ]
+    );
+    // Time label verbatim as printed; minutes derived from it.
+    assert_eq!(data.slots[0].slot_label, "09:00 - 10:00");
+    assert_eq!(data.slots[0].start_min, Some(540));
+    assert_eq!(data.slots[0].end_min, Some(600));
+    // Per-weekday counts match the filled cells exactly.
+    for (day, want) in [
+        (Weekday::Mon, 7),
+        (Weekday::Tue, 6),
+        (Weekday::Wed, 6),
+        (Weekday::Thu, 6),
+        (Weekday::Fri, 6),
+        (Weekday::Sat, 4),
+    ] {
+        assert_eq!(
+            data.slots.iter().filter(|s| s.weekday == day).count(),
+            want,
+            "{day:?} slot count"
+        );
+    }
+    // Last filled cell in printed order: Friday of the seventh row
+    // (its Saturday cell is a dash placeholder).
+    let last = data.slots.last().expect("slots present");
+    assert_eq!(last.weekday, Weekday::Fri);
+    assert_eq!(last.slot_label, "15:00-16:00");
+    assert_eq!(last.course_code, "MOCK102");
+    // The grid carries code only: name/faculty/room never adopted,
+    // and no verified real-HTML term label is guessed.
+    for slot in &data.slots {
+        assert_eq!(slot.course_name, None);
+        assert_eq!(slot.faculty, None);
+        assert_eq!(slot.room, None);
+    }
+    assert_eq!(data.semester, None);
+    assert_eq!(data.session, None);
+    assert_eq!(data.fetched_at_unix, NOW);
+}
+
+#[test]
+fn real_empty_dashboard_widgets_parse_empty() {
+    // Earlier-check dashboard: Today's [Slot | CCode] and the Class
+    // grid print their headers with zero rows, beside other widgets
+    // that do carry data. Empty slots is the legitimate parse, and
+    // the other widgets' rows are never read as classes.
+    let html = format!(
+        "<html><body>\
+         <div class=\"widget\"><h3>Today's Time Table</h3>\
+         <table><thead><tr><th>Slot</th><th>CCode</th></tr></thead>\
+         <tbody></tbody></table></div>\
+         <div class=\"widget\"><h3>Class Time Table</h3>\
+         <table><thead>{GRID_HEADER}</thead><tbody></tbody></table></div>\
+         <div class=\"widget\"><h3>Attendance</h3>\
+         <table><tr><th>Subject</th><th>Lectures</th><th>%</th></tr>\
+         <tr><td>Mock Subject</td><td>30/40</td><td>75</td></tr></table></div>\
+         </body></html>"
+    );
+    let data = parse_timetable(&html, NOW).expect("empty real widgets parse");
+    assert!(data.slots.is_empty());
+    assert_eq!(data.semester, None);
+    assert_eq!(data.session, None);
+    assert_eq!(data.fetched_at_unix, NOW);
+}
+
+#[test]
+fn real_empty_widget_heading_and_no_record_row_parse_empty() {
+    // Heading with no table at all (widget body rendered empty).
+    let html = "<html><body><div><h3>Class Time Table</h3><div></div></div></body></html>";
+    let data = parse_timetable(html, NOW).expect("heading-only widget parses empty");
+    assert!(data.slots.is_empty());
+    // Grid headers plus the ERP's merged empty-state row.
+    let html = grid_page("<tr><td colspan=\"8\">No records found</td></tr>");
+    let data = parse_timetable(&html, NOW).expect("no-record grid parses empty");
+    assert!(data.slots.is_empty());
+    // The one-word heading spelling anchors the same widget.
+    let html = "<html><body><h3>Class Timetable</h3></body></html>";
+    let data = parse_timetable(html, NOW).expect("class timetable heading parses empty");
+    assert!(data.slots.is_empty());
+}
+
+#[test]
+fn real_grid_without_day_column_parses_the_same() {
+    // The `Day` header column carries no slot data; a grid printed
+    // without it is the same verified shape.
+    let html = "<html><body><h3>Class Time Table</h3><table>\
+        <tr><th>Time</th><th>Monday</th><th>Tuesday</th><th>Wednesday</th>\
+        <th>Thursday</th><th>Friday</th><th>Saturday</th></tr>\
+        <tr><td>09:00-10:00</td><td>MOCK101</td><td></td><td>MOCK103</td>\
+        <td></td><td></td><td>MOCK106</td></tr>\
+        </table></body></html>";
+    let data = parse_timetable(html, NOW).expect("grid without Day column parses");
+    assert_eq!(data.slots.len(), 3);
+    let days: Vec<Weekday> = data.slots.iter().map(|s| s.weekday).collect();
+    assert_eq!(days, [Weekday::Mon, Weekday::Wed, Weekday::Sat]);
+    assert_eq!(data.slots[2].course_code, "MOCK106");
+}
+
+#[test]
+fn real_day_faculty_room_columns_and_today_rows_are_never_adopted() {
+    // The `Day`-column cell text and any Faculty/Room columns beside
+    // the grid are ignored, never carried; the Today's widget above
+    // it (Slot/CCode) is the dashboard parser's grain and its rows
+    // are not class slots here.
+    let html = "<html><body>\
+        <div><h3>Today's Time Table</h3><table>\
+        <tr><th>Slot</th><th>CCode</th></tr>\
+        <tr><td>09:00-10:00</td><td>TODAY999</td></tr></table></div>\
+        <div><h3>Class Time Table</h3><table>\
+        <tr><th>Time</th><th>Day</th><th>Monday</th><th>Tuesday</th>\
+        <th>Wednesday</th><th>Thursday</th><th>Friday</th><th>Saturday</th>\
+        <th>Faculty</th><th>Room</th></tr>\
+        <tr><td>09:00-10:00</td><td>Mock Day Text</td><td><span>MOCK</span>101</td>\
+        <td>&nbsp;MOCK102&nbsp;</td><td></td><td></td><td></td><td></td>\
+        <td>Mock Faculty</td><td>MOCK-101</td></tr>\
+        </table></div></body></html>";
+    let data = parse_timetable(html, NOW).expect("grid with extra columns parses");
+    assert_eq!(data.slots.len(), 2);
+    assert_eq!(data.slots[0].weekday, Weekday::Mon);
+    assert_eq!(data.slots[0].course_code, "MOCK101");
+    assert_eq!(data.slots[1].weekday, Weekday::Tue);
+    assert_eq!(data.slots[1].course_code, "MOCK102");
+    for slot in &data.slots {
+        assert_eq!(slot.course_name, None);
+        assert_eq!(slot.faculty, None);
+        assert_eq!(slot.room, None);
+    }
+}
+
+#[test]
+fn real_sunday_column_is_drift_never_a_stored_slot() {
+    // The real grid has no Sunday column: one printing beside
+    // Mon–Sat is drift whether or not a Sunday cell carries a code,
+    // and so is Sunday replacing Saturday.
+    for header in [
+        "<tr><th>Time</th><th>Day</th><th>Monday</th><th>Tuesday</th>\
+         <th>Wednesday</th><th>Thursday</th><th>Friday</th><th>Saturday</th>\
+         <th>Sunday</th></tr>",
+        "<tr><th>Time</th><th>Monday</th><th>Tuesday</th><th>Wednesday</th>\
+         <th>Thursday</th><th>Friday</th><th>Sunday</th></tr>",
+    ] {
+        for rows in [
+            "",
+            "<tr><td>09:00-10:00</td><td></td><td>MOCK101</td><td></td>\
+             <td></td><td></td><td></td><td></td><td>MOCK107</td></tr>",
+        ] {
+            let html = format!(
+                "<html><body><h3>Class Time Table</h3><table>{header}{rows}\
+                 </table></body></html>"
+            );
+            let err = parse_timetable(&html, NOW).expect_err("Sunday column must fail");
+            assert!(
+                matches!(err, ErpError::UnrecognisedLayout { .. }),
+                "{err:?}"
+            );
+            assert!(err.to_string().contains("Sunday"), "{err}");
+        }
+    }
+    // Saturday, the grid's last column, still parses.
+    let data = parse_timetable(
+        &grid_page(&grid_row("09:00-10:00", ["", "", "", "", "", "MOCK106"])),
+        NOW,
+    )
+    .expect("Saturday column parses");
+    assert_eq!(data.slots.len(), 1);
+    assert_eq!(data.slots[0].weekday, Weekday::Sat);
+}
+
+#[test]
+fn real_partial_or_unverified_table_with_data_rows_is_drift() {
+    // A grid missing a weekday column, a duplicated weekday column,
+    // weekday columns with no time anchor, and the unverified
+    // Day/Slot/Course Code long form (the uncaptured My Time Table
+    // shape) must all fail loudly on data rows — never parse empty
+    // under the heading and silently drop the rows, and never be
+    // parsed by assumption.
+    for html in [
+        // Missing Saturday.
+        "<html><body><h3>Class Time Table</h3><table>\
+         <tr><th>Time</th><th>Day</th><th>Monday</th><th>Tuesday</th>\
+         <th>Wednesday</th><th>Thursday</th><th>Friday</th></tr>\
+         <tr><td>09:00-10:00</td><td></td><td>MOCK101</td><td></td>\
+         <td></td><td></td><td></td></tr></table></body></html>",
+        // Duplicated Monday.
+        "<html><body><h3>Class Time Table</h3><table>\
+         <tr><th>Time</th><th>Monday</th><th>Monday</th><th>Tuesday</th>\
+         <th>Wednesday</th><th>Thursday</th><th>Friday</th><th>Saturday</th></tr>\
+         <tr><td>09:00-10:00</td><td>MOCK101</td><td>MOCK102</td><td></td>\
+         <td></td><td></td><td></td><td></td></tr></table></body></html>",
+        // No time anchor.
+        "<html><body><h3>Class Time Table</h3><table>\
+         <tr><th>Day</th><th>Monday</th><th>Tuesday</th><th>Wednesday</th>\
+         <th>Thursday</th><th>Friday</th><th>Saturday</th></tr>\
+         <tr><td></td><td>MOCK101</td><td></td><td></td><td></td>\
+         <td></td><td></td></tr></table></body></html>",
+        // Unverified long form.
+        "<html><body><h3>Class Time Table</h3><table>\
+         <tr><th>Day</th><th>Slot</th><th>Course Code</th></tr>\
+         <tr><td>Mon</td><td>09:00-10:00</td><td>MOCK101</td></tr>\
+         </table></body></html>",
+    ] {
+        let err = parse_timetable(html, NOW).expect_err("partial/unverified table must fail");
+        assert!(
+            matches!(err, ErpError::UnrecognisedLayout { .. }),
+            "{html}: {err:?}"
+        );
+    }
+    // The same partial header with no data rows is still the
+    // legitimate headers-only empty state.
+    let html = "<html><body><h3>Class Time Table</h3><table>\
+        <tr><th>Time</th><th>Monday</th><th>Tuesday</th><th>Wednesday</th>\
+        <th>Thursday</th><th>Friday</th></tr></table></body></html>";
+    let data = parse_timetable(html, NOW).expect("headers-only partial grid parses empty");
+    assert!(data.slots.is_empty());
+}
+
+#[test]
+fn real_grid_blank_cells_free_rows_and_missing_time() {
+    // A printed time row with no class in any weekday cell carries
+    // no slot; blank/dash cells beside filled ones are skipped.
+    let rows = format!(
+        "{}{}",
+        grid_row("09:00-10:00", ["", "-", "—", "--", "", ""]),
+        grid_row("10:00-11:00", ["MOCK101", "", "", "", "", ""])
+    );
+    let data = parse_timetable(&grid_page(&rows), NOW).expect("free row parses");
+    assert_eq!(data.slots.len(), 1);
+    assert_eq!(data.slots[0].slot_label, "10:00-11:00");
+    // Codes with no time label cannot be placed in the grid: drift,
+    // never a slot with an invented label.
+    let rows = grid_row("", ["MOCK101", "", "", "", "", ""]);
+    assert!(parse_timetable(&grid_page(&rows), NOW).is_err());
+    // A control character in a grid course code is drift, as in the
+    // mock path: the code keys cache paths and joins.
+    let rows = grid_row("09:00-10:00", ["MOCK\u{1}101", "", "", "", "", ""]);
+    assert!(parse_timetable(&grid_page(&rows), NOW).is_err());
+}
+
+#[test]
+fn real_grid_duplicate_rows_collapse_conflicting_one_is_drift() {
+    // Double-printed grid row: each cell collapses to one slot.
+    let row = grid_row("09:00-10:00", ["MOCK101", "MOCK102", "", "", "", ""]);
+    let data = parse_timetable(&grid_page(&format!("{row}{row}")), NOW)
+        .expect("agreeing duplicate grid row parses");
+    assert_eq!(data.slots.len(), 2);
+    // Same time row reprinted with a different Monday code: one
+    // cell cannot hold both, never first/last-wins.
+    let conflicting = grid_row("09:00-10:00", ["MOCK999", "MOCK102", "", "", "", ""]);
+    assert!(parse_timetable(&grid_page(&format!("{row}{conflicting}")), NOW).is_err());
+}
+
+#[test]
+fn real_page_without_class_widget_anchor_is_drift() {
+    // Empty is legitimate only from the recognised widget: a login
+    // bounce, a maintenance page, or the Today's widget alone must
+    // never parse as an empty timetable.
+    for html in [
+        "",
+        "<html><body><form>Username Password Captcha Login</form></body></html>",
+        "<html><body>ERP under maintenance. Please try later.</body></html>",
+        // Today's widget with rows but no Class widget anywhere.
+        "<html><body><h3>Today's Time Table</h3><table>\
+         <tr><th>Slot</th><th>CCode</th></tr>\
+         <tr><td>09:00-10:00</td><td>MOCK101</td></tr></table></body></html>",
+        // The heading quoted in a comment or script is not a widget.
+        "<html><body><!-- Class Time Table --><p>Login</p></body></html>",
+        "<html><body><script>var w = 'Class Time Table';</script><p>Login</p></body></html>",
+    ] {
+        let err = parse_timetable(html, NOW).expect_err("anchor-less page must fail");
+        assert!(
+            matches!(err, ErpError::UnrecognisedLayout { .. }),
+            "{html}: {err:?}"
+        );
+    }
 }

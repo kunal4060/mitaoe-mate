@@ -47,7 +47,7 @@ class NoticesFilterTest {
             notice("", "Fees"),
         )
         assertEquals(
-            listOf("Exams", "Exams", "Fees"),
+            listOf<String?>("Exams", "Exams", "Fees"),
             notices.visibleNotices(demoAccount = true).map { it.category },
         )
     }
@@ -178,4 +178,91 @@ class NoticesFilterTest {
         )
     }
 
+    @Test
+    fun adapterKeepsAbsentFieldsAbsent() {
+        val record = NoticesRecord(
+            notices = listOf(
+                NoticeRecord(
+                    id = null,
+                    title = "Library hours",
+                    date = null,
+                    category = null,
+                    body = null,
+                    source = null,
+                    expiresOn = null,
+                    hasAttachment = false,
+                    attachmentLabel = "Ignored label",
+                    attachmentUrl = "https://example.edu/ignored.pdf",
+                ),
+            ),
+            fetchedAtUnix = 0uL,
+        )
+        val notice = record.toNotices().single()
+        assertEquals("", notice.id) // synthetic id is visibleNotices' job
+        assertNull(notice.date)
+        assertEquals("Undated", notice.group)
+        assertNull(notice.category) // no chip, never keyword-bucketed
+        assertEquals(emptyList(), notice.body)
+        assertNull(notice.source)
+        assertNull(notice.expiresOn)
+        assertNull(notice.attachment)
+        assertFalse(notice.unread)
+        assertEquals(
+            listOf("All", "Unread"),
+            noticeFilterOptions(listOf(notice), "All", "Unread"),
+        )
+        assertFalse(notice.inCategory("General"))
+    }
+
+    @Test
+    fun adapterSplitsBodyLabelsDatesAndDropsSessionHrefs() {
+        val record = NoticesRecord(
+            notices = listOf(
+                NoticeRecord(
+                    id = " n1 ",
+                    title = "Exam timetable",
+                    date = "2026-12-21",
+                    category = " Exams ",
+                    body = "First para.\r\n\r\nSecond para.\n\n\nThird para.",
+                    source = " Examination Section ",
+                    expiresOn = "2027-01-31",
+                    hasAttachment = true,
+                    attachmentLabel = null,
+                    attachmentUrl = "/erp/session/download?id=7",
+                ),
+                NoticeRecord(
+                    id = "n2",
+                    title = "Public circular",
+                    date = "21 Dec 2026",
+                    category = " ",
+                    body = "Body",
+                    source = null,
+                    expiresOn = "someday",
+                    hasAttachment = true,
+                    attachmentLabel = "Circular (PDF)",
+                    attachmentUrl = "https://example.edu/circular.pdf",
+                ),
+            ),
+            fetchedAtUnix = 0uL,
+        )
+        val (first, second) = record.toNotices(unreadIds = setOf("n1"))
+        assertEquals("n1", first.id)
+        assertEquals("21 Dec 2026", first.date)
+        assertEquals("21 Dec 2026", first.group)
+        assertEquals("Exams", first.category)
+        assertEquals(listOf("First para.", "Second para.", "Third para."), first.body)
+        assertEquals("Examination Section", first.source)
+        assertEquals("31 Jan 2027", first.expiresOn)
+        // Attachment affordance without a printed label; the session
+        // href is dropped, never kept for rendering or opening.
+        assertEquals("View Attachment", first.attachment)
+        assertNull(first.attachmentUrl)
+        assertTrue(first.unread)
+        // Raw printed dates/expiry stay as printed; blank category is absent.
+        assertEquals("21 Dec 2026", second.date)
+        assertEquals("someday", second.expiresOn)
+        assertNull(second.category)
+        assertEquals("https://example.edu/circular.pdf", second.attachmentUrl)
+        assertFalse(second.unread)
+    }
 }

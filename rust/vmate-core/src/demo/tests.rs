@@ -176,7 +176,7 @@ async fn embedded_demo_signs_in_fresh_and_every_page_reads() {
                     "fees" => {
                         let fees: erp_proto::types::FeeStatus =
                             serde_json::from_value(page.clone()).unwrap();
-                        assert!(!fees.rows.is_empty() && fees.balance_paise() > 0);
+                        assert!(!fees.rows.is_empty() && fees.outstanding_paise() > 0);
                         assert!(core.demo_page::<Value>("fees", None, &[]).await.is_some_and(|p| p.is_ok()));
                     }
                     "notices" => {

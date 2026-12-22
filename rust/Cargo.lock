@@ -900,6 +900,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "erp-client"
+version = "0.1.0"
+dependencies = [
+ "erp-client",
+ "erp-proto",
+ "httpdate",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "webpki-roots",
+]
+
+[[package]]
 name = "erp-proto"
 version = "0.1.0"
 dependencies = [
@@ -1701,6 +1717,7 @@ dependencies = [
 name = "mmate-mcp"
 version = "0.1.0"
 dependencies = [
+ "erp-proto",
  "serde",
  "serde_json",
 ]

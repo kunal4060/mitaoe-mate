@@ -8,6 +8,11 @@
 //! drifted body is a typed [`ErpError::UnrecognisedLayout`] naming
 //! the page — never a panic, never silent empty, never invented data.
 //! All values below are invented MOCK values; no real student data.
+//!
+//! The real layout is a header-anchored HTML table (generic header
+//! row, whatever labels the ERP prints); the mock fixture format is
+//! the fallback when a marked body carries no such table. The first
+//! tests pin the mock fallback, the `real_*` tests pin the table.
 
 use erp_proto::error::ErpError;
 use erp_proto::pagespec;
@@ -331,4 +336,308 @@ fn parsed_payload_round_trips_and_status_is_recomputed() {
         "status":"Approved"}],"fetched_at_unix":1}"#;
     let back: DisciplinaryData = serde_json::from_str(forged).expect("forged cache reads");
     assert_eq!(back.rows[0].status.as_deref(), Some("Pending"));
+}
+
+// ---------------------------------------------------------------------------
+// Real HTML table shape (generic header anchor, label/value rows)
+// ---------------------------------------------------------------------------
+
+fn real_page(table_inner: &str) -> String {
+    format!(
+        "<html><head><title>Student Complete Detail</title></head><body>\
+         <h2>Disciplinary</h2><table class=\"grid\">{table_inner}</table></body></html>"
+    )
+}
+
+#[test]
+fn real_grid_rows_become_label_value_fields_with_status_lifted() {
+    let html = real_page(
+        "<thead><tr><th>Sr. No.</th><th>Date</th><th>Remark</th><th>Status</th></tr></thead>\
+         <tbody>\
+         <tr><td>1</td><td>01/11/2026</td><td>Mock late entry</td><td>Pending</td></tr>\
+         <tr><td>2</td><td>15/11/2026</td><td>Mock dress-code note</td><td>Closed</td></tr>\
+         </tbody>",
+    );
+    let data = parse_disciplinary(&html, NOW).expect("real grid parses");
+    assert_eq!(data.fetched_at_unix, NOW);
+    assert_eq!(data.rows.len(), 2);
+    assert!(!pagespec::DISCIPLINARY.is_empty(&data));
+    let first = &data.rows[0];
+    assert_eq!(first.fields.len(), 4);
+    assert_eq!(first.fields[0].label, "Sr. No.");
+    assert_eq!(first.get("Sr. No."), Some("1"));
+    assert_eq!(first.get("date"), Some("01/11/2026"));
+    assert_eq!(first.get("Remark"), Some("Mock late entry"));
+    // Status is lifted out AND stays in fields: nothing is dropped.
+    assert_eq!(first.status.as_deref(), Some("Pending"));
+    assert_eq!(first.get("Status"), Some("Pending"));
+    assert_eq!(data.rows[1].status.as_deref(), Some("Closed"));
+}
+
+#[test]
+fn real_unverified_columns_are_carried_verbatim_not_invented() {
+    // No column name is required: whatever headers print become the
+    // labels, numeric-looking values stay text, and without a Status
+    // header no status is invented.
+    let html = real_page(
+        "<tr><th>When</th><th>What Happened</th><th>Fine (Rs.)</th></tr>\
+         <tr><td>2026-11-01</td><td>Mock note</td><td>0500.50</td></tr>",
+    );
+    let data = parse_disciplinary(&html, NOW).expect("unknown columns parse");
+    assert_eq!(data.rows.len(), 1);
+    assert_eq!(data.rows[0].get("When"), Some("2026-11-01"));
+    assert_eq!(data.rows[0].get("What Happened"), Some("Mock note"));
+    assert_eq!(data.rows[0].get("Fine (Rs.)"), Some("0500.50"));
+    assert_eq!(data.rows[0].status, None);
+}
+
+#[test]
+fn real_empty_grid_and_no_records_row_are_ok_empty() {
+    for inner in [
+        "<thead><tr><th>Date</th><th>Remark</th><th>Status</th></tr></thead><tbody></tbody>",
+        "<tr><th>Date</th><th>Remark</th></tr>\
+         <tr><td colspan=\"2\">No records found</td></tr>",
+        "<tr><th>Date</th><th>Remark</th></tr>\
+         <tr><td>No data available</td><td></td></tr>",
+    ] {
+        let data = parse_disciplinary(&real_page(inner), NOW).expect("empty grid parses");
+        assert!(data.rows.is_empty(), "{inner}");
+        assert!(pagespec::DISCIPLINARY.is_empty(&data));
+    }
+}
+
+#[test]
+fn real_page_without_header_table_is_layout_error_never_empty() {
+    for html in [
+        // Login / error / other-tab shapes: no header anchor.
+        "<html><body><h2>Disciplinary</h2><p>Please sign in again.</p></body></html>",
+        "<html><body><h2>Disciplinary</h2><p>No records found</p></body></html>",
+        // Data cells with no header row cannot be labelled honestly.
+        "<table><tr><td>01/11/2026</td><td>Mock note</td></tr></table>",
+        // A label/value detail table is not a records grid.
+        "<table><tr><th>Name</th><td>Mock Student</td></tr>\
+         <tr><th>Branch</th><td>Mock Branch</td></tr></table>",
+        // One column is not a header anchor.
+        "<table><tr><th>Remark</th></tr><tr><td>Mock note</td></tr></table>",
+        // Blank header label: the column cannot be named.
+        "<table><tr><th>Date</th><th> </th></tr>\
+         <tr><td>01/11/2026</td><td>Mock note</td></tr></table>",
+    ] {
+        assert_layout(parse_disciplinary(html, NOW));
+    }
+}
+
+#[test]
+fn real_cell_text_is_rendered_text_entities_and_markup_resolved() {
+    let html = real_page(
+        "<thead><tr><td> Date </td><td>Remark:</td><td>Status:</td></tr></thead>\
+         <tr><td>01/11/2026</td>\
+             <td><span>Fish &amp; Chips</span><br>second&nbsp;&nbsp;line &#8212; caf&#xE9;</td>\
+             <td><a href=\"/mock?a=1&amp;b=2\">Pending</a></td></tr>",
+    );
+    let data = parse_disciplinary(&html, NOW).expect("markup cells parse");
+    assert_eq!(data.rows.len(), 1);
+    // thead td row is a header; trailing label colons are dropped.
+    assert_eq!(data.rows[0].get("Date"), Some("01/11/2026"));
+    assert_eq!(
+        data.rows[0].get("Remark"),
+        Some("Fish & Chips second line — café")
+    );
+    assert_eq!(data.rows[0].status.as_deref(), Some("Pending"));
+}
+
+#[test]
+fn real_blank_and_conflicting_status_follow_the_mock_rules() {
+    let html = real_page(
+        "<tr><th>Remark</th><th>Status</th><th>Status</th></tr>\
+         <tr><td>Mock one</td><td>Pending</td><td>Closed</td></tr>\
+         <tr><td>Mock two</td><td></td><td> </td></tr>\
+         <tr><td>Mock three</td><td>Pending</td><td>Pending</td></tr>",
+    );
+    let data = parse_disciplinary(&html, NOW).expect("status shapes parse");
+    assert_eq!(data.rows.len(), 3);
+    // Conflicting duplicate Status headers: withheld, fields kept.
+    assert_eq!(data.rows[0].status, None);
+    assert_eq!(data.rows[0].fields.len(), 3);
+    // Blank status cells are absence, carried verbatim.
+    assert_eq!(data.rows[1].status, None);
+    assert_eq!(data.rows[1].fields[1].value, "");
+    // Agreeing duplicates lift cleanly.
+    assert_eq!(data.rows[2].status.as_deref(), Some("Pending"));
+}
+
+#[test]
+fn real_drifted_rows_fail_loudly_never_partially() {
+    for inner in [
+        // Cell count does not match the header width.
+        "<tr><th>Date</th><th>Remark</th><th>Status</th></tr>\
+         <tr><td>01/11/2026</td><td>Mock note</td></tr>",
+        "<tr><th>Date</th><th>Remark</th></tr>\
+         <tr><td>01/11/2026</td><td>Mock note</td><td>Extra</td></tr>",
+        // Spanned data cell cannot be mapped to one header.
+        "<tr><th>Date</th><th>Remark</th></tr>\
+         <tr><td colspan=\"2\">Mock note</td></tr>",
+        "<tr><th>Date</th><th>Remark</th></tr>\
+         <tr><td rowspan=\"2\">01/11/2026</td><td>Mock note</td></tr>",
+        // Blank row is drift, not an empty record.
+        "<tr><th>Date</th><th>Remark</th></tr><tr><td></td><td> </td></tr>",
+        // "No records" alongside a real row is drift.
+        "<tr><th>Date</th><th>Remark</th></tr>\
+         <tr><td colspan=\"2\">No records found</td></tr>\
+         <tr><td>01/11/2026</td><td>Mock note</td></tr>",
+        // One good row does not rescue a drifted one after it.
+        "<tr><th>Date</th><th>Remark</th></tr>\
+         <tr><td>01/11/2026</td><td>Mock note</td></tr>\
+         <tr><td>02/11/2026</td></tr>",
+    ] {
+        assert_layout(parse_disciplinary(&real_page(inner), NOW));
+    }
+}
+
+#[test]
+fn real_layout_tables_scripts_and_comments_do_not_invent_records() {
+    let html = "<html><body>\
+         <table><tr><td>Menu</td><td>Home</td></tr></table>\
+         <!-- <table><tr><th>Remark</th><th>Status</th></tr>\
+              <tr><td>Fake</td><td>Fake</td></tr></table> -->\
+         <script>var s = '<table><tr><th>Remark</th><th>Status</th></tr>';</script>\
+         <h2>Disciplinary</h2>\
+         <table><tr><th>Remark</th><th>Status</th></tr>\
+         <tr><td>Mock real row</td><td>Pending</td></tr>\
+         <tfoot><tr><td colspan=\"2\">Page 1 of 1</td></tr></tfoot></table>\
+         </body></html>"
+        .to_string();
+    let data = parse_disciplinary(&html, NOW).expect("real grid among layout parses");
+    assert_eq!(data.rows.len(), 1);
+    assert_eq!(data.rows[0].get("Remark"), Some("Mock real row"));
+    assert_eq!(data.rows[0].status.as_deref(), Some("Pending"));
+}
+
+#[test]
+fn real_anchored_grid_wins_and_ambiguous_grids_fail() {
+    // Two header grids: the one anchored to the tab is the record
+    // grid, the other (e.g. a summary grid) is not guessed at.
+    let html = "<html><body>\
+        <table><tr><th>Subject</th><th>Marks</th></tr>\
+        <tr><td>Mock Subject</td><td>40</td></tr></table>\
+        <table id=\"disciplinaryGrid\"><tr><th>Remark</th><th>Status</th></tr>\
+        <tr><td>Mock note</td><td>Pending</td></tr></table>\
+        </body></html>";
+    let data = parse_disciplinary(html, NOW).expect("anchored grid parses");
+    assert_eq!(data.rows.len(), 1);
+    assert_eq!(data.rows[0].get("Remark"), Some("Mock note"));
+
+    // Caption and title-row anchors work the same way.
+    for anchored in [
+        "<table><caption>Disciplinary Records</caption>\
+         <tr><th>Remark</th><th>Status</th></tr>\
+         <tr><td>Mock note</td><td>Pending</td></tr></table>",
+        "<table><tr><td colspan=\"2\">Disciplinary Records</td></tr>\
+         <tr><th>Remark</th><th>Status</th></tr>\
+         <tr><td>Mock note</td><td>Pending</td></tr></table>",
+    ] {
+        let html = format!(
+            "<table><tr><th>Subject</th><th>Marks</th></tr>\
+             <tr><td>Mock Subject</td><td>40</td></tr></table>{anchored}"
+        );
+        let data = parse_disciplinary(&html, NOW).expect("caption/title anchored parses");
+        assert_eq!(data.rows[0].get("Remark"), Some("Mock note"));
+    }
+
+    // Two unanchored grids with no tab landmark: ambiguous, loud.
+    let html = "<html><body>\
+        <table><tr><th>Subject</th><th>Marks</th></tr>\
+        <tr><td>Mock Subject</td><td>40</td></tr></table>\
+        <table><tr><th>Remark</th><th>Status</th></tr>\
+        <tr><td>Mock note</td><td>Pending</td></tr></table>\
+        </body></html>";
+    assert_layout(parse_disciplinary(html, NOW));
+
+    // With the tab label as landmark, the first grid after it is
+    // the tab content.
+    let html = "<html><body>\
+        <table><tr><th>Subject</th><th>Marks</th></tr>\
+        <tr><td>Mock Subject</td><td>40</td></tr></table>\
+        <div>Disciplinary</div>\
+        <table><tr><th>Remark</th><th>Status</th></tr>\
+        <tr><td>Mock note</td><td>Pending</td></tr></table>\
+        </body></html>";
+    let data = parse_disciplinary(html, NOW).expect("landmark grid parses");
+    assert_eq!(data.rows[0].get("Remark"), Some("Mock note"));
+}
+
+#[test]
+fn real_nested_layout_table_and_implicit_closes_parse() {
+    // Grid nested in a layout table; td/tr left implicitly closed,
+    // uppercase tags, unquoted and single-quoted attributes, and a
+    // '>' inside a quoted attribute value.
+    let html = "<TABLE><TR><TD>\
+        <TABLE data-note='marks > 40'><TR><TH>Remark<TH>Status\
+        <TR><TD>Mock note<TD>Pending\
+        <TR><TD>Mock other<TD>Closed</TABLE>\
+        </TD></TR></TABLE>";
+    let data = parse_disciplinary(html, NOW).expect("nested grid parses");
+    assert_eq!(data.rows.len(), 2);
+    assert_eq!(data.rows[0].get("Remark"), Some("Mock note"));
+    assert_eq!(data.rows[1].status.as_deref(), Some("Closed"));
+}
+
+#[test]
+fn real_truncated_body_is_drift_not_a_partial_grid() {
+    for html in [
+        "<table><tr><th>Remark</th><th>Status</th></tr><tr><td>Mock",
+        "<table><tr><th>Remark</th><th>Status</th></tr><!-- cut off",
+        "<table><tr><th>Remark</th><th>Status</th></tr><script>var x = 1;",
+        "<table><tr><th>Remark</th><th>Status</th></tr><tr><td title=\"Mock>note</td></tr></table>",
+    ] {
+        // The first shape is implicitly closed at EOF (HTML
+        // semantics) but its row is short of the header width, so
+        // it is drift either way; the rest are cut mid-markup.
+        assert_layout(parse_disciplinary(html, NOW));
+    }
+}
+
+#[test]
+fn real_caps_fail_as_layout_errors_not_panics() {
+    // Oversized body without the mock marker.
+    let huge = format!("<table>{}</table>", "x".repeat(4 * 1024 * 1024));
+    assert_layout(parse_disciplinary(&huge, NOW));
+
+    // More data rows than the page budget allows.
+    let many = real_page(&format!(
+        "<tr><th>Remark</th><th>Status</th></tr>{}",
+        "<tr><td>Mock note</td><td>Pending</td></tr>".repeat(10_001)
+    ));
+    assert_layout(parse_disciplinary(&many, NOW));
+
+    // More header columns than the per-row cap allows.
+    let headers = (0..257)
+        .map(|i| format!("<th>F{i}</th>"))
+        .collect::<String>();
+    let cells = "<td>v</td>".repeat(257);
+    let wide = real_page(&format!("<tr>{headers}</tr><tr>{cells}</tr>"));
+    assert_layout(parse_disciplinary(&wide, NOW));
+}
+
+#[test]
+fn real_grid_takes_precedence_over_marker_text_in_a_remark() {
+    // The mock marker appearing as page text must not blank a real
+    // grid through the fixture fallback.
+    let html = real_page(
+        "<tr><th>Remark</th><th>Status</th></tr>\
+         <tr><td>MOCK FIXTURE</td><td>Pending</td></tr>",
+    );
+    let data = parse_disciplinary(&html, NOW).expect("real grid wins over marker text");
+    assert_eq!(data.rows.len(), 1);
+    assert_eq!(data.rows[0].get("Remark"), Some("MOCK FIXTURE"));
+}
+
+#[test]
+fn real_unicode_values_survive_verbatim_without_panic() {
+    let html = real_page(
+        "<tr><th>Remark</th><th>Status</th></tr>\
+         <tr><td>Mock नोट 📌 café</td><td>Pending</td></tr>",
+    );
+    let data = parse_disciplinary(&html, NOW).expect("unicode grid parses");
+    assert_eq!(data.rows[0].get("Remark"), Some("Mock नोट 📌 café"));
 }

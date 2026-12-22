@@ -86,8 +86,8 @@ internal fun examsCountdown(days: Long): String = when (days) {
 }
 
 object ExamsWidget : GlanceAppWidget() {
-    /** [updatedAtMs] is when the exam schedule was last fetched. */
-    private class Schedule(val papers: List<WidgetPaper>, val updatedAtMs: Long)
+    /** [updatedAtMs] is when the exam schedule was last fetched; [demo] labels fictional bundle/preview data. */
+    private class Schedule(val papers: List<WidgetPaper>, val updatedAtMs: Long, val demo: Boolean)
 
     override val sizeMode = SizeMode.Exact
 
@@ -119,11 +119,14 @@ object ExamsWidget : GlanceAppWidget() {
         )
         val at = System.currentTimeMillis()
         // A fresh-looking preview: a stale banner in the picker reads as a broken app.
-        provideContent { WidgetTheme { Widget(Schedule(papers, at - 2 * 3_600_000L), today, 0, at) } }
+        provideContent { WidgetTheme { Widget(Schedule(papers, at - 2 * 3_600_000L, demo = true), today, 0, at) } }
     }
 
     private suspend fun load(context: Context): Schedule? {
+        // Real-data seam (docs/WIDGETS-REAL-DATA.md): only this load swaps
+        // to the erp_bridge record once it crosses FFI; WidgetPaper/render stay.
         val schedule = Widgets.cached(context, "exams") { c, f ->
+            val demo = Widgets.demoData(c, f)
             val now = c.now(f, clockMs())
             // Read the 24-hour preference at mapping time, not before the
             // load: a change during the cache read must not strand this
@@ -150,7 +153,7 @@ object ExamsWidget : GlanceAppWidget() {
             // The fetch stamp is only the age label: its read failing must not
             // sink the papers `now` already gave (age reads unknown instead).
             val updatedAtMs = widgetAttempt { c.cachedExams(f, "")?.updatedAt?.let(::widgetUpdatedAtMs) }.getOrNull() ?: 0L
-            Schedule(papers, updatedAtMs)
+            Schedule(papers, updatedAtMs, demo)
         }
         // Flip at the paper's end and at midnight instead of waiting out the
         // 30-minute period with yesterday's countdown. A null schedule (no
@@ -175,13 +178,13 @@ object ExamsWidget : GlanceAppWidget() {
         val papers = schedule?.let { papersAheadAt(it.papers, renderDay, renderMinute) }
         val next = papers?.firstOrNull()
         if (next == null) {
-            WidgetMessage("exams", "widget_calendar", if (schedule == null) "Open MITAOE Mate to load your exams" else "No exams coming up", age)
+            WidgetMessage("exams", "widget_calendar", if (schedule == null) "Open MITAOE Mate to load your exams" else widgetDemoLabel(schedule?.demo == true, "No exams coming up"), age)
             return
         }
         val inDays = examsCountdown(next.day.toLong() - renderDay)
         if (!widgetTall()) {
             val label = listOf("${next.exam} $inDays", next.time).filter { it.isNotEmpty() }.joinToString(" · ")
-            WidgetShort("exams", label, next.name, { BadgeText(formatDay(next.day, "d"), formatDay(next.day, "MMM")) }, age = age) {
+            WidgetShort("exams", widgetDemoLabel(schedule?.demo == true, label), next.name, { BadgeText(formatDay(next.day, "d"), formatDay(next.day, "MMM")) }, age = age) {
                 Chips(next.venue, listOf(next.seat), 11.5.sp, chromeDp = if (widgetBadge()) 86f else 28f)
             }
             return
@@ -189,7 +192,7 @@ object ExamsWidget : GlanceAppWidget() {
         val c = GlanceTheme.colors
         val timeChars = rowTrailingChars(LocalSize.current.width.value, fixedDp = 66f, maxChars = 16, fontScale = widgetFontScale())
         val range = "$inDays · ${formatDay(next.day, "EEE d MMM")}"
-        WidgetTall("exams", next.exam, range, next.name, { Chips(next.venue, listOf(next.time, next.seat), 12.sp) }, if (papers.size > 1) "Coming up" else "", age = age) { open ->
+        WidgetTall("exams", widgetDemoLabel(schedule?.demo == true, next.exam), range, next.name, { Chips(next.venue, listOf(next.time, next.seat), 12.sp) }, widgetDemoLabel(schedule?.demo == true, if (papers.size > 1) "Coming up" else ""), age = age) { open ->
             val rows = widgetRows(papers.drop(1))
             itemsIndexed(rows) { i, p ->
                 WidgetRow(i, rows.size, edge = false, onClick = open) {

@@ -5,27 +5,131 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /**
- * A published notice (docs/SCREENS.md #19): ERP Notice/News + attachment, Announcement and
- * Notifications. [category] is only ever a category ERP itself prints; the filter shows
- * All/Unread plus those, never invented keyword buckets. [group] is the day heading.
+ * Kotlin-side mirror of the bridge record `ErpNotices`
+ * (rust/vmate-domain/src/erp_pages.rs), field for field. ERP prints
+ * most notice fields optionally, so they stay optional here — absent
+ * is never invented downstream (docs/SCREENS-DATA-AUDIT.md N1).
+ * [NoticeRecord.attachmentUrl] is only ever a plain public https
+ * URL; session hrefs are dropped by the parser before this exists.
+ * When the FFI watch row lands, only the data source changes —
+ * `rememberPage<ErpNotices>` feeds [toNotices] through a 1:1 field
+ * copy and this mirror goes.
+ */
+data class NoticesRecord(
+    val notices: List<NoticeRecord>,
+    val fetchedAtUnix: ULong,
+)
+
+data class NoticeRecord(
+    val id: String?,
+    val title: String,
+    val date: String?,
+    val category: String?,
+    val body: String?,
+    val source: String?,
+    val expiresOn: String?,
+    val hasAttachment: Boolean,
+    val attachmentLabel: String?,
+    val attachmentUrl: String?,
+)
+
+/**
+ * A published notice ready to render (docs/SCREENS.md #19), adapted
+ * from [NoticeRecord]: [group] is the day heading derived from the
+ * printed date, [body] the printed text split into paragraphs, and
+ * [category] only ever a category ERP itself prints — null means no
+ * filter chip, never an invented keyword bucket (N3). [unread] is
+ * app-side read state; ERP prints none (N2).
  */
 data class Notice(
     val id: String,
     val title: String,
-    val source: String,
-    val date: String,
+    val source: String?,
+    val date: String?,
     val group: String,
-    val category: String,
+    val category: String?,
     val body: List<String>,
     val attachment: String? = null,
+    val attachmentUrl: String? = null,
+    val expiresOn: String? = null,
     val unread: Boolean = false,
     /** True only for fictional demo notices; never shown to a non-demo account. */
     val isDemo: Boolean = false,
 )
 
 /**
+ * The one adapter seam: bridge record in, display notices out, ERP
+ * order kept. [unreadIds] is the app-side read state's input (the
+ * demo bundle's fictional unread set today; the persisted store
+ * when sync lands) — a notice with no printed id is never unread by
+ * id, since a blank id identifies nothing.
+ */
+internal fun NoticesRecord.toNotices(
+    isDemo: Boolean = false,
+    unreadIds: Set<String> = emptySet(),
+): List<Notice> {
+    val unread = unreadIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    return notices.map { record ->
+        val date = record.date?.let { noticeDateLabel(it) }
+        Notice(
+            id = record.id?.trim().orEmpty(),
+            title = record.title,
+            source = record.source?.trim()?.takeIf { it.isNotEmpty() },
+            date = date,
+            group = date ?: "Undated",
+            category = record.category
+                ?.trim()?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotEmpty() },
+            body = record.body
+                ?.replace("\r\n", "\n")
+                ?.split(Regex("\n[ \t]*\n"))
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty(),
+            attachment = if (record.hasAttachment) {
+                record.attachmentLabel?.trim()?.takeIf { it.isNotEmpty() } ?: "View Attachment"
+            } else {
+                null
+            },
+            // Defence in depth behind the parser: only a plain public
+            // https URL is kept; anything else (a session href, a
+            // relative path) is dropped, never rendered or opened.
+            attachmentUrl = record.attachmentUrl?.trim()?.takeIf {
+                it.startsWith("https://", ignoreCase = true) && it.none { c -> c.isWhitespace() }
+            },
+            expiresOn = record.expiresOn?.let { noticeDateLabel(it) },
+            unread = record.id?.trim()?.takeIf { it.isNotEmpty() }?.let { it in unread } ?: false,
+            isDemo = isDemo,
+        )
+    }
+}
+
+private val NOTICE_MONTH_NAMES = listOf(
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+
+/**
+ * Printed date for display: a valid ISO date (the parser's
+ * normalised form) reads "21 Dec 2026"; any other printed text is
+ * shown as printed; blank is absent, never a guessed date.
+ */
+internal fun noticeDateLabel(printed: String): String? {
+    val text = printed.trim()
+    if (text.isEmpty()) return null
+    val iso = text.split("-")
+    if (iso.size == 3 && iso[0].length == 4 && noticeDateKey(text) != Int.MIN_VALUE) {
+        val month = iso[1].toIntOrNull()
+        val day = iso[2].toIntOrNull()
+        if (month != null && day != null && month in 1..12) {
+            return "$day ${NOTICE_MONTH_NAMES[month - 1]} ${iso[0]}"
+        }
+    }
+    return text
+}
+
+/**
  * Demo gate: fictional notices render only on the demo account. A real account gets
- * only real ERP notices (none until sync lands), never mock notices presented as its
+ * only real ERP notices (none until sync lands), never demo notices presented as its
  * own — labelled or not.
  */
 internal fun List<Notice>.visibleNotices(demoAccount: Boolean): List<Notice> =
@@ -81,11 +185,12 @@ private fun noticeDaysInMonth(year: Int, month: Int): Int = when (month) {
 /**
  * Sortable key for a notice date: "d MMM yyyy" (any month spelling or
  * case, ordinal suffix allowed) or ISO "yyyy-MM-dd" (the parser's
- * normalised form). Impossible dates are unparseable and sort last
- * (same rule as OD's odDateKey).
+ * normalised form). Absent and impossible dates are unparseable and
+ * sort last (same rule as OD's odDateKey).
  */
-internal fun noticeDateKey(date: String): Int {
-    val text = date.trim()
+internal fun noticeDateKey(date: String?): Int {
+    val text = date?.trim().orEmpty()
+    if (text.isEmpty()) return Int.MIN_VALUE
     val iso = text.split("-")
     val (day, month, year) = if (iso.size == 3 && iso[0].length == 4) {
         Triple(
@@ -122,12 +227,14 @@ private fun Notice.syntheticId(): String {
     val dateKey = noticeDateKey(date)
     val content = listOf(
         field(title),
-        field(source),
-        if (dateKey == Int.MIN_VALUE) field(date) else "date:$dateKey",
-        field(category).lowercase(),
+        field(source.orEmpty()),
+        if (dateKey == Int.MIN_VALUE) field(date.orEmpty()) else "date:$dateKey",
+        field(category.orEmpty()).lowercase(),
         body.size.toString(),
         body.joinToString("\n") { field(it) },
         field(attachment.orEmpty()),
+        field(attachmentUrl.orEmpty()),
+        field(expiresOn.orEmpty()),
     ).joinToString("\u0000") { "${it.length}:$it" }
     var hash = -3750763034362895579L // FNV-1a 64 offset basis
     for (ch in content) {
@@ -174,21 +281,22 @@ internal fun normalizeNoticeCategory(category: String): String =
  * chip of its own — it would duplicate the sentinel's chip key and selecting
  * it would run the sentinel filter instead — but its notices still show
  * under All. Case/whitespace variants of one category merge into a single
- * chip (first printed spelling wins); blank categories get no chip.
+ * chip (first printed spelling wins); absent/blank categories get no chip
+ * and are never keyword-bucketed (N3).
  */
 internal fun noticeFilterOptions(notices: List<Notice>, all: String, unread: String): List<String> =
-    listOf(all, unread) + notices.map { normalizeNoticeCategory(it.category) }
+    listOf(all, unread) + notices.mapNotNull { it.category?.let { category -> normalizeNoticeCategory(category) } }
         .filter { it.isNotEmpty() && !it.equals(all, true) && !it.equals(unread, true) }
         .distinctBy { it.lowercase() }
 
 /** Category match for the filter: the merged chip covers every spelling variant. */
 internal fun Notice.inCategory(category: String): Boolean =
-    normalizeNoticeCategory(this.category)
-        .equals(normalizeNoticeCategory(category), ignoreCase = true)
+    this.category?.let { normalizeNoticeCategory(it) }
+        ?.equals(normalizeNoticeCategory(category), ignoreCase = true) == true
 
 /** Source/date subline from whichever fields ERP actually printed; null when neither. */
-internal fun noticeMeta(source: String, date: String): String? =
-    listOf(source.trim(), date.trim()).filter { it.isNotEmpty() }
+internal fun noticeMeta(source: String?, date: String?): String? =
+    listOf(source?.trim().orEmpty(), date?.trim().orEmpty()).filter { it.isNotEmpty() }
         .joinToString(" · ").takeIf { it.isNotEmpty() }
 
 /**
@@ -210,8 +318,9 @@ internal fun attachmentChipLabel(attachment: String): String =
 
 /**
  * Local read state, shared by the list and the detail screen so opening a notice clears its
- * unread highlight. Mock-grade: in-memory only. The real store persists it across sync and
- * process death (docs/SCREENS.md #19).
+ * unread highlight. App-side only — ERP prints no read state (N2) — and still
+ * mock-grade: in-memory only. The real store persists it across sync and
+ * process death, keyed by the stable/synthetic id (docs/SCREENS.md #19).
  *
  * Account-scoped: read IDs are keyed by the signed-in username, never held globally. A global
  * set outlives an account switch in the same process, so a demo notice read as "n1" would
@@ -257,114 +366,3 @@ object NoticeReadState {
             (id.isEmpty() || id !in readIdsByAccount[key].orEmpty())
     }
 }
-
-/** Obviously fictional demo notices until the ERP parser lands: 9 notices, 3 unread, 2 PDFs. */
-val mockNotices: List<Notice> = listOf(
-    Notice(
-        id = "n1",
-        title = "End-semester examination timetable published",
-        source = "Examination Section",
-        date = "21 Dec 2026",
-        group = "Today",
-        category = "Exams",
-        body = listOf(
-            "The end-semester examination timetable for Semester 3 is published. Papers run in the morning slot; check your admit card for the seat number before the first paper.",
-            "Students with a backlog paper should confirm the Reg/Backlog flag on their admit card and report any mismatch to the Examination Section.",
-        ),
-        attachment = "Exam timetable (PDF)",
-        unread = true,
-    ),
-    Notice(
-        id = "n2",
-        title = "Third instalment due date reminder",
-        source = "Accounts Section",
-        date = "21 Dec 2026",
-        group = "Today",
-        category = "Fees",
-        body = listOf(
-            "The third fee instalment for the academic year 2026–27 is due on 15 Jan 2027. Your balance and instalment dates are shown in the app under Fees.",
-            "This is a reminder only. Fee payment is not done through MITAOE Mate.",
-        ),
-        unread = true,
-    ),
-    Notice(
-        id = "n3",
-        title = "Library extended hours during examinations",
-        source = "Central Library",
-        date = "20 Dec 2026",
-        group = "Yesterday",
-        category = "General",
-        body = listOf(
-            "The Central Library reading hall stays open until 10 PM from the week before examinations until the last paper.",
-        ),
-        unread = true,
-    ),
-    Notice(
-        id = "n4",
-        title = "Admit cards available for Semester 3",
-        source = "Examination Section",
-        date = "18 Dec 2026",
-        group = "18 Dec 2026",
-        category = "Exams",
-        body = listOf(
-            "Admit cards for Semester 3 are available. Verify your name, semester and seat number; corrections go through the Examination Section before the first paper.",
-        ),
-        attachment = "Admit card instructions (PDF)",
-    ),
-    Notice(
-        id = "n5",
-        title = "Winter vacation and reopening dates",
-        source = "Academic Section",
-        date = "15 Dec 2026",
-        group = "15 Dec 2026",
-        category = "General",
-        body = listOf(
-            "The institute remains closed for winter vacation as per the academic calendar. Classes resume on the date printed in the calendar; hostel students should plan travel accordingly.",
-        ),
-    ),
-    Notice(
-        id = "n6",
-        title = "Scholarship document verification camp",
-        source = "Student Section",
-        date = "10 Dec 2026",
-        group = "10 Dec 2026",
-        category = "Fees",
-        body = listOf(
-            "Students who applied for a scholarship should bring their original documents for verification.",
-            "Carry one set of photocopies along with the originals.",
-        ),
-    ),
-    Notice(
-        id = "n7",
-        title = "Internal assessment marks published",
-        source = "Academic Section",
-        date = "5 Dec 2026",
-        group = "5 Dec 2026",
-        category = "Exams",
-        body = listOf(
-            "Internal assessment marks for Semester 3 are published. Component-wise marks are visible in the app under Marks; discrepancies go to the subject teacher first.",
-        ),
-    ),
-    Notice(
-        id = "n9",
-        title = "Hostel notice for December",
-        source = "Hostel Office",
-        date = "1 Dec 2026",
-        group = "1 Dec 2026",
-        category = "General",
-        body = listOf(
-            "December hostel notices are displayed on the hostel notice board. Changes for holidays will be announced separately.",
-        ),
-    ),
-    Notice(
-        id = "n8",
-        title = "Equilibrium tech fest: registrations open",
-        source = "Student Council",
-        date = "28 Nov 2026",
-        group = "28 Nov 2026",
-        category = "General",
-        body = listOf(
-            "Registrations for Equilibrium, the annual tech fest, are open. Event rules and team sizes are on the fest notice board.",
-        ),
-    ),
-).map { it.copy(isDemo = true) }

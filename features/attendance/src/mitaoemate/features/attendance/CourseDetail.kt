@@ -191,12 +191,14 @@ private fun Hero(course: AttendanceCourse, insights: Boolean, over: Boolean) {
     }
     val ink = tone.onSubtle
     val card = AppTheme.colors.card
-    val percentLabel = if (insights) course.percentLabel else course.reportedPercentLabel
+    // The hero figure is the ERP-printed percent in both modes, at
+    // ERP precision; the computed figure stays in the calculator.
+    val percentLabel = course.percentLabel
     // The "%" suffix follows the label: a non-finite percent labels as "–"
     // and must not render "–%".
     val hasPercent = percentLabel != "–"
-    // No counted class: an empty bar under the "–", as on the card.
-    val barPercent = if (insights) (if (course.noClassesYet) 0.0 else course.percent) else (course.reportedPercent ?: 0.0)
+    // No printed figure: an empty bar under the "–", as on the card.
+    val barPercent = course.reportedPercent ?: 0.0
     Column(
         Modifier.fillMaxWidth().background(tone.subtle, AppTheme.shapes.dialog).padding(start = 6.dp, end = 6.dp, top = 18.dp, bottom = Space.md)
             .testTag("attendance.detail.hero"),
@@ -224,7 +226,13 @@ private fun Hero(course: AttendanceCourse, insights: Boolean, over: Boolean) {
                         append(percentLabel.removeSuffix("%"))
                         if (hasPercent) withStyle(SpanStyle(fontSize = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp)) { append("%") }
                     },
-                    style = MaterialTheme.typography.displayLargeEmphasized.nums(fontSize = 76.sp, lineHeight = 72.sp, letterSpacing = (-4).sp),
+                    // ERP-precision labels ("89.23") step down so the
+                    // figure and the standing column both fit the card.
+                    style = MaterialTheme.typography.displayLargeEmphasized.nums(
+                        fontSize = if (percentLabel.length > 4) 54.sp else 76.sp,
+                        lineHeight = if (percentLabel.length > 4) 52.sp else 72.sp,
+                        letterSpacing = (-4).sp,
+                    ),
                     color = ink,
                     maxLines = 1,
                 )
@@ -267,13 +275,14 @@ private fun Hero(course: AttendanceCourse, insights: Boolean, over: Boolean) {
                 )
             }
         }
-        val stats = if (insights) {
-            val attended = course.countedAttended
-            val held = course.countedHeld
-            listOf("$attended" to "Attended", "${held - attended}" to "Missed", "$held" to if (course.isLab) "Sessions" else "Classes")
-        } else {
-            listOf("${course.attended.coerceAtLeast(0)}" to "Attended", "${course.total.coerceAtLeast(0)}" to "Total")
-        }
+        // ERP's attended/total in both modes. No derived "Missed"
+        // box: total − attended is not ERP's Absent column when OD
+        // exists, and the counted-sessions figures are calculator
+        // extras, not replacements for ERP's counts.
+        val stats = listOf(
+            "${course.attended.coerceAtLeast(0)}" to "Attended",
+            "${course.total.coerceAtLeast(0)}" to "Total",
+        )
         val outer = AppTheme.shapes.cornerRadius(22.dp)
         val inner = AppTheme.shapes.cornerRadius(8.dp)
         Row(Modifier.fillMaxWidth().testTag("attendance.detail.stats"), horizontalArrangement = Arrangement.spacedBy(2.dp)) {

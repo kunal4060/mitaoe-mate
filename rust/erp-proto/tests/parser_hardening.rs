@@ -129,9 +129,8 @@ fn non_plain_number_shapes_are_drift_not_values() {
     let fees_page = |total: &str, fine: &str| {
         format!(
             "{MARKER}<tr data-mock-row=\"fee-row\" data-year=\"2026-27\" \
-             data-category=\"Mock Tuition Fee\" data-total-paise=\"{total}\" \
-             data-paid-paise=\"0\" data-balance-paise=\"0\" data-concession-paise=\"0\" \
-             data-refund-paise=\"0\" data-total-due-paise=\"0\"></tr>\
+             data-category=\"Mock Tuition Fee\" data-applied-paise=\"{total}\" \
+             data-paid-paise=\"0\" data-outstanding-paise=\"0\" data-excess-paise=\"0\"></tr>\
              <tr data-mock-row=\"fee-installment\" data-label=\"Mock Installment 1\" \
              data-fine-paise=\"{fine}\" data-payable-paise=\"100\"></tr>"
         )
@@ -313,9 +312,9 @@ fn fees_payment_fields_are_never_parsed_or_stored() {
     let page = format!(
         "{MARKER}<table>\
          <tr data-mock-row=\"fee-row\" data-year=\"2026-27\" data-semester=\"Sem 5\" \
-         data-category=\"Mock Tuition Fee\" data-total-paise=\"11000000\" \
-         data-paid-paise=\"5500000\" data-balance-paise=\"5500000\" \
-         data-concession-paise=\"0\" data-refund-paise=\"0\" data-total-due-paise=\"5500000\" \
+         data-category=\"Mock Tuition Fee\" data-applied-paise=\"11000000\" \
+         data-paid-paise=\"5500000\" data-outstanding-paise=\"5500000\" \
+         data-excess-paise=\"0\" \
          data-pay-url=\"https://pay.example.invalid/checkout\" data-gateway=\"mockpay\" \
          data-pay-now=\"true\"></tr>\
          <tr data-mock-row=\"fee-installment\" data-label=\"Mock Installment 2\" \
@@ -324,7 +323,7 @@ fn fees_payment_fields_are_never_parsed_or_stored() {
          </table>"
     );
     let data = fees::parse_fees(&page, NOW).expect("display columns parse");
-    assert_eq!(data.rows[0].balance_paise, 5_500_000);
+    assert_eq!(data.rows[0].outstanding_paise, 5_500_000);
     assert_eq!(data.installments[0].payable_paise, Some(3_000_000));
     let json = serde_json::to_string(&data).expect("cache JSON");
     for forbidden in [
@@ -344,15 +343,14 @@ fn fees_payment_fields_are_never_parsed_or_stored() {
     // Year is a verified required column; Semester is optional.
     let page = format!(
         "{MARKER}<tr data-mock-row=\"fee-row\" data-category=\"Mock Tuition Fee\" \
-         data-total-paise=\"100\" data-paid-paise=\"0\" data-balance-paise=\"100\" \
-         data-concession-paise=\"0\" data-refund-paise=\"0\" data-total-due-paise=\"100\"></tr>"
+         data-applied-paise=\"100\" data-paid-paise=\"0\" data-outstanding-paise=\"100\" \
+         data-excess-paise=\"0\"></tr>"
     );
     assert_layout(fees::parse_fees(&page, NOW), "fees");
     let page = format!(
         "{MARKER}<tr data-mock-row=\"fee-row\" data-year=\"2026-27\" \
-         data-category=\"Mock Tuition Fee\" data-total-paise=\"100\" data-paid-paise=\"0\" \
-         data-balance-paise=\"100\" data-concession-paise=\"0\" data-refund-paise=\"0\" \
-         data-total-due-paise=\"100\"></tr>"
+         data-category=\"Mock Tuition Fee\" data-applied-paise=\"100\" data-paid-paise=\"0\" \
+         data-outstanding-paise=\"100\" data-excess-paise=\"0\"></tr>"
     );
     let data = fees::parse_fees(&page, NOW).expect("semester is optional");
     assert_eq!(data.rows[0].semester, None);

@@ -19,10 +19,12 @@ fn course(total: u32, present: u32, od: u32) -> AttendanceCourse {
         course_code: "MOCK101".into(),
         course_name: "Mock".into(),
         course_type: CourseType::Theory,
+        component: None,
+        faculty_name: None,
         classes_total: total,
         classes_present: present,
         classes_absent: total.saturating_sub(present + od),
-        classes_od: od,
+        classes_od: Some(od),
         erp_percent: None,
         history: Vec::new(),
     }
@@ -91,25 +93,31 @@ fn corrupt_counts_and_percents_never_display() {
 
 #[test]
 fn fee_cleared_never_nets_rows_or_ignores_instalments() {
-    let row = |balance: i64| FeeRow {
+    let row = |excess: i64, outstanding: i64| FeeRow {
         year: "2099".into(),
         semester: None,
         category: "Mock".into(),
-        total_paise: 0,
+        applied_paise: 0,
         paid_paise: 0,
-        balance_paise: balance,
-        concession_paise: 0,
-        refund_paise: 0,
-        total_due_paise: balance,
+        excess_paise: excess,
+        outstanding_paise: outstanding,
+        receipt_date: None,
+        receipt_no: None,
+        cancelled: None,
     };
     let mut status = FeeStatus {
         kind: FeeKind::Academic,
-        rows: vec![row(10_000), row(-10_000)],
+        // One row still outstanding, another overpaid into Excess:
+        // the excess must not net the outstanding row away.
+        rows: vec![row(0, 10_000), row(10_000, 0)],
         installments: Vec::new(),
         fetched_at_unix: NOW,
     };
-    assert!(!status.is_cleared(), "credit must not mask a due row");
-    status.rows = vec![row(0)];
+    assert!(
+        !status.is_cleared(),
+        "excess must not mask an outstanding row"
+    );
+    status.rows = vec![row(0, 0)];
     assert!(status.is_cleared());
     status.installments.push(FeeInstallment {
         label: None,
@@ -125,6 +133,7 @@ fn obtained_total_rejects_poisoned_components() {
     let mk = |obtained: Option<f32>| InternalMarksCourse {
         course_code: "MOCK101".into(),
         course_name: None,
+        obtained: None,
         components: vec![InternalMarkComponent {
             assessment_type: "Mock".into(),
             obtained,
@@ -176,6 +185,10 @@ fn excluded_payment_label_matches_in_any_section_and_shape() {
         ("Renamed Section", "online-payment"),
         ("Examination", "Online Payment."),
         ("", "ONLINE  PAYMENT   HOSTEL"),
+        // Real-menu payment items without a payment/pay word.
+        ("Academic", "Payment History"),
+        ("Academic", "Apply for Exam Fees"),
+        ("Renamed Section", "apply-for-exam-fees"),
     ] {
         assert!(
             pagespec::is_excluded_menu_label(section, label),
@@ -234,7 +247,7 @@ fn missing_summary_or_popup_identity_fails_loudly() {
 }
 
 #[test]
-fn notice_attachment_keeps_only_public_https_urls() {
+fn notice_attachment_url_never_stored_whatever_its_shape() {
     let fixture = include_str!("../fixtures/notices.html");
     for hostile in [
         "javascript:alert(1)",
@@ -414,28 +427,26 @@ fn notice_attachment_keeps_only_public_https_urls() {
         assert_eq!(attachment.url, None, "{hostile} must not persist");
         assert_eq!(attachment.label.as_deref(), Some("View Attachment"));
     }
-    // Plain public https URLs still persist verbatim, so the fix does
-    // not silently break legitimate external attachments.
+    // Plain public https URLs are dropped exactly like hostile
+    // ones: the URL is never stored, whatever its shape — only the
+    // label survives and the host re-discovers the target live.
     for public in [
         "https://example.invalid/mock-notice-attachment",
         "https://cdn.example.edu/notices/exam.pdf?file=notice-1",
         "https://cdn.example.edu/notices/exam.pdf?file=notice-1&id=42&page=2",
-        // A benign matrix parameter and innocent words containing a
+        // Benign matrix parameters and innocent words containing a
         // credential key as a substring (`author`, `hash-table`,
-        // `monkey`, `keyboard`) are exact-key non-matches: kept.
+        // `monkey`, `keyboard`): dropped like everything else.
         "https://example.edu/notices;lang=en/exam.pdf?file=notice-1",
         "https://example.edu/author/hash-table.pdf?monkey=1&keyboard=2",
-        // The segment rule is exact-component, not substring:
-        // innocent segment names and keys containing a credential
-        // substring persist, including `hash-table` as a query key,
-        // and a credential segment with no following value segment
-        // carries no secret.
+        // Innocent segment names and keys containing a credential
+        // substring, including `hash-table` as a query key, and a
+        // credential segment with no following value segment.
         "https://example.edu/author/jane/hash-table/intro?monkey=1&author=2&hash-table=3",
         "https://example.edu/monkey/business?keyboard=2&barcode=3",
-        // Exact-component matching for the bare credential keys:
-        // innocent words merely containing `pass`/`ticket`/`pin`
-        // (`passage`, `ticketing`, `pinned`, `compass`) persist as
-        // segments and as query keys.
+        // Innocent words merely containing `pass`/`ticket`/`pin`
+        // (`passage`, `ticketing`, `pinned`, `compass`) as segments
+        // and as query keys.
         "https://example.edu/passage/ticketing?passage=1&ticketing=2&pinned=3&compass=4",
         "https://example.edu/auth",
         "https://example.edu/jwt/",
@@ -446,8 +457,9 @@ fn notice_attachment_keeps_only_public_https_urls() {
     ] {
         let mutated = fixture.replace("https://example.invalid/mock-notice-attachment", public);
         let data = notices::parse_notices(&mutated, NOW).expect("parses");
-        let attachment = data.notices[0].attachment.as_ref().expect("attachment");
-        assert_eq!(attachment.url.as_deref(), Some(public), "{public} persists");
+        let attachment = data.notices[0].attachment.as_ref().expect("label kept");
+        assert_eq!(attachment.url, None, "{public} must not persist");
+        assert_eq!(attachment.label.as_deref(), Some("View Attachment"));
     }
 }
 

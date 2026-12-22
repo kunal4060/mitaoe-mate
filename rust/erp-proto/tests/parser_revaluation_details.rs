@@ -11,8 +11,10 @@
 //! while an unrecognised or drifted body is a typed
 //! [`ErpError::UnrecognisedLayout`] naming the page — never a panic,
 //! never silent empty, never invented data, and never a payment or
-//! apply field. All values below are invented MOCK values; no real
-//! student data.
+//! apply field. The first half pins the mock-fixture fallback; the
+//! second half pins the real-shape HTML table extraction (generic
+//! header anchor, no mock marker). All values below are invented
+//! MOCK values; no real student data.
 
 use erp_proto::error::ErpError;
 use erp_proto::pagespec;
@@ -368,4 +370,330 @@ fn parsed_payload_round_trips_and_status_is_recomputed() {
         "status":"Approved"}],"fetched_at_unix":1}"#;
     let back: RevaluationData = serde_json::from_str(forged).expect("forged cache reads");
     assert_eq!(back.rows[0].status.as_deref(), Some("In Process"));
+}
+
+// ── Real-shape HTML table (generic header anchor, mock fallback) ──
+//
+// No MOCK marker below: these bodies are shaped like a MasterSoft
+// GridView tab (thead/th, tbody rows, action links, hidden
+// viewstate) with invented values. The parser must anchor on header
+// text alone, carry fields verbatim, drop write-side columns and
+// form controls, and never invent an apply/payment field.
+
+fn real_table(headers: &[&str], rows: &str) -> String {
+    let head: String = headers.iter().map(|h| format!("<th>{h}</th>")).collect();
+    format!(
+        "<html><body><form><input type=\"hidden\" name=\"__VIEWSTATE\" value=\"SECRET-TOKEN\">\
+         <table class=\"grid\"><thead><tr>{head}</tr></thead><tbody>{rows}</tbody></table>\
+         </form></body></html>"
+    )
+}
+
+#[test]
+fn real_gridview_table_parses_by_header_text_status_lifted() {
+    let html = real_table(
+        &[
+            "Sr. No.",
+            "Course",
+            "Applied On",
+            "Revaluation Status",
+            "Action",
+        ],
+        "<tr><td>1</td><td><a href=\"/detail?id=9\">MOCK201 Mock Mathematics</a></td>\
+         <td>01-12-2026</td><td>In Process</td>\
+         <td><a href=\"/apply?id=9\">Apply</a> <a href=\"/pay?id=9\">Pay Now</a></td></tr>\
+         <tr><td>2</td><td>MOCK202 Mock Physics</td><td>03-12-2026</td>\
+         <td>Completed</td><td></td></tr>",
+    );
+    let data = parse_revaluation_details(&html, NOW).expect("real table parses");
+    assert_eq!(data.fetched_at_unix, NOW);
+    assert_eq!(data.rows.len(), 2);
+    assert!(!pagespec::REVALUATION_DETAILS.is_empty(&data));
+
+    let first = &data.rows[0];
+    assert_eq!(first.status.as_deref(), Some("In Process"));
+    // Action column dropped; hrefs and the viewstate never stored.
+    assert_eq!(first.fields.len(), 4);
+    assert_eq!(first.get("Sr. No."), Some("1"));
+    assert_eq!(first.get("Course"), Some("MOCK201 Mock Mathematics"));
+    assert_eq!(first.get("Applied On"), Some("01-12-2026"));
+    // "Revaluation Status" canonicalised to Status, lifted and kept.
+    assert_eq!(first.get("Status"), Some("In Process"));
+    assert_eq!(first.get("Action"), None);
+    for row in &data.rows {
+        for field in &row.fields {
+            assert!(!field.value.contains("SECRET"), "token leaked: {field:?}");
+            assert!(!field.value.contains("/apply"), "href leaked: {field:?}");
+            assert!(
+                !field.value.contains("Pay"),
+                "pay affordance leaked: {field:?}"
+            );
+        }
+    }
+    assert_eq!(data.rows[1].status.as_deref(), Some("Completed"));
+    assert_eq!(data.rows[1].get("Course"), Some("MOCK202 Mock Physics"));
+}
+
+#[test]
+fn real_table_column_order_extra_columns_and_td_header() {
+    // Header printed as <td>, columns reordered, marks columns with
+    // no status at all: status stays None, numbers stay verbatim.
+    let html = "<table><tr><td>New Marks</td><td>Subject</td><td>Old Marks</td>\
+                <td>Remark</td></tr>\
+                <tr><td>+5</td><td> MOCK201&nbsp; Mock\n  Mathematics </td>\
+                <td>050</td><td>Fish &amp; Chips &gt; salad</td></tr></table>";
+    let data = parse_revaluation_details(html, NOW).expect("td-header table parses");
+    assert_eq!(data.rows.len(), 1);
+    let row = &data.rows[0];
+    assert_eq!(row.status, None);
+    assert_eq!(row.get("Subject"), Some("MOCK201 Mock Mathematics"));
+    assert_eq!(row.get("Old Marks"), Some("050"));
+    assert_eq!(row.get("New Marks"), Some("+5"));
+    assert_eq!(row.get("Remark"), Some("Fish & Chips > salad"));
+}
+
+#[test]
+fn real_recognised_empty_table_is_ok_empty() {
+    for html in [
+        real_table(&["Course", "Applied On", "Status"], ""),
+        real_table(
+            &["Course", "Applied On", "Status"],
+            "<tr><td colspan=\"3\">No records found</td></tr>",
+        ),
+        real_table(
+            &["Revaluation Type", "Subject", "Status"],
+            "<tr><td colspan=\"3\">No revaluation applications</td></tr>",
+        ),
+    ] {
+        let data = parse_revaluation_details(&html, NOW).expect("recognised empty parses");
+        assert!(data.rows.is_empty());
+        assert!(pagespec::REVALUATION_DETAILS.is_empty(&data));
+    }
+}
+
+#[test]
+fn real_unanchored_bodies_are_layout_errors_never_empty() {
+    for html in [
+        // Session-expiry login page shape.
+        "<html><body><form><input name=\"user\"><input type=\"password\"></form></body></html>",
+        // Lone columns are some other widget, not this table.
+        "<table><tr><th>Status</th></tr><tr><td>Pending</td></tr></table>",
+        "<table><tr><th>Course</th><th>Faculty</th></tr>\
+         <tr><td>MOCK201</td><td>Prof. Mock</td></tr></table>",
+        "<table><tr><th>Revaluation</th></tr><tr><td>Apply</td></tr></table>",
+        "<table><tr><th>Name</th><th>City</th></tr><tr><td>Mock</td><td>Pune</td></tr></table>",
+    ] {
+        assert_layout(parse_revaluation_details(html, NOW));
+    }
+}
+
+#[test]
+fn real_write_side_columns_and_form_controls_never_stored() {
+    // Select/Apply/Pay Now/Payment columns and every form control
+    // (hidden, select, textarea) are the write side: none of their
+    // values may surface. A printed fee amount and a payment status
+    // are read-only data, carried verbatim — but the payment status
+    // is never lifted as the revaluation status.
+    let html = real_table(
+        &[
+            "Select",
+            "Course",
+            "Fee Amount",
+            "Payment Status",
+            "Status",
+            "Apply",
+            "Pay Now",
+            "Payment",
+        ],
+        "<tr><td><input type=\"checkbox\" value=\"chk-9\"></td>\
+         <td>MOCK201 Mock Mathematics<input type=\"hidden\" value=\"SECRET-TOKEN\">\
+         <select><option selected>Chosen Subject</option></select>\
+         <textarea>typed remark</textarea></td>\
+         <td>1,000.50</td><td>Paid</td><td>In Process</td>\
+         <td><a href=\"/apply\">Apply</a></td><td><a href=\"/pay\">Pay Now</a></td>\
+         <td>500</td></tr>",
+    );
+    let data = parse_revaluation_details(&html, NOW).expect("write-side columns parse");
+    let row = &data.rows[0];
+    assert_eq!(row.fields.len(), 4);
+    assert_eq!(row.get("Course"), Some("MOCK201 Mock Mathematics"));
+    assert_eq!(row.get("Fee Amount"), Some("1,000.50"));
+    assert_eq!(row.get("Payment Status"), Some("Paid"));
+    assert_eq!(row.status.as_deref(), Some("In Process"));
+    assert_eq!(row.get("Apply"), None);
+    assert_eq!(row.get("Pay Now"), None);
+    assert_eq!(row.get("Payment"), None);
+    assert_eq!(row.get("Select"), None);
+    for field in &row.fields {
+        for leaked in ["SECRET", "chk-9", "Chosen", "typed remark", "Apply", "Pay"] {
+            assert!(!field.value.contains(leaked), "{leaked} leaked: {field:?}");
+        }
+    }
+}
+
+#[test]
+fn real_fake_tables_in_comments_and_scripts_invent_no_records() {
+    let fake = "<table><tr><th>Course</th><th>Status</th></tr>\
+                <tr><td>FAKE101</td><td>Approved</td></tr></table>";
+    let html = format!(
+        "<!-- {fake} --><script>var s = '{fake}';</script>\
+         <style>/* {fake} */</style>{}",
+        real_table(
+            &["Course", "Status"],
+            "<tr><td>MOCK201 Mock Mathematics</td><td>In Process</td></tr>",
+        )
+    );
+    let data = parse_revaluation_details(&html, NOW).expect("real table after fakes parses");
+    assert_eq!(data.rows.len(), 1);
+    assert_eq!(data.rows[0].get("Course"), Some("MOCK201 Mock Mathematics"));
+    assert_eq!(data.rows[0].status.as_deref(), Some("In Process"));
+}
+
+#[test]
+fn real_blank_status_none_conflicting_status_withheld() {
+    let html = real_table(
+        &["Course", "Status"],
+        "<tr><td>MOCK201 Mock Mathematics</td><td> </td></tr>",
+    );
+    let data = parse_revaluation_details(&html, NOW).expect("blank status row parses");
+    assert_eq!(data.rows[0].status, None);
+    assert_eq!(data.rows[0].fields.len(), 2);
+
+    // Two status columns disagreeing: ambiguous, never first-wins,
+    // both fields stay visible.
+    let html = real_table(
+        &["Course", "Status", "Application Status"],
+        "<tr><td>MOCK201 Mock Mathematics</td><td>In Process</td><td>Completed</td></tr>",
+    );
+    let data = parse_revaluation_details(&html, NOW).expect("conflicting status parses");
+    assert_eq!(data.rows[0].status, None);
+    assert_eq!(data.rows[0].fields.len(), 3);
+
+    let html = real_table(
+        &["Course", "Status", "Revaluation Status"],
+        "<tr><td>MOCK201 Mock Mathematics</td><td>In Process</td><td>In Process</td></tr>",
+    );
+    let data = parse_revaluation_details(&html, NOW).expect("agreeing status parses");
+    assert_eq!(data.rows[0].status.as_deref(), Some("In Process"));
+}
+
+#[test]
+fn real_drifted_rows_fail_loudly_never_partially() {
+    for rows in [
+        // Row narrower than the header: columns cannot be guessed.
+        "<tr><td>MOCK201 Mock Mathematics</td></tr>",
+        // Row wider than the header.
+        "<tr><td>MOCK201</td><td>01-12-2026</td><td>In Process</td><td>extra</td></tr>",
+        // One good row does not rescue a drifted one after it.
+        "<tr><td>MOCK201</td><td>01-12-2026</td><td>In Process</td></tr>\
+         <tr><td>MOCK202</td></tr>",
+        // A lone message row that is neither empty-state nor pager.
+        "<tr><td colspan=\"3\">Session expired, login again</td></tr>",
+    ] {
+        let html = real_table(&["Course", "Applied On", "Status"], rows);
+        assert_layout(parse_revaluation_details(&html, NOW));
+    }
+
+    // Every labelled value blank while the dropped Action column
+    // carries text: a blank card, not a record.
+    let html = real_table(
+        &["Course", "Applied On", "Status", "Action"],
+        "<tr><td></td><td></td><td></td><td><a href=\"/apply\">Apply</a></td></tr>",
+    );
+    assert_layout(parse_revaluation_details(&html, NOW));
+
+    // A wholly blank spacer row is layout padding, skipped.
+    let html = real_table(
+        &["Course", "Applied On", "Status"],
+        "<tr><td></td><td></td><td></td></tr>",
+    );
+    let data = parse_revaluation_details(&html, NOW).expect("spacer row skipped");
+    assert!(data.rows.is_empty());
+}
+
+#[test]
+fn real_repeated_header_pager_and_second_grid() {
+    // Paged grids re-print the header and add a pager footer; a
+    // second anchored grid (e.g. theory/lab) appends its rows.
+    let html = format!(
+        "{}{}",
+        real_table(
+            &["Course", "Status"],
+            "<tr><td>MOCK201 Mock Mathematics</td><td>In Process</td></tr>\
+             <tr><th>Course</th><th>Status</th></tr>\
+             <tr><td colspan=\"2\">1 2</td></tr>",
+        ),
+        real_table(
+            &["Subject", "Old Marks", "New Marks"],
+            "<tr><td>MOCK202 Mock Physics</td><td>40</td><td>45</td></tr>",
+        )
+    );
+    let data = parse_revaluation_details(&html, NOW).expect("two grids parse");
+    assert_eq!(data.rows.len(), 2);
+    assert_eq!(data.rows[0].get("Course"), Some("MOCK201 Mock Mathematics"));
+    assert_eq!(data.rows[1].get("Subject"), Some("MOCK202 Mock Physics"));
+    assert_eq!(data.rows[1].status, None);
+}
+
+#[test]
+fn real_other_widget_header_ends_the_table() {
+    let html = "<table><tr><th>Course</th><th>Status</th></tr>\
+                <tr><td>MOCK201 Mock Mathematics</td><td>In Process</td></tr>\
+                <tr><th>Notice</th><th>Date</th></tr>\
+                <tr><td>Holiday</td><td>25-12-2026</td></tr></table>\
+                <table><tr><td>stray</td><td>row</td></tr></table>";
+    let data = parse_revaluation_details(html, NOW).expect("widget boundary parses");
+    assert_eq!(data.rows.len(), 1);
+    assert_eq!(data.rows[0].get("Course"), Some("MOCK201 Mock Mathematics"));
+}
+
+#[test]
+fn real_colspan_and_uppercase_markup() {
+    // A spanned course column stores its value once, under the
+    // first spanned position; tag/attribute case does not matter
+    // and a '>' inside a quoted attribute is not a tag end.
+    let html = "<TABLE><TR><TH COLSPAN=\"2\">Course</TH><TH>Status</TH></TR>\
+                <TR><TD colspan='2' title=\"marks > 40\">MOCK201 Mock Mathematics</TD>\
+                <TD>In Process</TD></TR></TABLE>";
+    let data = parse_revaluation_details(html, NOW).expect("colspan table parses");
+    assert_eq!(data.rows.len(), 1);
+    assert_eq!(data.rows[0].fields.len(), 2);
+    assert_eq!(data.rows[0].get("Course"), Some("MOCK201 Mock Mathematics"));
+    assert_eq!(data.rows[0].status.as_deref(), Some("In Process"));
+}
+
+#[test]
+fn real_parser_caps_fail_as_layout_errors_not_panics() {
+    // More rows than the page budget allows.
+    let rows = "<tr><td>MOCK201 Mock Mathematics</td><td>In Process</td></tr>".repeat(10_001);
+    let html = real_table(&["Course", "Status"], &rows);
+    assert_layout(parse_revaluation_details(&html, NOW));
+
+    // One oversized cell: truncated text is never stored as printed.
+    let huge = "x".repeat(64 * 1024 + 1);
+    let html = real_table(
+        &["Course", "Status"],
+        &format!("<tr><td>{huge}</td><td>In Process</td></tr>"),
+    );
+    assert_layout(parse_revaluation_details(&html, NOW));
+
+    // Control characters in a cell are drift, not data.
+    let html = real_table(
+        &["Course", "Status"],
+        "<tr><td>Mock\u{1b}[31m</td><td>In Process</td></tr>",
+    );
+    assert_layout(parse_revaluation_details(&html, NOW));
+}
+
+#[test]
+fn real_unicode_values_survive_verbatim() {
+    let html = real_table(
+        &["Course", "Status"],
+        "<tr><td>MOCK201 Mock गणित 📌 café</td><td>In Process</td></tr>",
+    );
+    let data = parse_revaluation_details(&html, NOW).expect("unicode table parses");
+    assert_eq!(
+        data.rows[0].get("Course"),
+        Some("MOCK201 Mock गणित 📌 café")
+    );
 }

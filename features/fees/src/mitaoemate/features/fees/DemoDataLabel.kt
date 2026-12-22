@@ -21,7 +21,7 @@ import mitaoemate.ui.Space
 
 /**
  * Mock-honesty label (docs/PLAN.md section 3c: demo mode is labelled on every screen).
- * Fees renders [mockFees] until ERP sync lands, whatever account is signed in, so the
+ * Fees renders the demo bundle until ERP sync lands, whatever account is signed in, so the
  * caller shows this whenever the data itself is demo ([FeesData.isDemo]) rather than
  * gating on the account — fictional figures are never shown unlabelled, and real ERP
  * figures are never mislabelled once sync lands. Features cannot depend on each

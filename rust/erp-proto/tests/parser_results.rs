@@ -1,18 +1,23 @@
 //! Dedicated tests for the Result Details parser
 //! (`parsers::results`), one worker per parser.
 //!
-//! The tab was EMPTY in the recon session (docs/ERP-DATA-LAYER.md:
-//! "Result Details and Marks Details were empty", SGPA/grade/credit
-//! schema entirely unverified), so every field here is provisional.
-//! These tests pin the contract that must survive the real-layout
-//! rewrite, without assuming any SGPA/CGPA scale or grade scheme:
+//! Real shape verified 22 Dec 2026
+//! (docs/REAL-STRUCTURE-ANALYSIS-22DEC.md): Semester/Year radios
+//! [I | II], then a table with exact headers [Show | Session |
+//! Section | Registered Courses | Failed Courses | Registered
+//! Credits | Earned Credits | SGPA | CGPA | Result Date], one row
+//! per semester, Show cell empty. The real-shape tests at the
+//! bottom pin that anchor (the earlier course-code/grade and
+//! label/inline-SGPA guesses are pruned and must not anchor); the
+//! mock fixture format remains a fixtures-only fallback. These
+//! tests pin the contract on both paths:
 //!
-//! - provisional fields are carried verbatim (grade text, course
-//!   code/name, semester/session) — no normalisation, no scale check;
+//! - printed fields are carried verbatim (session/section/result
+//!   date, SGPA/CGPA) — no normalisation, no scale check;
 //! - an absent/blank optional is `None`, never `0`; a printed `0`
-//!   is `Some(0.0)`, a different fact;
-//! - SGPA/CGPA are never derived from course rows (or each other):
-//!   unprinted stays `None` even when courses are published;
+//!   is `Some(0)`/`Some(0.0)`, a different fact;
+//! - SGPA/CGPA are never recomputed from credits, counts or each
+//!   other; registered/earned credits stay separate;
 //! - a present-but-non-plain number (sign, exponent, comma, percent,
 //!   placeholder text, NaN/inf, overflow) fails loudly as
 //!   `UnrecognisedLayout` naming page `results`, never coerces to
@@ -58,6 +63,7 @@ fn recon_empty_fixture_is_legitimate_empty_not_zeroes() {
     assert_eq!(data.semester.as_deref(), Some("Sem 5"));
     assert_eq!(data.session.as_deref(), Some("2026-27"));
     assert!(data.courses.is_empty());
+    assert!(data.summaries.is_empty());
     assert_eq!(data.sgpa, None, "unprinted SGPA is unknown, never 0");
     assert_eq!(data.cgpa, None, "unprinted CGPA is unknown, never 0");
     assert_eq!(data.fetched_at_unix, NOW);
@@ -73,9 +79,9 @@ fn unrecognised_body_fails_loudly_even_though_empty_is_legitimate() {
             "<html><body><form>Username Password Login</form></body></html>",
             NOW,
         ),
-        "no recognised layout",
+        "no results table header",
     );
-    assert_layout(results::parse_results("", NOW), "no recognised layout");
+    assert_layout(results::parse_results("", NOW), "no results table header");
 }
 
 #[test]
@@ -373,4 +379,481 @@ fn fetched_at_is_stamped_verbatim() {
     assert_eq!(data.fetched_at_unix, 0);
     let data = results::parse_results(MARKER, u64::MAX).expect("empty parses");
     assert_eq!(data.fetched_at_unix, u64::MAX);
+}
+
+// ---------------------------------------------------------------------------
+// Real HTML table shape, verified 22 Dec 2026
+// (docs/REAL-STRUCTURE-ANALYSIS-22DEC.md): Semester/Year radios
+// [I | II] first (request builder's job), then a table with the
+// exact headers below, one row per semester, first Show cell empty.
+// Session/section/date labels are invented; the Sem I/II figures
+// are the verified shape's values.
+// ---------------------------------------------------------------------------
+
+const REAL_HEADER: &str = "<tr><th>Show</th><th>Session</th><th>Section</th>\
+    <th>Registered Courses</th><th>Failed Courses</th>\
+    <th>Registered Credits</th><th>Earned Credits</th>\
+    <th>SGPA</th><th>CGPA</th><th>Result Date</th></tr>";
+
+fn real_page(rows: &str) -> String {
+    format!(
+        "<html><body><h3>Result Details</h3>\
+         <table><tr><td>Student Complete Detail</td><td>Result Details</td></tr></table>\
+         <table class=\"grid\">{REAL_HEADER}{rows}</table></body></html>"
+    )
+}
+
+/// One summary row in the verified shape; Show cell empty.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test fixture builder mirrors the nine printed summary columns one-to-one"
+)]
+fn summary_row(
+    session: &str,
+    section: &str,
+    registered: &str,
+    failed: &str,
+    reg_credits: &str,
+    earned_credits: &str,
+    sgpa: &str,
+    cgpa: &str,
+    date: &str,
+) -> String {
+    format!(
+        "<tr><td></td><td>{session}</td><td>{section}</td><td>{registered}</td>\
+         <td>{failed}</td><td>{reg_credits}</td><td>{earned_credits}</td>\
+         <td>{sgpa}</td><td>{cgpa}</td><td>{date}</td></tr>"
+    )
+}
+
+#[test]
+fn real_semester_i_row_exact_headers_verbatim() {
+    let html = real_page(&summary_row(
+        "SESSION-A",
+        "SEC-1",
+        "12",
+        "0",
+        "22",
+        "22",
+        "8.14",
+        "8.14",
+        "01-Jan-2026",
+    ));
+    let data = results::parse_results(&html, NOW).expect("Sem I row parses");
+    assert_eq!(data.summaries.len(), 1);
+    let summary = &data.summaries[0];
+    assert_eq!(summary.session.as_deref(), Some("SESSION-A"));
+    assert_eq!(summary.section.as_deref(), Some("SEC-1"));
+    assert_eq!(summary.registered_courses, Some(12));
+    assert_eq!(summary.failed_courses, Some(0), "printed 0 failed is data");
+    assert_eq!(summary.registered_credits, Some(22.0));
+    assert_eq!(summary.earned_credits, Some(22.0));
+    assert_eq!(summary.sgpa, Some(8.14), "printed SGPA verbatim");
+    assert_eq!(summary.cgpa, Some(8.14));
+    assert_eq!(summary.result_date.as_deref(), Some("01-Jan-2026"));
+    // Legacy mirrors; the table prints no semester and no courses.
+    assert_eq!(data.session.as_deref(), Some("SESSION-A"));
+    assert_eq!(data.sgpa, Some(8.14));
+    assert_eq!(data.cgpa, Some(8.14));
+    assert_eq!(data.semester, None, "never invented from the radio");
+    assert!(data.courses.is_empty());
+    assert_eq!(data.fetched_at_unix, NOW);
+    assert!(!pagespec::RESULTS.is_empty(&data));
+
+    // Cache JSON round-trips the summary, and pre-summaries cache
+    // JSON (no `summaries` key) still deserialises as empty.
+    let json = serde_json::to_string(&data).expect("cache JSON");
+    let back: ResultData = serde_json::from_str(&json).expect("deserializes");
+    assert_eq!(back, data);
+    let old: ResultData = serde_json::from_str(
+        "{\"semester\":null,\"session\":null,\"courses\":[],\"sgpa\":null,\
+         \"cgpa\":null,\"fetched_at_unix\":0}",
+    )
+    .expect("old cache JSON deserializes");
+    assert!(old.summaries.is_empty());
+}
+
+#[test]
+fn real_semester_ii_row_and_both_rows_keep_printed_order() {
+    // Sem II on its own page (radio II selected): SGPA 8.19 with
+    // CGPA 8.17 — the CGPA is the printed figure, never recomputed
+    // from the two SGPAs or the credits.
+    let html = real_page(&summary_row(
+        "SESSION-B",
+        "SEC-1",
+        "12",
+        "0",
+        "22",
+        "22",
+        "8.19",
+        "8.17",
+        "01-Jun-2026",
+    ));
+    let data = results::parse_results(&html, NOW).expect("Sem II row parses");
+    assert_eq!(data.summaries.len(), 1);
+    assert_eq!(data.summaries[0].sgpa, Some(8.19));
+    assert_eq!(data.summaries[0].cgpa, Some(8.17));
+    assert_eq!(data.sgpa, Some(8.19));
+    assert_eq!(data.cgpa, Some(8.17));
+
+    // Both semesters in one table: both rows kept in printed
+    // order, registered/earned credits and counts stay separate,
+    // and the legacy mirror follows the last row.
+    let html = real_page(&format!(
+        "{}{}",
+        summary_row(
+            "SESSION-A",
+            "SEC-1",
+            "12",
+            "0",
+            "22",
+            "22",
+            "8.14",
+            "8.14",
+            "01-Jan-2026"
+        ),
+        summary_row(
+            "SESSION-B",
+            "SEC-2",
+            "12",
+            "1",
+            "22",
+            "20",
+            "8.19",
+            "8.17",
+            "01-Jun-2026"
+        ),
+    ));
+    let data = results::parse_results(&html, NOW).expect("both rows parse");
+    assert_eq!(data.summaries.len(), 2);
+    assert_eq!(data.summaries[0].session.as_deref(), Some("SESSION-A"));
+    assert_eq!(data.summaries[1].session.as_deref(), Some("SESSION-B"));
+    assert_eq!(data.summaries[1].section.as_deref(), Some("SEC-2"));
+    assert_eq!(data.summaries[1].failed_courses, Some(1));
+    assert_eq!(data.summaries[1].registered_credits, Some(22.0));
+    assert_eq!(data.summaries[1].earned_credits, Some(20.0));
+    assert_eq!(data.session.as_deref(), Some("SESSION-B"));
+    assert_eq!(data.sgpa, Some(8.19));
+    assert_eq!(data.cgpa, Some(8.17));
+}
+
+#[test]
+fn real_placeholders_are_none_and_printed_zeroes_are_data() {
+    let html = real_page(&summary_row(
+        "SESSION-A",
+        "-",
+        "-",
+        "-",
+        "-",
+        "-",
+        "-",
+        "-",
+        "-",
+    ));
+    let data = results::parse_results(&html, NOW).expect("placeholder row parses");
+    let summary = &data.summaries[0];
+    assert_eq!(summary.section, None);
+    assert_eq!(summary.registered_courses, None, "unprinted is not 0");
+    assert_eq!(summary.failed_courses, None);
+    assert_eq!(summary.registered_credits, None);
+    assert_eq!(summary.earned_credits, None);
+    assert_eq!(summary.sgpa, None, "unprinted SGPA never derived");
+    assert_eq!(summary.cgpa, None);
+    assert_eq!(summary.result_date, None);
+    assert_eq!(data.sgpa, None);
+
+    let html = real_page(&summary_row(
+        "SESSION-A",
+        "SEC-1",
+        "0",
+        "0",
+        "0",
+        "0.0",
+        "0",
+        "0.00",
+        "01-Jan-2026",
+    ));
+    let data = results::parse_results(&html, NOW).expect("printed zeroes parse");
+    let summary = &data.summaries[0];
+    assert_eq!(summary.registered_courses, Some(0));
+    assert_eq!(summary.failed_courses, Some(0));
+    assert_eq!(summary.registered_credits, Some(0.0));
+    assert_eq!(summary.earned_credits, Some(0.0));
+    assert_eq!(summary.sgpa, Some(0.0));
+    assert_eq!(summary.cgpa, Some(0.0));
+}
+
+#[test]
+fn real_recognised_empties_never_collapse_with_drift() {
+    // Anchored header + no-records row: the empty tab.
+    let data = results::parse_results(
+        &real_page("<tr><td colspan=\"10\">No records found</td></tr>"),
+        NOW,
+    )
+    .expect("no-records table is a recognised empty");
+    assert!(data.summaries.is_empty());
+    assert_eq!((data.sgpa, data.cgpa), (None, None));
+    assert!(pagespec::RESULTS.is_empty(&data));
+
+    // Anchored header with no rows at all is likewise empty.
+    let data = results::parse_results(&real_page(""), NOW).expect("header-only parses");
+    assert!(data.summaries.is_empty());
+
+    // No table, but the page identifies itself (heading) and prints
+    // the empty marker: recognised empty, still no invented figures.
+    let data = results::parse_results(
+        "<html><body><h3>Result Details</h3><div>No records found</div></body></html>",
+        NOW,
+    )
+    .expect("heading + no-records is a recognised empty");
+    assert!(data.summaries.is_empty());
+    assert_eq!(data.sgpa, None);
+
+    // A result grid id + empty marker identifies the page too.
+    let data = results::parse_results(
+        "<table id=\"ctl00_gvResult\"><tr><td>No Record Found</td></tr></table>",
+        NOW,
+    )
+    .expect("result grid + no-records is a recognised empty");
+    assert!(data.summaries.is_empty());
+
+    // Nav chrome alone does not identify the page: a tab link plus
+    // another grid's empty marker is drift, not "not published".
+    assert_layout(
+        results::parse_results(
+            "<html><body><a href=\"#\">Result Details</a>\
+             <div>No records found</div></body></html>",
+            NOW,
+        ),
+        "no results table header",
+    );
+    // Heading without the marker, and marker without the heading,
+    // are each only half the empty shape. The pre-radio-select page
+    // (radios, no table) is not an empty result either.
+    for html in [
+        "<h3>Result Details</h3><div>Loading</div>",
+        "<div>No records found</div>",
+        "<h3>Result Details</h3><label><input type=\"radio\">I</label>\
+         <label><input type=\"radio\">II</label>",
+    ] {
+        assert_layout(results::parse_results(html, NOW), "no results table header");
+    }
+}
+
+#[test]
+fn real_table_boundaries_and_fake_tables() {
+    // A fake anchored table inside a comment/script is text; the
+    // real table follows. A pager row ends the summaries and rows
+    // of the next table never leak into this one.
+    let html = format!(
+        "<!-- <table>{REAL_HEADER}\
+         <tr><td></td><td>FAKE</td><td>X</td><td>1</td><td>0</td><td>1</td>\
+         <td>1</td><td>9.99</td><td>9.99</td><td>01-Jan-2026</td></tr></table> -->\
+         <script>var t = '{REAL_HEADER}';</script>\
+         {}\
+         <table><tr><td>SESSION-LEAK</td><td>9.99</td></tr></table>",
+        real_page(&format!(
+            "{}<tr><td colspan=\"10\">1</td></tr>",
+            summary_row(
+                "SESSION-A",
+                "SEC-1",
+                "12",
+                "0",
+                "22",
+                "22",
+                "8.14",
+                "8.14",
+                "01-Jan-2026"
+            )
+        ))
+    );
+    let data = results::parse_results(&html, NOW).expect("real table parses");
+    assert_eq!(data.summaries.len(), 1);
+    assert_eq!(data.summaries[0].session.as_deref(), Some("SESSION-A"));
+    assert_eq!(data.summaries[0].sgpa, Some(8.14));
+}
+
+#[test]
+fn real_pruned_guesses_and_neighbouring_tabs_do_not_anchor() {
+    for html in [
+        // Login bounce / no anchored header at all.
+        "<html><body>Please login</body></html>",
+        // Pruned guess: course code + grade table.
+        "<table><tr><th>Subject Code</th><th>Subject Name</th><th>Grade</th></tr>\
+         <tr><td>2310211T</td><td>Mock</td><td>A</td></tr></table>",
+        // Pruned guess: credits + total marks table.
+        "<table><tr><th>Subject Code</th><th>Credits</th><th>Total Marks</th></tr>\
+         <tr><td>2310211T</td><td>4</td><td>90</td></tr></table>",
+        // Pruned guess: SGPA/CGPA label/value rows and inline text.
+        "<table><tr><td>SGPA</td><td>8.75</td></tr>\
+         <tr><td>CGPA</td><td>8.50</td></tr></table>",
+        "<div>SGPA : 8.75</div><div>CGPA : 8.50</div>",
+        // Course Registered shape (real headers of the neighbour tab).
+        "<table><tr><th>Course Code</th><th>Course Name</th><th>Course Credit</th>\
+         <th>Semester</th><th>Section</th><th>Course Status</th><th>Course Type</th>\
+         <th>Exam Type</th><th>Registration Type</th></tr>\
+         <tr><td>2310211T</td><td>Mock</td><td>4</td><td>III</td><td>SEC-1</td>\
+         <td>Registered</td><td>Regular</td><td>Regular</td><td>Regular</td></tr></table>",
+        // Internal Marks shape.
+        "<table><tr><th>Show</th><th>SESSION NAME</th><th>COURSE NAME</th>\
+         <th>Internal Mark</th></tr>\
+         <tr><td>2310211T</td><td>SESSION-A</td><td>Mock</td><td>14</td></tr></table>",
+        // Renamed column (synonym) does not anchor.
+        "<table><tr><th>Show</th><th>Session</th><th>Section</th>\
+         <th>Registered Courses</th><th>Failed Courses</th>\
+         <th>Registered Credits</th><th>Earned Credits</th>\
+         <th>Semester GPA</th><th>CGPA</th><th>Result Date</th></tr></table>",
+        // Missing Show column does not anchor.
+        "<table><tr><th>Session</th><th>Section</th>\
+         <th>Registered Courses</th><th>Failed Courses</th>\
+         <th>Registered Credits</th><th>Earned Credits</th>\
+         <th>SGPA</th><th>CGPA</th><th>Result Date</th></tr></table>",
+        // Extra column does not anchor.
+        "<table><tr><th>Show</th><th>Session</th><th>Section</th>\
+         <th>Registered Courses</th><th>Failed Courses</th>\
+         <th>Registered Credits</th><th>Earned Credits</th>\
+         <th>SGPA</th><th>CGPA</th><th>Result Date</th><th>Remarks</th></tr></table>",
+        // Reordered columns do not anchor.
+        "<table><tr><th>Show</th><th>Section</th><th>Session</th>\
+         <th>Registered Courses</th><th>Failed Courses</th>\
+         <th>Registered Credits</th><th>Earned Credits</th>\
+         <th>SGPA</th><th>CGPA</th><th>Result Date</th></tr></table>",
+    ] {
+        assert_layout(results::parse_results(html, NOW), "no results table header");
+    }
+}
+
+#[test]
+fn real_drifted_row_fails_whole_page_loudly() {
+    // Wrong width: a summary row missing its Result Date cell.
+    assert_layout(
+        results::parse_results(
+            &real_page(
+                "<tr><td></td><td>SESSION-A</td><td>SEC-1</td><td>12</td><td>0</td>\
+                 <td>22</td><td>22</td><td>8.14</td><td>8.14</td></tr>",
+            ),
+            NOW,
+        ),
+        "results row has 9 cells",
+    );
+    // Non-plain figures per field, naming the field: counts reject
+    // decimals/signs, credits and GPAs reject grouped/percent text.
+    for (row, detail) in [
+        (
+            summary_row(
+                "SESSION-A",
+                "SEC-1",
+                "12.0",
+                "0",
+                "22",
+                "22",
+                "8.14",
+                "8.14",
+                "01-Jan-2026",
+            ),
+            "registered courses cell is not a plain count",
+        ),
+        (
+            summary_row(
+                "SESSION-A",
+                "SEC-1",
+                "12",
+                "-1",
+                "22",
+                "22",
+                "8.14",
+                "8.14",
+                "01-Jan-2026",
+            ),
+            "failed courses cell is not a plain count",
+        ),
+        (
+            summary_row(
+                "SESSION-A",
+                "SEC-1",
+                "12",
+                "0",
+                "22,0",
+                "22",
+                "8.14",
+                "8.14",
+                "01-Jan-2026",
+            ),
+            "registered credits cell is not a plain number",
+        ),
+        (
+            summary_row(
+                "SESSION-A",
+                "SEC-1",
+                "12",
+                "0",
+                "22",
+                "22%",
+                "8.14",
+                "8.14",
+                "01-Jan-2026",
+            ),
+            "earned credits cell is not a plain number",
+        ),
+        (
+            summary_row(
+                "SESSION-A",
+                "SEC-1",
+                "12",
+                "0",
+                "22",
+                "22",
+                "8,14",
+                "8.14",
+                "01-Jan-2026",
+            ),
+            "sgpa cell is not a plain number",
+        ),
+        (
+            summary_row(
+                "SESSION-A",
+                "SEC-1",
+                "12",
+                "0",
+                "22",
+                "22",
+                "8.14",
+                "8.14/10",
+                "01-Jan-2026",
+            ),
+            "cgpa cell is not a plain number",
+        ),
+    ] {
+        assert_layout(results::parse_results(&real_page(&row), NOW), detail);
+    }
+    // One good row plus one drifted row: no partial result list.
+    let html = real_page(&format!(
+        "{}{}",
+        summary_row(
+            "SESSION-A",
+            "SEC-1",
+            "12",
+            "0",
+            "22",
+            "22",
+            "8.14",
+            "8.14",
+            "01-Jan-2026"
+        ),
+        summary_row(
+            "SESSION-B",
+            "SEC-1",
+            "12",
+            "0",
+            "22",
+            "22",
+            "eight",
+            "8.17",
+            "01-Jun-2026"
+        ),
+    ));
+    assert_layout(
+        results::parse_results(&html, NOW),
+        "sgpa cell is not a plain number",
+    );
 }

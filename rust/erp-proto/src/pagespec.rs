@@ -17,7 +17,14 @@
 //!
 //! 1. After login, the session layer reads the ERP menu and builds a
 //!    label → href map for that session only, matching the exact visible
-//!    labels in [`MENU_SECTIONS`] (e.g. `Academic` → `OD Apply`).
+//!    paths in [`MENU_SECTIONS`] (e.g. `Academic > Attendance
+//!    Management > OD Apply by Student`). The verbatim structure,
+//!    payment items included, is [`REAL_MENU_STRUCTURE`] (real check
+//!    22 Dec 2026, docs/REAL-STRUCTURE-ANALYSIS-22DEC.md). Clicking a
+//!    section heading in the portal jumps straight to its first child
+//!    (`Academic > Student Related` → `Online Payment`), so the app
+//!    navigates by item label only and heading anchors are never
+//!    stored or resolved — a heading href can be a payment href.
 //! 2. A page's [`NavSpec`] says which menu label (and then which Student
 //!    Complete Detail tab, dashboard widget, or row popup) leads to it.
 //!    The session layer resolves that label to this session's encrypted
@@ -25,7 +32,19 @@
 //! 3. Discovered hrefs are session-scoped secrets-in-effect: never cached
 //!    to disk, never logged, never shared across sessions. On
 //!    `SessionExpired` the map is rebuilt after re-login.
-//! 4. Popup pages (`attendance_history`, `internal_marks_detail`) are one
+//! 4. Attendance / Internal Marks / Fees are reached through the
+//!    `Student Complete Detail` search and then its tabs (real check
+//!    22 Dec 2026, docs/REAL-STRUCTURE-ANALYSIS-22DEC.md) — never through
+//!    `Academic > Attendance Management`, which is only the
+//!    `OD Apply by Student` form and carries no attendance data. The
+//!    menu also carries `My Time Table`, `Student Attendance Details`
+//!    and `Assignment Marks` items (noted on the specs they neighbour);
+//!    their page shapes are unverified, so the verified dashboard
+//!    widget / tab routes stay primary until those pages are captured
+//!    — the routes are noted, never assumed equivalent. Notices have
+//!    no menu item at all: the dashboard `Notice/News` widget and its
+//!    auto-open modal are the only source.
+//! 5. Popup pages (`attendance_history`, `internal_marks_detail`) are one
 //!    click deeper: the parent table's course-code row carries the popup
 //!    target, resolved the same way, keyed by the `course_code` argument.
 //!
@@ -38,8 +57,8 @@
 //! session. When they are, builders return the real [`Request`] built on
 //! `discovered_href`; the signature does not change.
 //!
-//! Write actions (OD Apply submit, Course/Backlog/Re-Medial Registration,
-//! Revaluation Form, Feedback submit, Grievance filing) are deliberately
+//! Write actions (OD Apply submit, course/elective/exam registration,
+//! feedback submit, grievance filing) are deliberately
 //! **not** read pages here. Their read sides (records, grids, history,
 //! balances) are; submitting anything is a separate, explicitly
 //! user-confirmed action spec, never a background sync step. Payment is
@@ -85,48 +104,132 @@ use crate::types::{
     ResultData, RevaluationData, StudentDetailData, StudentProfile, TimetableData,
 };
 
-/// The ERP menu items the app may navigate to: section → item labels,
-/// verbatim, as recon saw them. This is the discovery vocabulary for
-/// label → encrypted-href mapping. Payment items are deliberately absent
-/// (Kunal's decision: no payment in the app, like Vitap Mate); they live
-/// in [`EXCLUDED_MENU_LABELS`] for drift detection only. There is no
-/// library, mess or transport section in this ERP.
-pub const MENU_SECTIONS: &[(&str, &[&str])] = &[
+/// The ERP menu exactly as the real check saw it (22 Dec 2026,
+/// docs/REAL-STRUCTURE-ANALYSIS-22DEC.md): `(section, subsection, item
+/// labels)`, verbatim, in menu order — payment items included. This is
+/// the drift-detection reference only; navigation vocabulary is
+/// [`MENU_SECTIONS`], which is this structure minus the excluded
+/// payment items ([`EXCLUDED_MENU_LABELS`]). Never resolve an href
+/// from this list directly. There is no library, mess, transport or
+/// notices section in this ERP (notices are a dashboard widget/modal).
+pub const REAL_MENU_STRUCTURE: &[(&str, &str, &[&str])] = &[
     (
         "Academic",
+        "Student Related",
         &[
+            "Online Payment",
+            "Payment History",
+            "My Time Table",
             "Student Complete Detail",
-            "Student Information",
-            "Course Registration",
-            "Student Feedback Form",
-            "OD Apply",
+            "Apply for Bonafide Certificate",
+            "Apply for Exam Fees",
+            "Assignment Upload",
+            "Student Elective Registration",
+            "Student Attendance Details",
+            "Document Upload",
+            "Apply for Scholarship",
+            "Scholarship Registration",
+            "Student Course Registration",
+            "Student Course Feedback",
+            "Apply for Branch Change",
+            "Assignment Marks",
+            "Course Pre-Requisite",
+            "Exam Time Table",
+            "Syllabus Coverage Status",
+            "Hostel Leave Apply",
         ],
+    ),
+    ("Academic", "FeedBack", &["Feedback Submission"]),
+    (
+        "Academic",
+        "Attendance Management",
+        &["OD Apply by Student"],
     ),
     (
         "Examination",
+        "Student Related",
         &[
-            "Revaluation Form",
-            "Backlog Registration",
-            "Re-Medial Registration",
             "EXAM REGISTRATION",
-            "Admit Card",
+            "ADMIT CARD",
+            "Download Grade Card",
+            "Improvement Exam Registration",
+            "Student Exam TimeTable",
         ],
     ),
-    ("Administration", &["Grievance Redressal"]),
+    ("Administration", "Grievance Redressal", &["Transaction"]),
 ];
 
-/// Menu items recon saw that the app must **never** navigate to:
-/// `(section, label)`, verbatim. Kept known so menu drift detection can
-/// recognise them as expected-and-excluded rather than new/unknown, and
-/// so the session layer can refuse them explicitly. Kunal's decision:
-/// no payment in the app (like Vitap Mate); fees are read-only display
-/// only, with no gateway or hand-off.
-pub const EXCLUDED_MENU_LABELS: &[(&str, &str)] = &[
-    ("Academic", "Online Payment"),
-    ("Academic", "Online Payment Hostel"),
+/// The ERP menu items the app may navigate to: `(section, subsection,
+/// item labels)`, verbatim, in menu order. This is the discovery
+/// vocabulary for label → encrypted-href mapping:
+/// [`REAL_MENU_STRUCTURE`] with the payment items removed (Kunal's
+/// decision: no payment in the app, like Vitap Mate); they live in
+/// [`EXCLUDED_MENU_LABELS`] for drift detection only and must never
+/// resolve. Section/subsection headings themselves are not items —
+/// in the portal a section click jumps to its first child
+/// (`Student Related` → `Online Payment`), so a heading anchor is a
+/// payment href in disguise and is never stored.
+pub const MENU_SECTIONS: &[(&str, &str, &[&str])] = &[
+    (
+        "Academic",
+        "Student Related",
+        &[
+            "My Time Table",
+            "Student Complete Detail",
+            "Apply for Bonafide Certificate",
+            "Assignment Upload",
+            "Student Elective Registration",
+            "Student Attendance Details",
+            "Document Upload",
+            "Apply for Scholarship",
+            "Scholarship Registration",
+            "Student Course Registration",
+            "Student Course Feedback",
+            "Apply for Branch Change",
+            "Assignment Marks",
+            "Course Pre-Requisite",
+            "Exam Time Table",
+            "Syllabus Coverage Status",
+            "Hostel Leave Apply",
+        ],
+    ),
+    ("Academic", "FeedBack", &["Feedback Submission"]),
+    (
+        "Academic",
+        "Attendance Management",
+        &["OD Apply by Student"],
+    ),
+    (
+        "Examination",
+        "Student Related",
+        &[
+            "EXAM REGISTRATION",
+            "ADMIT CARD",
+            "Download Grade Card",
+            "Improvement Exam Registration",
+            "Student Exam TimeTable",
+        ],
+    ),
+    ("Administration", "Grievance Redressal", &["Transaction"]),
 ];
 
-/// True when `(section, label)` is a known-but-excluded menu item (see
+/// Menu items the real check saw that the app must **never** navigate
+/// to: `(section, subsection, label)`, verbatim, in menu order. Kept
+/// known so menu drift detection can recognise them as
+/// expected-and-excluded rather than new/unknown, and so the session
+/// layer can refuse them explicitly. Kunal's decision: no payment in
+/// the app (like Vitap Mate); fees are read-only display only, with
+/// no gateway or hand-off. `Apply for Exam Fees` carries no
+/// "payment"/"pay" word, so it is listed here and matched by its own
+/// needle in [`is_excluded_menu_label`] — it must fail closed exactly
+/// like the two payment-labelled items.
+pub const EXCLUDED_MENU_LABELS: &[(&str, &str, &str)] = &[
+    ("Academic", "Student Related", "Online Payment"),
+    ("Academic", "Student Related", "Payment History"),
+    ("Academic", "Student Related", "Apply for Exam Fees"),
+];
+
+/// True when `label` is a known-but-excluded menu item (see
 /// [`EXCLUDED_MENU_LABELS`]): recognised for drift detection, never
 /// resolved to an href or navigated.
 pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
@@ -145,8 +248,8 @@ pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
             .collect::<String>()
             .to_ascii_lowercase()
     }
-    // Fail closed on payment variants, not just the two exact
-    // recon labels: "Online Payments", "Hostel Online Payment",
+    // Fail closed on payment variants, not just the exact
+    // real-check labels: "Online Payments", "Hostel Online Payment",
     // "Payment Online", "Payment History" and a bare "Payment" are
     // payment items too, and a renamed payment item must never
     // become navigable because it stopped matching exactly. The
@@ -164,6 +267,13 @@ pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
         "paynow",
         "proceedtopay",
         "checkout",
+        // "Apply for Exam Fees" (real menu) has no payment/pay
+        // word; the exam-fee phrase itself is the payment action.
+        // No navigable label contains it ("Fees Details" is the
+        // read-only tab; "Apply for Bonafide Certificate" /
+        // "Apply for Scholarship" / "Apply for Branch Change" /
+        // "Hostel Leave Apply" stay navigable).
+        "examfee",
     ];
     // A standalone (or camel-case) "pay"/"payments" word is the same
     // action with words added — "Proceed to Pay", "Pay Hostel",
@@ -221,24 +331,48 @@ pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
             || PAYMENT_NEEDLES.iter().any(|needle| label.contains(needle))
             || EXCLUDED_MENU_LABELS
                 .iter()
-                .any(|(_, excluded)| norm(excluded) == label))
+                .any(|(_, _, excluded)| norm(excluded) == label))
 }
 
-/// Student Complete Detail tabs exactly as recon saw them, verbatim.
+/// Student Complete Detail tabs exactly as the real check saw them
+/// (22 Dec 2026), verbatim, in tab order. The earlier recon list
+/// (`Student Info`, `Personal`, `Address`, `Qualification`,
+/// `Disciplinary`, `Revaluation Details`, `Marks Details`) does not
+/// exist on the real page; specs that pointed at those invented tabs
+/// are remapped to real tabs or flagged disabled (see `MARKS_DETAILS`,
+/// `DISCIPLINARY`, `REVALUATION_DETAILS`).
 pub const STUDENT_COMPLETE_DETAIL_TABS: &[&str] = &[
-    "Student Info",
-    "Personal",
-    "Address",
-    "Qualification",
+    "Personal Details",
+    "Parents Details",
     "Fees Details",
     "Course Registered",
     "Attendance Details",
-    "Disciplinary",
+    "Address Details",
     "Result Details",
-    "Revaluation Details",
-    "Marks Details",
+    "Previous Education",
+    "Educational Gap",
     "Internal Marks",
     "Mentor-Mentee",
+];
+
+/// Dashboard widgets exactly as the real check saw them (22 Dec 2026),
+/// in dashboard order. `Attendance` appears twice on the real
+/// dashboard (the summary card and the subject table widget); both
+/// are recorded. Notices live here (`Notice/News` widget + auto-open
+/// modal) — there is no notices menu item.
+pub const DASHBOARD_WIDGETS: &[&str] = &[
+    "Institute Details",
+    "Attendance",
+    "Assignments",
+    "Announcement",
+    "Notifications",
+    "Today's Time Table",
+    "Class Time Table",
+    "Attendance",
+    "Exam Time Table",
+    "Placement Details",
+    "Holiday Details",
+    "Notice/News",
 ];
 
 /// Where a page lives in the ERP, by visible label. Exactly one route is
@@ -249,6 +383,14 @@ pub const STUDENT_COMPLETE_DETAIL_TABS: &[&str] = &[
 pub struct NavSpec {
     /// Menu section (`Academic` / `Examination` / `Administration`).
     pub menu_section: Option<&'static str>,
+    /// Menu subsection (`Student Related` / `FeedBack` /
+    /// `Attendance Management` / `Grievance Redressal`): the middle
+    /// segment of the real menu path, so a spec's full path
+    /// (`Academic > Student Related > Student Complete Detail`) is
+    /// machine-readable, not just a comment. Headings are context
+    /// only — never resolved themselves (a section click in the
+    /// portal jumps to its first child, `Online Payment`).
+    pub menu_subsection: Option<&'static str>,
     /// Menu item label to resolve to this session's encrypted href.
     pub menu_label: Option<&'static str>,
     /// Student Complete Detail tab label, when the page is a tab.
@@ -261,9 +403,10 @@ pub struct NavSpec {
 }
 
 impl NavSpec {
-    const fn menu(section: &'static str, label: &'static str) -> Self {
+    const fn menu(section: &'static str, subsection: &'static str, label: &'static str) -> Self {
         Self {
             menu_section: Some(section),
+            menu_subsection: Some(subsection),
             menu_label: Some(label),
             tab_label: None,
             dashboard_widget: None,
@@ -274,6 +417,7 @@ impl NavSpec {
     const fn tab(label: &'static str) -> Self {
         Self {
             menu_section: Some("Academic"),
+            menu_subsection: Some("Student Related"),
             menu_label: Some("Student Complete Detail"),
             tab_label: Some(label),
             dashboard_widget: None,
@@ -284,6 +428,7 @@ impl NavSpec {
     const fn dashboard(widget: &'static str) -> Self {
         Self {
             menu_section: None,
+            menu_subsection: None,
             menu_label: None,
             tab_label: None,
             dashboard_widget: Some(widget),
@@ -292,10 +437,12 @@ impl NavSpec {
     }
 
     /// No route: the spec is disabled/out-of-scope and must never be
-    /// navigated (e.g. its only source is an excluded payment page).
+    /// navigated (its only source is an excluded payment page, or —
+    /// flagged, not invented — the real menu/tabs have no such page).
     const fn disabled() -> Self {
         Self {
             menu_section: None,
+            menu_subsection: None,
             menu_label: None,
             tab_label: None,
             dashboard_widget: None,
@@ -306,6 +453,7 @@ impl NavSpec {
     const fn popup(parent: &'static str) -> Self {
         Self {
             menu_section: None,
+            menu_subsection: None,
             menu_label: None,
             tab_label: None,
             dashboard_widget: None,
@@ -575,7 +723,9 @@ pub fn each(visit: &mut impl Visit) {
     visit.page(&TIMETABLE);
     visit.page(&INTERNAL_MARKS);
     visit.page(&INTERNAL_MARKS_DETAIL);
-    visit.page(&MARKS_DETAILS);
+    // MARKS_DETAILS / DISCIPLINARY / REVALUATION_DETAILS are flagged
+    // disabled (see their specs): the real menu/tabs have no such
+    // page, so they are not visited and sync never fetches them.
     visit.page(&RESULTS);
     visit.page(&FEES);
     // HOSTEL_FEES is disabled/out-of-scope (see its spec): not visited,
@@ -594,8 +744,6 @@ pub fn each(visit: &mut impl Visit) {
     visit.page(&MENTOR);
     visit.page(&FEEDBACK);
     visit.page(&GRIEVANCE_HISTORY);
-    visit.page(&DISCIPLINARY);
-    visit.page(&REVALUATION_DETAILS);
 }
 
 /// Each spec's name, in [`each`]'s order.
@@ -674,6 +822,12 @@ pub const DASHBOARD: PageSpec<DashboardData> = PageSpec {
 pub const ATTENDANCE: PageSpec<AttendanceData> = PageSpec {
     name: attendance::PAGE,
     args: &[],
+    // Student Complete Detail search → Attendance Details tab (not
+    // Academic > Attendance Management, which is only the OD Apply
+    // by Student form). New real route noted: Academic > Student
+    // Related > Student Attendance Details also exists; its page
+    // shape is unverified, so the verified tab stays primary until
+    // that page is captured — not assumed equivalent.
     nav: NavSpec::tab("Attendance Details"),
     cache_file: "attendance.json",
     freshness_ttl_secs: 6 * HOUR,
@@ -720,12 +874,20 @@ pub const ATTENDANCE_HISTORY: PageSpec<AttendanceHistoryData> = PageSpec {
 pub const TIMETABLE: PageSpec<TimetableData> = PageSpec {
     name: timetable::PAGE,
     args: &[],
+    // Dashboard Class Time Table widget (verified shape: Time | Day |
+    // Monday..Saturday grid). New real route noted: Academic >
+    // Student Related > My Time Table exists in the real menu; its
+    // page shape is unverified, so the widget stays primary until
+    // that page is captured. The Today's widget showed headers with
+    // zero rows, so an empty grid is a legitimate state, not drift;
+    // the cache guard still never lets it overwrite a non-empty
+    // cache.
     nav: NavSpec::dashboard("Class Time Table"),
     cache_file: "timetable.json",
     freshness_ttl_secs: DAY,
     schema_version: SCHEMA_VERSION,
     term_scoped: true,
-    empty_policy: EmptyPolicy::ExpectedNonEmpty,
+    empty_policy: EmptyPolicy::LegitimatelyEmpty,
     build_request: |_| recon_pending(timetable::PAGE),
     parse: timetable::parse_timetable,
     is_empty: |d| {
@@ -738,10 +900,12 @@ pub const TIMETABLE: PageSpec<TimetableData> = PageSpec {
 pub const INTERNAL_MARKS: PageSpec<InternalMarksData> = PageSpec {
     name: internal_marks::PAGE,
     args: &[],
+    // Student Complete Detail search → Internal Marks tab.
     nav: NavSpec::tab("Internal Marks"),
     cache_file: "internal_marks.json",
     freshness_ttl_secs: 6 * HOUR,
-    schema_version: SCHEMA_VERSION,
+    // v2: course-level obtained (tab prints obtained, no max).
+    schema_version: SCHEMA_VERSION + 1,
     term_scoped: true,
     empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(internal_marks::PAGE),
@@ -750,6 +914,7 @@ pub const INTERNAL_MARKS: PageSpec<InternalMarksData> = PageSpec {
         d.courses.iter().all(|c| {
             blank(&c.course_code)
                 && opt_blank(c.course_name.as_ref())
+                && number_blank(c.obtained)
                 && c.components.iter().all(|m| {
                     blank(&m.assessment_type) && number_blank(m.obtained) && number_blank(m.max)
                 })
@@ -778,16 +943,30 @@ pub const INTERNAL_MARKS_DETAIL: PageSpec<InternalMarksDetailData> = PageSpec {
     },
 };
 
+/// FLAGGED — no real route. The real Student Complete Detail tabs
+/// (22 Dec 2026) have no `Marks Details` tab, and no menu item
+/// carries that name. `Assignment Marks` (Academic > Student
+/// Related) is a new real route, but its page shape is unverified
+/// and assignment marks are not assumed to be this generic marks
+/// grid, so this spec is disabled rather than repointed on a guess.
+/// Not listed in [`each`]; re-enable only when a real source page is
+/// captured and matched to this parser. Name/cache file kept.
 pub const MARKS_DETAILS: PageSpec<MarksDetailsData> = PageSpec {
     name: marks_details::PAGE,
     args: &[],
-    nav: NavSpec::tab("Marks Details"),
+    nav: NavSpec::disabled(),
     cache_file: "marks_details.json",
     freshness_ttl_secs: DAY,
     schema_version: SCHEMA_VERSION,
     term_scoped: true,
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
-    build_request: |_| recon_pending(marks_details::PAGE),
+    // Disabled means disabled (see HOSTEL_FEES): never navigable
+    // until a real route is verified.
+    build_request: |_| {
+        Err(ErpError::ConfigurationError(
+            "marks_details is disabled: no Marks Details tab/menu in the real ERP".to_string(),
+        ))
+    },
     parse: marks_details::parse_marks_details,
     is_empty: |d| d.rows.iter().all(|r| r.is_empty()),
 };
@@ -795,6 +974,8 @@ pub const MARKS_DETAILS: PageSpec<MarksDetailsData> = PageSpec {
 pub const RESULTS: PageSpec<ResultData> = PageSpec {
     name: results::PAGE,
     args: &[],
+    // Result Details tab. Examination > Student Related > Download
+    // Grade Card is a separate document route, not this tab.
     nav: NavSpec::tab("Result Details"),
     cache_file: "results.json",
     freshness_ttl_secs: DAY,
@@ -817,20 +998,34 @@ pub const RESULTS: PageSpec<ResultData> = PageSpec {
                 && number_blank(c.total_marks)
         }) && number_blank(d.sgpa)
             && number_blank(d.cgpa)
+            // Real tab prints per-semester summary rows, no course
+            // rows: a summary carrying figures is data even when
+            // the mirrored SGPA/CGPA are absent.
+            && d.summaries.iter().all(|summary| {
+                opt_blank(summary.session.as_ref())
+                    && summary.registered_courses.is_none()
+                    && summary.failed_courses.is_none()
+                    && number_blank(summary.registered_credits)
+                    && number_blank(summary.earned_credits)
+                    && number_blank(summary.sgpa)
+                    && number_blank(summary.cgpa)
+            })
     },
 };
 
 pub const FEES: PageSpec<FeeStatus> = PageSpec {
     name: fees::PAGE,
     args: &[],
-    // Fees Details tab carries the read-only ledger. Instalments are
+    // Student Complete Detail search → Fees Details tab carries the
+    // read-only ledger (Applied/Paid/Excess/Outstanding). Instalments are
     // read-only due-date/balance info only when a read-only source shows
     // them; payment pages are excluded and never navigated (Kunal's
     // decision: no payment in the app, like Vitap Mate).
     nav: NavSpec::tab("Fees Details"),
     cache_file: "fees.json",
     freshness_ttl_secs: DAY,
-    schema_version: SCHEMA_VERSION,
+    // v2: Applied/Paid/Excess/Outstanding columns (real check).
+    schema_version: SCHEMA_VERSION + 1,
     term_scoped: false,
     empty_policy: EmptyPolicy::ExpectedNonEmpty,
     build_request: |_| recon_pending(fees::PAGE),
@@ -843,12 +1038,10 @@ pub const FEES: PageSpec<FeeStatus> = PageSpec {
             blank(&r.year)
                 && opt_blank(r.semester.as_ref())
                 && blank(&r.category)
-                && r.total_paise == 0
+                && r.applied_paise == 0
                 && r.paid_paise == 0
-                && r.balance_paise == 0
-                && r.concession_paise == 0
-                && r.refund_paise == 0
-                && r.total_due_paise == 0
+                && r.excess_paise == 0
+                && r.outstanding_paise == 0
         }) && d.installments.iter().all(|i| {
             opt_blank(i.label.as_ref())
                 && opt_blank(i.due_date.as_ref())
@@ -858,8 +1051,9 @@ pub const FEES: PageSpec<FeeStatus> = PageSpec {
     },
 };
 
-/// Disabled / out-of-scope. The hostel ledger's only recon-verified
-/// source was the excluded payment menu item, and Kunal's decision is
+/// Disabled / out-of-scope. The real menu has no hostel-fees item
+/// (`Hostel Leave Apply` is a leave form, not a ledger; there is no
+/// `Online Payment Hostel` item either), and Kunal's decision is
 /// no payment in the app (like Vitap Mate): hostel fees stay a read-only
 /// display type/parser, but this spec must not route through a payment
 /// page. It is not repointed at the Fees Details tab either — that tab
@@ -873,7 +1067,8 @@ pub const HOSTEL_FEES: PageSpec<FeeStatus> = PageSpec {
     nav: NavSpec::disabled(),
     cache_file: "hostel_fees.json",
     freshness_ttl_secs: DAY,
-    schema_version: SCHEMA_VERSION,
+    // v2: same FeeRow columns as the academic ledger.
+    schema_version: SCHEMA_VERSION + 1,
     term_scoped: false,
     empty_policy: EmptyPolicy::ExpectedNonEmpty,
     // Disabled means disabled, not "pending capture": a builder that
@@ -893,12 +1088,10 @@ pub const HOSTEL_FEES: PageSpec<FeeStatus> = PageSpec {
             blank(&r.year)
                 && opt_blank(r.semester.as_ref())
                 && blank(&r.category)
-                && r.total_paise == 0
+                && r.applied_paise == 0
                 && r.paid_paise == 0
-                && r.balance_paise == 0
-                && r.concession_paise == 0
-                && r.refund_paise == 0
-                && r.total_due_paise == 0
+                && r.excess_paise == 0
+                && r.outstanding_paise == 0
         }) && d.installments.iter().all(|i| {
             opt_blank(i.label.as_ref())
                 && opt_blank(i.due_date.as_ref())
@@ -911,6 +1104,8 @@ pub const HOSTEL_FEES: PageSpec<FeeStatus> = PageSpec {
 pub const NOTICES: PageSpec<NoticesData> = PageSpec {
     name: notices::PAGE,
     args: &[],
+    // No notices menu item exists; the dashboard Notice/News widget
+    // and its auto-open modal are the only source (real check).
     nav: NavSpec::dashboard("Notice/News"),
     cache_file: "notices.json",
     freshness_ttl_secs: 6 * HOUR,
@@ -937,6 +1132,10 @@ pub const NOTICES: PageSpec<NoticesData> = PageSpec {
 pub const EXAM_SCHEDULE: PageSpec<ExamScheduleData> = PageSpec {
     name: exam_schedule::PAGE,
     args: &[],
+    // Dashboard Exam Time Table widget (verified shape). The menu
+    // also carries Academic > Student Related > Exam Time Table and
+    // Examination > Student Related > Student Exam TimeTable; their
+    // page shapes are unverified, so the widget stays primary.
     nav: NavSpec::dashboard("Exam Time Table"),
     cache_file: "exam_schedule.json",
     freshness_ttl_secs: DAY,
@@ -959,7 +1158,7 @@ pub const EXAM_SCHEDULE: PageSpec<ExamScheduleData> = PageSpec {
 pub const EXAM_REGISTRATION: PageSpec<ExamRegistrationData> = PageSpec {
     name: exam_registration::PAGE,
     args: &[],
-    nav: NavSpec::menu("Examination", "EXAM REGISTRATION"),
+    nav: NavSpec::menu("Examination", "Student Related", "EXAM REGISTRATION"),
     cache_file: "exam_registration.json",
     freshness_ttl_secs: DAY,
     schema_version: SCHEMA_VERSION,
@@ -981,7 +1180,9 @@ pub const EXAM_REGISTRATION: PageSpec<ExamRegistrationData> = PageSpec {
 pub const ADMIT_CARD: PageSpec<AdmitCardData> = PageSpec {
     name: admit_card::PAGE,
     args: &[],
-    nav: NavSpec::menu("Examination", "Admit Card"),
+    // Real label is all-caps ADMIT CARD (Examination > Student
+    // Related); "Admit Card" was the earlier recon spelling.
+    nav: NavSpec::menu("Examination", "Student Related", "ADMIT CARD"),
     cache_file: "admit_card.json",
     freshness_ttl_secs: DAY,
     schema_version: SCHEMA_VERSION,
@@ -1004,7 +1205,12 @@ pub const ADMIT_CARD: PageSpec<AdmitCardData> = PageSpec {
 pub const PROFILE: PageSpec<StudentProfile> = PageSpec {
     name: profile::PAGE,
     args: &[],
-    nav: NavSpec::menu("Academic", "Student Information"),
+    // FLAGGED remap: there is no `Student Information` menu item in
+    // the real menu. Identity fields live on Student Complete
+    // Detail → Personal Details tab; that tab's exact field shape
+    // for this parser is unverified, so the route is real but the
+    // extraction still needs a captured page before it is trusted.
+    nav: NavSpec::tab("Personal Details"),
     cache_file: "profile.json",
     freshness_ttl_secs: 7 * DAY,
     schema_version: SCHEMA_VERSION,
@@ -1029,8 +1235,11 @@ pub const PROFILE: PageSpec<StudentProfile> = PageSpec {
 pub const STUDENT_DETAIL: PageSpec<StudentDetailData> = PageSpec {
     name: student_detail::PAGE,
     args: &[],
-    // Covers the Student Info / Personal / Address / Qualification tabs.
-    nav: NavSpec::tab("Student Info"),
+    // Covers the identity tabs (Personal Details primary; Parents
+    // Details / Address Details / Previous Education / Educational
+    // Gap feed the same sections). `Student Info` was an invented
+    // tab name; the real first tab is Personal Details.
+    nav: NavSpec::tab("Personal Details"),
     cache_file: "student_detail.json",
     freshness_ttl_secs: 7 * DAY,
     schema_version: SCHEMA_VERSION,
@@ -1045,6 +1254,9 @@ pub const STUDENT_DETAIL: PageSpec<StudentDetailData> = PageSpec {
 pub const COURSE_REGISTERED: PageSpec<CourseRegisteredData> = PageSpec {
     name: course_registered::PAGE,
     args: &[],
+    // Course Registered tab (read list). Student Course
+    // Registration / Student Elective Registration menu items are
+    // the registration actions, not this read page.
     nav: NavSpec::tab("Course Registered"),
     cache_file: "course_registered.json",
     freshness_ttl_secs: DAY,
@@ -1067,6 +1279,10 @@ pub const COURSE_REGISTERED: PageSpec<CourseRegisteredData> = PageSpec {
                 && c.course_type.as_ref().is_none_or(|t| blank(t.label()))
                 && opt_blank(c.session.as_ref())
                 && opt_blank(c.semester.as_ref())
+                && opt_blank(c.section.as_ref())
+                && opt_blank(c.course_status.as_ref())
+                && opt_blank(c.exam_type.as_ref())
+                && opt_blank(c.registration_type.as_ref())
         })
     },
 };
@@ -1074,7 +1290,12 @@ pub const COURSE_REGISTERED: PageSpec<CourseRegisteredData> = PageSpec {
 pub const OD_RECORDS: PageSpec<OdRecordsData> = PageSpec {
     name: od_records::PAGE,
     args: &[],
-    nav: NavSpec::menu("Academic", "OD Apply"),
+    // Academic > Attendance Management > OD Apply by Student is
+    // only this OD form (real check 22 Dec 2026); attendance data
+    // itself lives on the Student Complete Detail → Attendance
+    // Details tab. Read side only: submitting the form is a
+    // separate user-confirmed action, never a sync step.
+    nav: NavSpec::menu("Academic", "Attendance Management", "OD Apply by Student"),
     cache_file: "od_records.json",
     freshness_ttl_secs: 6 * HOUR,
     schema_version: SCHEMA_VERSION,
@@ -1097,7 +1318,7 @@ pub const OD_RECORDS: PageSpec<OdRecordsData> = PageSpec {
 pub const PLACEMENT: PageSpec<PlacementData> = PageSpec {
     name: placement::PAGE,
     args: &[],
-    nav: NavSpec::dashboard("Placement Scheduled"),
+    nav: NavSpec::dashboard("Placement Details"),
     cache_file: "placement.json",
     freshness_ttl_secs: DAY,
     schema_version: SCHEMA_VERSION,
@@ -1119,7 +1340,7 @@ pub const PLACEMENT: PageSpec<PlacementData> = PageSpec {
 pub const HOLIDAYS: PageSpec<HolidaysData> = PageSpec {
     name: holidays::PAGE,
     args: &[],
-    nav: NavSpec::dashboard("Holiday List"),
+    nav: NavSpec::dashboard("Holiday Details"),
     cache_file: "holidays.json",
     freshness_ttl_secs: 7 * DAY,
     schema_version: SCHEMA_VERSION,
@@ -1137,6 +1358,10 @@ pub const HOLIDAYS: PageSpec<HolidaysData> = PageSpec {
 pub const ASSIGNMENTS: PageSpec<AssignmentsData> = PageSpec {
     name: assignments::PAGE,
     args: &[],
+    // Dashboard Assignments widget (count). Academic > Student
+    // Related > Assignment Upload (write) and > Assignment Marks
+    // (new real route, shape unverified) are separate menu pages,
+    // not this widget.
     nav: NavSpec::dashboard("Assignments"),
     cache_file: "assignments.json",
     freshness_ttl_secs: 6 * HOUR,
@@ -1170,7 +1395,11 @@ pub const MENTOR: PageSpec<MentorData> = PageSpec {
 pub const FEEDBACK: PageSpec<FeedbackData> = PageSpec {
     name: feedback::PAGE,
     args: &[],
-    nav: NavSpec::menu("Academic", "Student Feedback Form"),
+    // Academic > FeedBack > Feedback Submission (real label/path;
+    // `Student Feedback Form` does not exist). Academic > Student
+    // Related > Student Course Feedback is a distinct menu item
+    // whose shape is unverified — not assumed to be this page.
+    nav: NavSpec::menu("Academic", "FeedBack", "Feedback Submission"),
     cache_file: "feedback.json",
     freshness_ttl_secs: DAY,
     schema_version: SCHEMA_VERSION,
@@ -1184,7 +1413,10 @@ pub const FEEDBACK: PageSpec<FeedbackData> = PageSpec {
 pub const GRIEVANCE_HISTORY: PageSpec<GrievanceData> = PageSpec {
     name: grievance_history::PAGE,
     args: &[],
-    nav: NavSpec::menu("Administration", "Grievance Redressal"),
+    // Administration > Grievance Redressal > Transaction: the leaf
+    // item is `Transaction`; `Grievance Redressal` is the
+    // subsection heading, never resolved itself.
+    nav: NavSpec::menu("Administration", "Grievance Redressal", "Transaction"),
     cache_file: "grievance_history.json",
     freshness_ttl_secs: DAY,
     schema_version: SCHEMA_VERSION,
@@ -1195,30 +1427,48 @@ pub const GRIEVANCE_HISTORY: PageSpec<GrievanceData> = PageSpec {
     is_empty: |d| d.history.iter().all(|r| r.is_empty()),
 };
 
+/// FLAGGED — no real route. The real Student Complete Detail tabs
+/// (22 Dec 2026) have no `Disciplinary` tab and no menu item carries
+/// it. Disabled rather than repointed on a guess; not listed in
+/// [`each`]. Name/cache file kept for cache stability.
 pub const DISCIPLINARY: PageSpec<DisciplinaryData> = PageSpec {
     name: disciplinary::PAGE,
     args: &[],
-    nav: NavSpec::tab("Disciplinary"),
+    nav: NavSpec::disabled(),
     cache_file: "disciplinary.json",
     freshness_ttl_secs: 7 * DAY,
     schema_version: SCHEMA_VERSION,
     term_scoped: true,
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
-    build_request: |_| recon_pending(disciplinary::PAGE),
+    build_request: |_| {
+        Err(ErpError::ConfigurationError(
+            "disciplinary is disabled: no Disciplinary tab/menu in the real ERP".to_string(),
+        ))
+    },
     parse: disciplinary::parse_disciplinary,
     is_empty: |d| d.rows.iter().all(|r| r.is_empty()),
 };
 
+/// FLAGGED — no real route. The real Student Complete Detail tabs
+/// have no `Revaluation Details` tab and the real Examination menu
+/// (EXAM REGISTRATION | ADMIT CARD | Download Grade Card |
+/// Improvement Exam Registration | Student Exam TimeTable) has no
+/// revaluation item. Disabled rather than invented; not listed in
+/// [`each`]. Name/cache file kept for cache stability.
 pub const REVALUATION_DETAILS: PageSpec<RevaluationData> = PageSpec {
     name: revaluation_details::PAGE,
     args: &[],
-    nav: NavSpec::tab("Revaluation Details"),
+    nav: NavSpec::disabled(),
     cache_file: "revaluation_details.json",
     freshness_ttl_secs: DAY,
     schema_version: SCHEMA_VERSION,
     term_scoped: true,
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
-    build_request: |_| recon_pending(revaluation_details::PAGE),
+    build_request: |_| {
+        Err(ErpError::ConfigurationError(
+            "revaluation_details is disabled: no revaluation tab/menu in the real ERP".to_string(),
+        ))
+    },
     parse: revaluation_details::parse_revaluation_details,
     is_empty: |d| d.rows.iter().all(|r| r.is_empty()),
 };
@@ -1248,6 +1498,12 @@ mod tests {
             "PAYMENT  ONLINE  HOSTEL",
             "Payment",
             "Payment History",
+            // Real-menu payment item with no payment/pay word.
+            "Apply for Exam Fees",
+            "Apply For Exam Fee",
+            "Exam Fees Apply",
+            "apply-for-exam-fees",
+            "APPLY  FOR  EXAM  FEES.",
             // Verb forms carry no "payment" substring.
             "Pay Online",
             "Online Pay",
@@ -1276,6 +1532,25 @@ mod tests {
         for label in [
             "Student Complete Detail",
             "Fees Details",
+            // Real navigable labels that share words with the
+            // excluded payment items must stay navigable.
+            "My Time Table",
+            "Apply for Bonafide Certificate",
+            "Assignment Upload",
+            "Student Attendance Details",
+            "Apply for Scholarship",
+            "Scholarship Registration",
+            "Student Course Registration",
+            "Student Course Feedback",
+            "Apply for Branch Change",
+            "Assignment Marks",
+            "Hostel Leave Apply",
+            "Feedback Submission",
+            "OD Apply by Student",
+            "EXAM REGISTRATION",
+            "ADMIT CARD",
+            "Download Grade Card",
+            "Transaction",
             "Payroll",
             "Payable",
             "Payroll2026",
@@ -1400,6 +1675,7 @@ mod tests {
                 courses: Vec::new(),
                 sgpa: Some(sgpa),
                 cgpa: None,
+                summaries: Vec::new(),
                 fetched_at_unix: 0,
             }));
         }
@@ -1409,6 +1685,7 @@ mod tests {
             courses: Vec::new(),
             sgpa: Some(8.5),
             cgpa: None,
+            summaries: Vec::new(),
             fetched_at_unix: 0,
         }));
         // The same impossible-figure guard covers course/component
@@ -1428,6 +1705,7 @@ mod tests {
             }],
             sgpa: None,
             cgpa: None,
+            summaries: Vec::new(),
             fetched_at_unix: 0,
         }));
         assert!(INTERNAL_MARKS_DETAIL.is_empty(&InternalMarksDetailData {
@@ -1454,6 +1732,10 @@ mod tests {
                 course_type: Some(CourseType::Other(" ".into())),
                 session: None,
                 semester: None,
+                section: None,
+                course_status: None,
+                exam_type: None,
+                registration_type: None,
             }],
             registration_slip_available: false,
             fetched_at_unix: 0,

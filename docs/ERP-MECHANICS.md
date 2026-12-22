@@ -15,7 +15,7 @@ encoding verified columns, not real pages.
 PLAN §4d).** The Online Payment / Online Payment Hostel pages exist in
 the ERP [V] but are **OUT OF SCOPE — not parsed, not navigated to, not
 captured**: no HDFC gateway, no pay button, no payment WebView, in app
-or MCP. Fees are read-only display (total/paid/balance/due/
+or MCP. Fees are read-only display (applied/paid/excess/outstanding/
 instalments/fine as printed on read-only fee pages). Where this file
 records payment-page facts, they are recon history only, marked out of
 scope; the `hostel_fees` spec as routed via Online Payment Hostel is
@@ -101,9 +101,10 @@ Details · Internal Marks · Mentor-Mentee.
 [V] Column-level facts: attendance subject table (Code clickable, Name,
 Type Theory/Lab, Total, Present, Absent, OD, %; summary boxes
 Total/Present/Absent/OD/%) with a date-wise popup (Date, Slot+type, Status
-**PRESENT/ABSENT/OD**); internal marks course table + component popup
-(Assessment Type, Obtained, Max); fees (Year, Semester, Category, Total,
-Paid, Balance, Concession, Refund, Total Due); instalments with due
+**PRESENT/ABSENT/OD**); internal marks course table (obtained only, no maximum printed —
+22 Dec 2026 real check) + component popup (Assessment Type,
+Obtained, Max); fees (Applied, Paid, Excess, Outstanding Amount —
+no Total/Paid/Balance summary); instalments with due
 date/fine/payable were seen in the Online Payment area and hostel fees
 are a separate ledger — but the Online Payment pages are **OUT OF
 SCOPE** (no payment in app, PLAN §4d), so whether instalments/fine and

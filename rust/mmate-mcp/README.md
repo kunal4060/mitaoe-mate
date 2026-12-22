@@ -1,14 +1,21 @@
-# mmate-mcp — MITAOE Mate MCP server (skeleton)
+# mmate-mcp — MITAOE Mate MCP server
 
 Local-stdio MCP server per `docs/PLAN.md` §4e (E25): a second consumer of
 the same Rust core as the phone app, not a second data layer.
 
-**Status: skeleton.** The 14 read-only tools, consent gate, freshness
-stamps and error taxonomy are built and tested against an invented-data
-mock core whose payload shapes mirror the `erp-proto` parser types
-field for field (see alignment table below). The real core wires in only after its parsers are verified
-against the real ERP (§4e phase placement) — building tools over
-unverified parsers would export wrong numbers with false confidence.
+**Status: real cache-backed core + labelled mock.** The 14 read-only
+tools, consent gate, freshness stamps and error taxonomy run over two
+`CoreData` implementations: `CacheCore`, which reads the `erp_bridge`
+envelope files the app already synced (`<data-dir>/erp-pages/real/…`,
+decoded against the `erp-proto` page registry — names, cache paths,
+schema versions and TTLs are never re-literalised here), and
+`MockCore`, invented demo data served only behind `--demo`. A page
+with no usable envelope (not synced, corrupt, wrong page/schema/term,
+unreadable, or term-scoped with no term configured) is a structured
+`cache_unavailable` error — never mock data, an empty list or zeroed
+numbers. How fresh/complete the underlying ERP sync is remains the
+app's Phase F/G work; this server only ever reports what the cache
+stamps prove, flagged stale past each page's registry TTL.
 
 ## Hard rules baked in
 
@@ -16,9 +23,14 @@ unverified parsers would export wrong numbers with false confidence.
   balances only — no pay action, payment link or gateway field.
 - **No write tools yet.** `apply_od` / `submit_grievance` are a later
   phase (§9P), off by default, separate consent scope, two-step confirm.
+  Filesystem access is read-only by construction (clippy bans the
+  write spellings; cache reads are capped `File` reads).
 - **No network, no credentials, no hosting.** Dependencies are
-  `serde`/`serde_json` only; there is no HTTP client in this crate.
-  Hosted remote is decision gate **D3** (undecided) and is not built.
+  `serde`/`serde_json` plus sans-I/O `erp-proto` (registry, payload
+  types, stamp, term key only); there is no HTTP client, login,
+  captcha or credential store reachable from any tool. Hosted
+  remote is decision gate **D3** (undecided, flag-only) and is not
+  built.
 - **Consent gate, deny-by-default** (§4e): per-client, revocable (one
   student per server process; the client name is a self-asserted label
   for the student's own local client, bound at first `initialize` —
@@ -27,15 +39,22 @@ unverified parsers would export wrong numbers with false confidence.
   a shared anonymous id — not authentication). Grant/revoke/check
   canonicalise the name exactly as `initialize` binds it. The binary denies every tool call unless run with
   `--demo`, which grants demo consent to read the mock data.
-- **Honesty envelope:** a mock core is disclosed in the `initialize`
-  instructions (`DEMO MODE: … invented mock data, not ERP data`)
-  before the first tool call, and every result carries a freshness stamp
-  (`erp`/`cache`/`mock`, fetch time, age, stale flag). Stale data is
-  returned flagged; session-expired and parser-drift are structured
-  errors (`kind`/`message`/`retryable`/`action`), never empty or
-  zeroed data. `profile` is redacted; timetable is code-only (no
-  invented faculty/room); attendance carries no skip verdict until the
-  75% rule is sourced; results stay empty until the ERP posts them.
+- **Honesty envelope:** a mock/demo core is disclosed in the
+  `initialize` instructions (`DEMO MODE: … invented mock data, not
+  ERP data`) before the first tool call, and every result carries a
+  freshness stamp (`cache`/`mock`, fetch time, age, stale flag; a
+  merged answer stamps its oldest input and is stale if any part
+  is). Stale data is returned flagged; session-expired, parser-drift
+  and cache-unavailable are structured errors
+  (`kind`/`message`/`retryable`/`action`), never empty or zeroed
+  data. Output is whitelist-built from the typed payloads:
+  `profile` is redacted, notice attachment URLs are always withheld,
+  timetable is code-only (no invented faculty/room, even from a
+  tampered cache), attendance carries no skip verdict until the 75%
+  rule is sourced, results stay empty until the ERP posts them, and
+  `today_classes` prefers today's (IST) dashboard widget — including
+  its honest holiday empty — else derives from the weekly grid and
+  says so.
 - **Audit stub:** every tool-call attempt is recorded in memory
   (client, tool, outcome — never payloads or credentials), including
   refused ones: unknown/guessed payment tool names, calls before
@@ -69,14 +88,18 @@ keys (e.g. a `pay` beside `arguments`) and unknown envelope keys
 (a `pay` beside `method`) are rejected, not ignored
 (`_meta` in params is the one always-allowed extra).
 
-## Mock shape alignment (`erp-proto`)
+## Shape alignment (`erp-proto`)
 
-This crate deliberately does not depend on `erp-proto` (JSON-only
-dependencies; no credential-adjacent code in the skeleton), so mock
-payloads mirror its parser types by field name, pinned by exact
-key-set tests in `tests/mock_alignment.rs`. Enum spellings match
+The cache core decodes the typed `erp-proto` payloads and re-emits
+them whitelist-built in the shapes below; the mock mirrors the same
+field names, pinned by exact key-set tests in
+`tests/mock_alignment.rs`, and the cache path is covered end to end
+over seeded envelopes in `tests/cache_core.rs`. Enum spellings match
 `erp-proto`'s serde forms (`"Theory"`, `"Mon"`, `"Present"`,
-`"Academic"`, `"Regular"`).
+`"Academic"`, `"Regular"`); `Other(String)` course/registration
+kinds normalise to their printed label string, and `f32` figures
+round to 4 decimal places (the ERP prints 79.2, not
+79.19999694824219).
 
 | Tool | `erp-proto` type mirrored |
 |---|---|
@@ -96,10 +119,14 @@ key-set tests in `tests/mock_alignment.rs`. Enum spellings match
 | `holidays` | `HolidaysData` / `Holiday` |
 
 Deliberate divergences, and only these: `demo: true` and `note`-style
-honesty extras are MCP-envelope fields (a real core must not emit
-`demo`); `fetched_at_unix` lives only in the freshness envelope,
-never duplicated or faked inside `data`; aggregate wrappers above
-where one tool merges ERP pages; `profile` redaction.
+honesty extras are MCP-envelope fields (the real namespace never
+emits `demo`; the demo namespace must); `fetched_at_unix` lives only
+in the freshness envelope, never duplicated or faked inside `data`;
+aggregate wrappers above where one tool merges ERP pages; `profile`
+redaction; notice attachment `url` always null and admit-card
+`extra` dropped (unverified columns never leave through MCP);
+exam-registration `extra` kept except credential/payment-shaped
+labels.
 
 ## Hostile-input contract
 
@@ -125,14 +152,28 @@ session intact. Coverage: `tests/hostile_inputs.rs`,
 ## Run
 
 ```sh
+# Real data: read the app's synced cache, grant one named client.
+cargo run -- --cache-dir <app-data-dir> \
+             --session 2026-27 --semester "Sem 5" \
+             --allow-client claude-code
 cargo run -- --demo   # mock data, demo consent
-cargo run             # consent gate denies all tool calls
+cargo run             # no cache configured; consent gate denies all
 cargo test
 ```
+
+`--cache-dir` is the app data folder containing `erp-pages/`;
+`--session`/`--semester` name the current term (labels only, never
+credentials) and may be omitted, in which case term-scoped pages
+report `cache_unavailable` while global pages still read.
+`--demo-namespace` beside `--cache-dir` serves the fictional demo
+mirror through the real read path, disclosed as demo mode. Argument
+parsing is exact-shape: `--demo` combined with anything, repeated
+singleton flags, missing or flag-shaped values are usage errors.
 
 Stdout is the newline-delimited JSON-RPC channel; logs go to stderr.
 
 Workspace member (like `../erp-proto`); CI also checks it in isolation.
-When the real core lands, implement `core::CoreData` over
-`erp-proto`/`erp-client`/`erp-analytics`/`mmate-core` with the same
-cache/TTL, drift and auth-safety rules as the app.
+The cache reader mirrors `vmate-core`'s `erp_bridge::cache_io` layout
+and envelope rules as a reader only — if that format changes, this
+crate must change with it (a drifted reader reports
+`cache_unavailable`, never wrong numbers).

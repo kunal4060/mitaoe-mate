@@ -386,6 +386,8 @@ pub(crate) fn page_label(page: &PageId) -> &'static str {
         PageId::Biometric => "biometric",
         PageId::CoursePage => "course page",
         PageId::CoursePageCourse { .. } => "course",
+        PageId::Fees => "fees",
+        PageId::Notices => "notices",
     }
 }
 

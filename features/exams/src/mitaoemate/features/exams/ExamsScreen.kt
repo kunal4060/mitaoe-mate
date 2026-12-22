@@ -14,8 +14,10 @@ import kotlinx.coroutines.launch
 import mitaoemate.core.Exams
 import mitaoemate.core.PageId
 import mitaoemate.core.examPaperDone
+import mitaoemate.data.AppStore
 import mitaoemate.data.Settings
 import mitaoemate.data.clockMs
+import mitaoemate.data.demo
 import mitaoemate.data.istDay
 import mitaoemate.data.istMinute
 import mitaoemate.data.rememberPage
@@ -49,6 +51,14 @@ fun ExamsScreen() {
     var expanded by rememberSaveable(viewed, SemesterChoice.selected) { mutableStateOf(listOf<String>()) }
     Column(Modifier.fillMaxSize()) {
         DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
+        // Improvement Exam Registration write seam: demo disabled
+        // unconditionally, and no FFI gateway is wired yet, so the
+        // entry renders disabled (ImprovementExamSeam.kt).
+        ImprovementExamEntry(
+            demo = AppStore.view.account.demo,
+            gateway = null,
+            onOpen = {},
+        )
         SemesterPicker(viewed.ifEmpty { SemesterChoice.selected.orEmpty() }, "exams") { id ->
             viewed = id.takeIf { it != SemesterChoice.selected }.orEmpty()
         }

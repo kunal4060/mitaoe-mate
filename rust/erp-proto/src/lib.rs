@@ -45,12 +45,19 @@
 
 pub mod auth;
 pub mod cache_guard;
-/// Auto-captcha solver prep: trait + policy + preprocessing helpers.
-/// NOT enabled, NOT wired — manual captcha is the only flow until
-/// Kunal explicitly approves (see `docs/CAPTCHA-AUTO-SOLVE-PREP.md`).
+/// Auto-captcha solver: trait + policy + template-classifier pipeline.
+/// Activated by Kunal 22 Dec 2026 (08:20 IST) and wired into
+/// [`login_flow`], but not yet calibrated — no labelled ERP captcha
+/// sample exists, so the shipped solver declines and manual entry is
+/// the fallback for every challenge until measured accuracy meets
+/// the enable bar (see `docs/CAPTCHA-AUTO-SOLVE-PREP.md`).
 pub mod captcha_solver;
 pub mod error;
 pub mod http;
+/// Phase F login flow, captcha leg: solver runs first on each
+/// challenge, manual fallback always, submission only through
+/// [`auth::AttemptGate`] on the student's tap.
+pub mod login_flow;
 pub mod pagespec;
 pub mod parsers;
 pub mod term;

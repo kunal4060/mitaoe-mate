@@ -420,8 +420,8 @@ fn renamed_or_corrupted_columns_fail_loudly() {
         fees::parse_fees(
             &mutate(
                 fees_fixture,
-                "data-balance-paise=\"5500000\"",
-                "data-balance-paise=\"55,00,000\"",
+                "data-outstanding-paise=\"5500000\"",
+                "data-outstanding-paise=\"55,00,000\"",
             ),
             NOW,
         ),
@@ -716,9 +716,19 @@ fn registry_declares_schema_term_scope_and_empty_policy() {
     }
     let mut collect = Collect(Vec::new());
     pagespec::each(&mut collect);
-    assert_eq!(collect.0.len(), 25);
+    // 22 active pages: hostel_fees/marks_details/disciplinary/
+    // revaluation_details are disabled and never visited.
+    assert_eq!(collect.0.len(), 22);
     for (name, _, _, schema) in &collect.0 {
-        assert_eq!(*schema, pagespec::SCHEMA_VERSION, "{name} schema version");
+        // Fees/internal-marks payloads changed at the 22 Dec 2026 real
+        // check (Applied/Paid/Excess/Outstanding; course obtained), so
+        // those pages bump one version and old caches refetch.
+        let expected = if matches!(*name, "fees" | "internal_marks") {
+            pagespec::SCHEMA_VERSION + 1
+        } else {
+            pagespec::SCHEMA_VERSION
+        };
+        assert_eq!(*schema, expected, "{name} schema version");
     }
     let lookup = |name: &str| {
         collect
@@ -729,10 +739,12 @@ fn registry_declares_schema_term_scope_and_empty_policy() {
             .unwrap_or_else(|| panic!("{name} in registry"))
     };
     // Recon-empty pages are legitimately empty; core pages are not.
-    for name in ["results", "marks_details", "admit_card", "disciplinary"] {
+    // Timetable joined the legitimate-empty set at the 22 Dec 2026
+    // real check (dashboard widgets headers-only, no Time Table menu).
+    for name in ["results", "admit_card", "timetable"] {
         assert_eq!(lookup(name).1, EmptyPolicy::LegitimatelyEmpty, "{name}");
     }
-    for name in ["attendance", "timetable", "profile", "course_registered"] {
+    for name in ["attendance", "profile", "course_registered"] {
         assert_eq!(lookup(name).1, EmptyPolicy::ExpectedNonEmpty, "{name}");
     }
     // Term-scoped vs global split (module docs in pagespec).
@@ -893,7 +905,7 @@ fn od_maths_consistent_with_fixture_percents() {
         PercentConsistency::ConsistentWith(OdRule::PresentOnly)
     );
     let with_od = &data.courses[0];
-    assert_eq!(with_od.classes_od, 1);
+    assert_eq!(with_od.classes_od, Some(1));
     assert_eq!(
         with_od.percent_consistency(),
         PercentConsistency::ConsistentWith(OdRule::PresentOnly)
@@ -943,7 +955,10 @@ fn cross_page_fixture_consistency() {
         assignments::parse_assignments(include_str!("../fixtures/assignments.html"), NOW)
             .expect("assignments");
     assert_eq!(assignments_data.count, dashboard_data.assignments_count);
-    // Internal marks course table covers the same courses as attendance.
+    // Internal marks does NOT cover the same courses as attendance
+    // (real check 22 Dec 2026: extra theory subjects there, lab
+    // subjects here) — the join is per full digit+T/L code, and a
+    // theory/lab twin pair stays two distinct courses.
     let marks =
         internal_marks::parse_internal_marks(include_str!("../fixtures/internal_marks.html"), NOW)
             .expect("internal marks");
@@ -952,12 +967,15 @@ fn cross_page_fixture_consistency() {
         .iter()
         .map(|c| c.course_code.as_str())
         .collect();
-    let attendance_codes: Vec<&str> = attendance_data
-        .courses
-        .iter()
-        .map(|c| c.course_code.as_str())
-        .collect();
-    assert_eq!(mark_codes, attendance_codes);
+    assert_eq!(mark_codes, ["2301301T", "2301302T", "2301301L"]);
+    assert!(
+        mark_codes.iter().all(|code| {
+            code.len() > 1
+                && code[..code.len() - 1].chars().all(|c| c.is_ascii_digit())
+                && matches!(code.chars().last(), Some('T' | 'L'))
+        }),
+        "digit+T/L code shape: {mark_codes:?}"
+    );
     // Backlog exam course is flagged backlog in Course Registered.
     let registered = course_registered::parse_course_registered(
         include_str!("../fixtures/course_registered.html"),

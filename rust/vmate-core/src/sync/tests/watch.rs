@@ -1126,3 +1126,30 @@ fn superseded_driver_does_not_overwrite_newer_refresh_or_data() {
     );
     watch.stop();
 }
+
+#[test]
+fn erp_fees_and_notices_have_no_watch_row_yet() {
+    // FFI increment: PageId/PageContent carry fees/notices, but no
+    // cache/fetch row reads the bridge envelopes yet. The watch must
+    // read nothing and refuse the fetch by name — never mock data,
+    // never a legacy-shaped stand-in.
+    let clock = ManualClock::default();
+    let (core, _vtop) = signed_in("erp-unwired", &clock);
+    for page in [PageId::Fees, PageId::Notices] {
+        assert!(super::row(&page).is_none(), "{page:?}");
+        assert!(super::cached_with_content(&page, &core, "f", "").is_none());
+        let err = block_on(super::fetch_with_content(
+            page.clone(),
+            core.clone(),
+            "f".into(),
+            String::new(),
+        ))
+        .unwrap_err();
+        assert_eq!(
+            err,
+            CoreError::Other {
+                reason: format!("page not wired yet: {}", page.name()),
+            }
+        );
+    }
+}

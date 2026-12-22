@@ -3,7 +3,11 @@
 //! Recon (21 Dec 2026, `docs/ERP-DATA-LAYER.md`) found the tab
 //! **empty** and its schema unverified ("Result Details and Marks
 //! Details were empty"), so rows are generic label/value pairs and an
-//! empty list is legitimate. These tests pin the distinction that
+//! empty list is legitimate. Extraction anchors generically on a
+//! real HTML table header naming a subject-grain and a marks-grain
+//! column (every printed column kept verbatim as a field), with the
+//! mock fixture format as fallback when no such header exists.
+//! These tests pin the distinction that
 //! matters for the cache guard: a recognised layout with no rows is
 //! `Ok(empty)`, while an unrecognised or drifted body is a typed
 //! [`ErpError::UnrecognisedLayout`] naming the page — never a panic,
@@ -469,4 +473,248 @@ fn parsed_payload_round_trips_and_status_is_recomputed() {
     let back: MarksDetailsData = serde_json::from_str(forged).expect("forged cache reads");
     assert_eq!(back.rows[0].status.as_deref(), Some("Published"));
     assert_eq!(back.semester.as_deref(), Some("Sem 5"));
+}
+
+// ---------------------------------------------------------------------------
+// Real HTML table shape (generic header anchor, mock fallback).
+// All values invented; no real student data.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn real_table_anchors_on_header_text_and_keeps_every_column_verbatim() {
+    // ASP.NET-grid shape: layout chrome around the grid, columns in
+    // an order no position-based parser could assume, an unknown
+    // extra column, and a Status column lifted AND kept.
+    let html = r#"<html><body><div class="tab"><h3>Marks Details</h3>
+        <table id="ctl00_grid"><thead><tr>
+        <th>Sr. No.</th><th>Status</th><th>Subject Name</th>
+        <th>Marks Obtained</th><th>Max Marks</th><th>Grade</th>
+        </tr></thead><tbody>
+        <tr><td>1</td><td>Published</td><td>Mock Maths</td>
+        <td>085</td><td>100</td><td>A+</td></tr>
+        <tr><td>2</td><td>Withheld</td><td>Mock Physics &amp; Lab</td>
+        <td>AB</td><td>100</td><td>-</td></tr>
+        </tbody></table></div></body></html>"#;
+    let data = parse_marks_details(html, NOW).expect("real table parses");
+    // Real tab prints no trustworthy term labels: never invented.
+    assert_eq!(data.semester, None);
+    assert_eq!(data.session, None);
+    assert_eq!(data.fetched_at_unix, NOW);
+    assert_eq!(data.rows.len(), 2);
+    assert!(!pagespec::MARKS_DETAILS.is_empty(&data));
+
+    let first = &data.rows[0];
+    assert_eq!(first.status.as_deref(), Some("Published"));
+    assert_eq!(first.fields.len(), 6);
+    assert_eq!(first.fields[0].label, "Sr. No.");
+    assert_eq!(first.get("subject name"), Some("Mock Maths"));
+    // Verbatim: no coercion of 085, no invented total/percent.
+    assert_eq!(first.get("Marks Obtained"), Some("085"));
+    assert_eq!(first.get("Max Marks"), Some("100"));
+    assert_eq!(first.get("Grade"), Some("A+"));
+    assert_eq!(first.get("Status"), Some("Published"));
+    assert_eq!(data.rows[1].status.as_deref(), Some("Withheld"));
+    assert_eq!(data.rows[1].get("Subject Name"), Some("Mock Physics & Lab"));
+    assert_eq!(data.rows[1].get("Marks Obtained"), Some("AB"));
+}
+
+#[test]
+fn real_header_anchor_variants_and_assessment_grain() {
+    // Course-code grain, punctuation/case/spacing variants, a
+    // %-only marks column, td (not th) header cells, nested markup
+    // and &nbsp; in labels/values.
+    let html = "<table><tr><td>COURSE&nbsp;CODE</td><td><span>Course</span></td>\
+                <td>%</td><td>Result</td></tr>\
+                <tr><td>MOCK101</td><td>Mock&nbsp; Maths</td><td>85%</td><td>Pass</td></tr></table>";
+    let data = parse_marks_details(html, NOW).expect("course/% header anchors");
+    assert_eq!(data.rows.len(), 1);
+    assert_eq!(data.rows[0].get("COURSE CODE"), Some("MOCK101"));
+    assert_eq!(data.rows[0].get("%"), Some("85%"));
+    assert_eq!(data.rows[0].get("Result"), Some("Pass"));
+    assert_eq!(data.rows[0].status, None);
+
+    // Assessment grain (component rows, no subject column).
+    let html = "<table><tr><th>Assessment Type</th><th>Obtained</th><th>Max</th></tr>\
+                <tr><td>Mock IA</td><td>22</td><td>25</td></tr></table>";
+    let data = parse_marks_details(html, NOW).expect("assessment header anchors");
+    assert_eq!(data.rows[0].get("Assessment Type"), Some("Mock IA"));
+    assert_eq!(data.rows[0].get("Obtained"), Some("22"));
+}
+
+#[test]
+fn real_empty_tab_is_legitimate_only_under_recognised_header() {
+    for html in [
+        // Header only.
+        "<table><tr><th>Subject</th><th>Marks</th></tr></table>",
+        // Header plus the spanning empty-grid row.
+        "<table><tr><th>Subject</th><th>Marks</th><th>Status</th></tr>\
+         <tr><td colspan=\"3\">No records found</td></tr></table>",
+        "<table><tr><th>Subject</th><th>Marks</th></tr>\
+         <tr><td colspan=\"2\">Marks not available</td></tr></table>",
+    ] {
+        let data = parse_marks_details(html, NOW).expect("recognised empty parses");
+        assert!(data.rows.is_empty(), "{html}");
+        assert_eq!(data.semester, None);
+        assert!(pagespec::MARKS_DETAILS.is_empty(&data));
+    }
+}
+
+#[test]
+fn tables_without_both_anchor_grains_are_not_marks() {
+    // No anchor anywhere -> mock fallback -> unrecognised layout,
+    // never the other widget's rows filed as marks.
+    for html in [
+        // Subject grain only.
+        "<table><tr><th>Subject</th><th>Faculty</th></tr>\
+         <tr><td>Mock Maths</td><td>Mock Prof</td></tr></table>",
+        // Marks grain only.
+        "<table><tr><th>Marks</th><th>Max Marks</th></tr>\
+         <tr><td>85</td><td>100</td></tr></table>",
+        // Attendance shape: Course + Total never anchors.
+        "<table><tr><th>Course Code</th><th>Course Name</th><th>Total</th><th>Present</th></tr>\
+         <tr><td>MOCK101</td><td>Mock Maths</td><td>40</td><td>36</td></tr></table>",
+        // Remarks is not Marks; Status alone is not a marks grain.
+        "<table><tr><th>Subject</th><th>Remarks</th><th>Status</th></tr>\
+         <tr><td>Mock Maths</td><td>Good</td><td>Published</td></tr></table>",
+        // Both grains crammed in one cell is one column, not a table.
+        "<table><tr><th>Subject Marks</th><th>Faculty</th></tr>\
+         <tr><td>85</td><td>Mock Prof</td></tr></table>",
+    ] {
+        assert_layout(parse_marks_details(html, NOW));
+    }
+}
+
+#[test]
+fn real_table_wins_over_mock_and_drift_never_falls_back() {
+    // Both shapes in one body: the real table is the data, mock
+    // rows/term attributes are fixture residue, not a second source.
+    let html = format!(
+        "{MARKER}<body data-mock-semester=\"Sem 5\">\
+         <table><tr><th>Subject</th><th>Marks</th></tr>\
+         <tr><td>Mock Real</td><td>85</td></tr></table>{}</body>",
+        row("Subject=Mock Fixture;Marks=99")
+    );
+    let data = parse_marks_details(&html, NOW).expect("real table parses");
+    assert_eq!(data.rows.len(), 1);
+    assert_eq!(data.rows[0].get("Subject"), Some("Mock Real"));
+    assert_eq!(data.semester, None);
+
+    // Anchored but drifted real table + perfectly good mock rows:
+    // loud drift, the mock fallback must not mask it.
+    let html = format!(
+        "{MARKER}<table><tr><th>Subject</th><th>Marks</th></tr>\
+         <tr><td>Mock Real</td></tr></table>{}",
+        row("Subject=Mock Fixture;Marks=99")
+    );
+    assert_layout(parse_marks_details(&html, NOW));
+}
+
+#[test]
+fn malformed_real_rows_are_drift_not_partial_or_blank() {
+    for html in [
+        // Width mismatch either way.
+        "<table><tr><th>Subject</th><th>Marks</th></tr><tr><td>Mock</td></tr></table>",
+        "<table><tr><th>Subject</th><th>Marks</th></tr>\
+         <tr><td>Mock</td><td>85</td><td>extra</td></tr></table>",
+        // Blank data row under the header (spacer tr with no cells
+        // is fine; a full-width blank row is a blank card).
+        "<table><tr><th>Subject</th><th>Marks</th></tr>\
+         <tr><td> </td><td>&nbsp;</td></tr></table>",
+        // One good row does not rescue a blank one after it.
+        "<table><tr><th>Subject</th><th>Marks</th></tr>\
+         <tr><td>Mock</td><td>85</td></tr><tr><td></td><td></td></tr></table>",
+        // Single-cell footnote/pager row is not a record.
+        "<table><tr><th>Subject</th><th>Marks</th></tr>\
+         <tr><td>Mock</td><td>85</td></tr>\
+         <tr><td colspan=\"2\">Page 1 of 2</td></tr></table>",
+        // Blank header label: no invented column name.
+        "<table><tr><th>Subject</th><th>Marks</th><th></th></tr>\
+         <tr><td>Mock</td><td>85</td><td>x</td></tr></table>",
+        // Control character smuggled through an entity.
+        "<table><tr><th>Subject</th><th>Marks</th></tr>\
+         <tr><td>Mock&#27;[31m</td><td>85</td></tr></table>",
+    ] {
+        assert_layout(parse_marks_details(html, NOW));
+    }
+}
+
+#[test]
+fn real_sections_repeat_headers_and_other_widgets() {
+    // Repeated identical header inside the grid is skipped; a
+    // different all-th header ends the section; a second anchored
+    // table appends with its own labels; rows after the table end
+    // never leak in.
+    let html = "<table><tr><th>Subject</th><th>Marks</th></tr>\
+                <tr><td>Mock Maths</td><td>85</td></tr>\
+                <tr><th>Subject</th><th>Marks</th></tr>\
+                <tr><td>Mock Physics</td><td>72</td></tr></table>\
+                <table><tr><th>Day</th><th>Slot</th></tr>\
+                <tr><td>Mon</td><td>1</td></tr></table>\
+                <table><tr><th>Assessment</th><th>Score</th></tr>\
+                <tr><td>Mock IA</td><td>22</td></tr></table>";
+    let data = parse_marks_details(html, NOW).expect("sections parse");
+    assert_eq!(data.rows.len(), 3);
+    assert_eq!(data.rows[0].get("Subject"), Some("Mock Maths"));
+    assert_eq!(data.rows[1].get("Subject"), Some("Mock Physics"));
+    assert_eq!(data.rows[2].get("Assessment"), Some("Mock IA"));
+    assert_eq!(data.rows[2].get("Score"), Some("22"));
+}
+
+#[test]
+fn fake_real_tables_in_comments_and_scripts_do_not_anchor() {
+    let html = "<!-- <table><tr><th>Subject</th><th>Marks</th></tr>\
+                <tr><td>Fake</td><td>99</td></tr></table> -->\
+                <script>var s = '<table><tr><th>Subject</th><th>Marks</th></tr>';</script>\
+                <table><tr><th>Subject</th><th>Marks</th></tr>\
+                <tr><td>Mock Real</td><td>85</td></tr></table>";
+    let data = parse_marks_details(html, NOW).expect("real table parses");
+    assert_eq!(data.rows.len(), 1);
+    assert_eq!(data.rows[0].get("Marks"), Some("85"));
+
+    // Only the fake table: no anchor, no mock marker -> drift.
+    let html = "<!-- <table><tr><th>Subject</th><th>Marks</th></tr></table> -->\
+                <p>Marks Details</p>";
+    assert_layout(parse_marks_details(html, NOW));
+}
+
+#[test]
+fn conflicting_real_status_columns_are_withheld() {
+    // Duplicate Status columns ride along verbatim; conflicting
+    // values withhold the lifted status, agreeing ones lift it.
+    let html = "<table><tr><th>Subject</th><th>Marks</th><th>Status</th><th>Status</th></tr>\
+                <tr><td>Mock</td><td>85</td><td>Published</td><td>Withheld</td></tr></table>";
+    let data = parse_marks_details(html, NOW).expect("duplicate status parses");
+    assert_eq!(data.rows[0].fields.len(), 4);
+    assert_eq!(data.rows[0].status, None);
+
+    let html = "<table><tr><th>Subject</th><th>Marks</th><th>Status</th><th>Status</th></tr>\
+                <tr><td>Mock</td><td>85</td><td>Published</td><td>Published</td></tr></table>";
+    let data = parse_marks_details(html, NOW).expect("agreeing status parses");
+    assert_eq!(data.rows[0].status.as_deref(), Some("Published"));
+}
+
+#[test]
+fn real_table_caps_fail_as_layout_errors_not_panics() {
+    // More data rows than the page cap.
+    let mut html = String::from("<table><tr><th>Subject</th><th>Marks</th></tr>");
+    html.push_str(&"<tr><td>Mock</td><td>85</td></tr>".repeat(10_001));
+    html.push_str("</table>");
+    assert_layout(parse_marks_details(&html, NOW));
+
+    // Header wider than the per-row cell cap: columns are never
+    // silently dropped to fit.
+    let mut html = String::from("<table><tr><th>Subject</th><th>Marks</th>");
+    for i in 0..64 {
+        html.push_str(&format!("<th>Extra {i}</th>"));
+    }
+    html.push_str("</tr></table>");
+    assert_layout(parse_marks_details(&html, NOW));
+
+    // One oversized data cell.
+    let big = "x".repeat(64 * 1024 + 1);
+    let html = format!(
+        "<table><tr><th>Subject</th><th>Marks</th></tr>\
+         <tr><td>{big}</td><td>85</td></tr></table>"
+    );
+    assert_layout(parse_marks_details(&html, NOW));
 }

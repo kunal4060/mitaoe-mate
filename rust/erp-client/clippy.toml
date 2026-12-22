@@ -1,0 +1,12 @@
+# Clippy reads only the nearest clippy.toml, hence the two print lines
+# duplicated from ../clippy.toml (keep all copies in sync).
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+
+# erp-client never reads the clock itself: callers pass `now_unix`
+# (cookie expiry, attempt gate), so tests are deterministic and the
+# host owns time. Transports own their own timeouts internally.
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "erp-client is clock-free: pass now_unix in from the caller" },
+    { path = "std::time::Instant::now", reason = "erp-client is clock-free: pass now_unix in from the caller" },
+]

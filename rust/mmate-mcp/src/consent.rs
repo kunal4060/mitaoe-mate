@@ -1,4 +1,4 @@
-//! Consent gate stub (PLAN.md section 4e).
+//! Consent gate (PLAN.md section 4e).
 //!
 //! No client reads anything until the student grants that client a scope.
 //! Consent is per-client and revocable (one student per server process:
@@ -6,11 +6,14 @@
 //! student's own local client, not authentication — which is why the
 //! server binds it at first initialize and refuses re-initialize); read
 //! and (future)
-//! write scopes are separate. This stub is an in-memory allowlist only —
-//! persistence, the grant UX and revocation plumbing belong to the real
-//! core wiring, and any hosted variant is gate D3. There is deliberately
-//! no write scope variant yet: write tools do not exist in this skeleton,
-//! and a payment scope will never exist (section 4d).
+//! write scopes are separate. The gate is an in-memory allowlist: the
+//! student grants read consent by naming clients on the binary's
+//! command line (`--allow-client`, the launch act on their own
+//! machine is the grant), revocation is restarting without the name
+//! (or [`ConsentGate::revoke`] for embedders), and any hosted variant
+//! is gate D3. There is deliberately no write scope variant yet:
+//! write tools do not exist, and a payment scope will never exist
+//! (section 4d).
 
 use std::collections::HashSet;
 

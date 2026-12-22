@@ -1,0 +1,1611 @@
+//! The ERP session client: login dance, menu navigation, page
+//! fetch, expiry detection — over a [`Transport`] seam.
+//!
+//! State machine (transport level; the full session machine is the
+//! clean core's, PHASE-F §3): `SignedOut` → (challenge fetched) →
+//! one gated POST → `Active` with an in-memory [`MenuMap`], or a
+//! typed rejection recorded on the gate. A restored jar starts
+//! `Unknown`: the first fetch resolves it to `Active` or
+//! `Expired`. Expiry (login-form bounce, 401/403) discards the
+//! menu map, keeps the jar (Remember-Me may revive it — F-D4
+//! interim) and surfaces `SessionExpired`; nothing re-logins
+//! automatically, ever (`AUTOMATIC_CREDENTIAL_REPLAY = false`).
+//!
+//! Hard rules enforced here, not by convention:
+//! - Every request URL is resolved against the origin pin before
+//!   sending; off-pin redirect hops are refused, never followed.
+//! - A login POST needs the one [`AttemptPermit`] from
+//!   [`LoginFlow::submit`] (user-initiated, cooldown/lockout
+//!   aware) and is sent exactly once; the outcome is recorded by
+//!   value exactly once, including the never-sent vs
+//!   sent-outcome-unknown distinction.
+//! - Payment menu labels never resolve (see [`crate::menu`]); a
+//!   disabled `PageSpec` (hostel fees) refuses before any request.
+//! - Discovered hrefs, form actions, hidden tokens, captcha
+//!   answers and passwords never appear in `Debug` or errors.
+
+use std::fmt;
+
+use erp_proto::auth::{AttemptPermit, FailureKind, GateRefusal, normalise_identifier};
+use erp_proto::captcha_solver::{CaptchaImage, CaptchaSolver, TemplateCaptchaSolver};
+use erp_proto::error::ErpError;
+use erp_proto::http::{
+    MAX_CAPTCHA_IMAGE_BYTES, MAX_DOWNLOAD_BODY_BYTES, MAX_RESPONSE_BODY_BYTES, Method, Request,
+    Response,
+};
+use erp_proto::login_flow::{ChallengeOutcome, LoginFlow};
+use erp_proto::pagespec::{PageSpec, Query};
+use erp_proto::parsers::profile::photo_src_live;
+
+use crate::cookies::CookieJar;
+use crate::improvement_exam::{
+    Discovered, IMPROVEMENT_MENU_PATH, ImprovementConfirmation, ImprovementExamFetch,
+    ImprovementSelection, ImprovementSubmitOutcome, InternalForm, PaymentFlag, PaymentSignal,
+    PreparedImprovementExam, ResponseClass, classify_response, discover, payment_signal,
+    validate_and_build,
+};
+use crate::login::{
+    LoginForm, LoginOutcome, classify_login_response, discover_login_form, page_has_login_form,
+};
+use crate::menu::{MenuMap, discover_anchors, resolve_anchor};
+use crate::od_apply::{
+    OdApplyError, OdApplyForm, OdApplyOutcome, OdFormSchema, OdGateOutcome, OdGateRefusal,
+    OdSubmission, OdSubmitGate, OdUnknownReason, classify_od_apply_response,
+    discover_od_apply_form,
+};
+use crate::transport::{Transport, TransportErrorKind};
+use crate::url::Origin;
+
+/// Most redirect hops followed manually (same-host GET hops only).
+const MAX_REDIRECT_HOPS: usize = 5;
+
+/// Why a client operation failed. `Erp` carries the shared
+/// taxonomy (`erp_proto::auth::classify`); `Gate` means nothing
+/// was sent; `OutcomeUnknown` means a login POST was sent but its
+/// result could not be confirmed — the gate already applied the
+/// abandon cooldown, and the student should check the ERP rather
+/// than retry blindly.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ClientError {
+    #[error(transparent)]
+    Erp(#[from] ErpError),
+    #[error("login attempt refused: {}", gate_refusal_text(.0))]
+    Gate(GateRefusal),
+    #[error(
+        "the login attempt was sent but its outcome is unknown; \
+         check the ERP before trying again"
+    )]
+    OutcomeUnknown,
+}
+
+fn gate_refusal_text(refusal: &GateRefusal) -> String {
+    match refusal {
+        GateRefusal::AttemptInFlight => "an attempt is already in flight".to_string(),
+        GateRefusal::UserActionRequired => "login attempts are always user-initiated".to_string(),
+        GateRefusal::CoolingDown { until_unix } => format!("cooling down until {until_unix}"),
+        GateRefusal::LockedOut { until_unix } => match until_unix {
+            Some(until) => format!("account locked until {until}"),
+            None => "account locked for an unknown duration".to_string(),
+        },
+    }
+}
+
+/// Transport-level session state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionState {
+    /// No identity, no usable jar.
+    SignedOut,
+    /// Restored jar, validity unknown until the first fetch.
+    Unknown,
+    /// Authenticated this process; menu map live.
+    Active,
+    /// Session known dead; caches render stale, nudge to sign in.
+    Expired,
+}
+
+/// Client configuration. The origin pin is the safety property:
+/// only the ERP origin or a loopback mock origin can exist (see
+/// [`Origin::parse`]).
+#[derive(Debug, Clone)]
+pub struct ErpClientConfig {
+    pub origin: Origin,
+    /// Path the login dance starts from. The root is the interim
+    /// default: it serves or redirects to the login page [O —
+    /// confirm at capture]; redirects are followed same-host.
+    pub login_path: String,
+}
+
+impl Default for ErpClientConfig {
+    fn default() -> Self {
+        Self {
+            origin: Origin::erp(),
+            login_path: "/".to_string(),
+        }
+    }
+}
+
+impl ErpClientConfig {
+    /// Loopback mock configuration for tests.
+    pub fn loopback(origin: Origin) -> Self {
+        Self {
+            origin,
+            login_path: "/".to_string(),
+        }
+    }
+}
+
+/// The student's own profile-photo bytes, fetched live through the
+/// origin-pinned session (see [`ErpClient::fetch_profile_photo`]).
+/// Bytes only — the src they came from is never carried, cached or
+/// logged. `Debug` shows the byte count, never the bytes.
+pub struct ProfilePhoto {
+    pub bytes: Vec<u8>,
+    pub content_type: Option<String>,
+}
+
+impl fmt::Debug for ProfilePhoto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProfilePhoto")
+            .field("bytes", &self.bytes.len())
+            .field("content_type", &self.content_type)
+            .finish()
+    }
+}
+
+/// Magic-byte sniff for the raster formats an ID photo can be. The
+/// decoder downstream is the real validator (with its dimension
+/// cap); this only keeps an HTML error page or script-bearing SVG
+/// from ever reaching avatar storage.
+fn looks_like_raster_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xD8, 0xFF]) // JPEG
+        || bytes.starts_with(b"\x89PNG\r\n\x1a\n") // PNG
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+}
+
+/// A fetched captcha challenge awaiting the student. The image is
+/// shown (and, when calibrated, pre-filled via `outcome`); the
+/// answer comes back through [`ErpClient::submit_login`]. Image
+/// bytes and form internals are redacted from `Debug`.
+pub struct LoginChallenge {
+    pub id: u64,
+    pub captcha_image: Option<Vec<u8>>,
+    pub captcha_content_type: Option<String>,
+    /// Auto pre-fill decision from `erp_proto::login_flow`:
+    /// manual today (solver uncalibrated), pre-fill only when
+    /// measured accuracy meets the enable bar. Either way the
+    /// student reviews and taps sign-in themselves.
+    pub outcome: ChallengeOutcome,
+    pub has_captcha: bool,
+    pub has_remember_me: bool,
+}
+
+impl fmt::Debug for LoginChallenge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginChallenge")
+            .field("id", &self.id)
+            .field(
+                "captcha_image_len",
+                &self.captcha_image.as_ref().map(Vec::len),
+            )
+            .field("outcome", &self.outcome)
+            .field("has_captcha", &self.has_captcha)
+            .field("has_remember_me", &self.has_remember_me)
+            .finish()
+    }
+}
+
+/// What fetching the login page found.
+pub enum ChallengeFetch {
+    /// A challenge to show the student.
+    Challenge(LoginChallenge),
+    /// The jar already authenticates (e.g. Remember-Me survived):
+    /// menu discovered, state `Active`, no captcha needed.
+    AlreadySignedIn,
+}
+
+impl fmt::Debug for ChallengeFetch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ChallengeFetch::Challenge(challenge) => {
+                f.debug_tuple("Challenge").field(challenge).finish()
+            }
+            ChallengeFetch::AlreadySignedIn => write!(f, "AlreadySignedIn"),
+        }
+    }
+}
+
+/// Credentials for one user-initiated attempt. Borrowed so the
+/// password's lifetime stays the caller's; the client copies it
+/// only into the POST body buffer, which it zeroes after sending.
+/// `Debug` shows lengths only.
+pub struct LoginCredentials<'a> {
+    pub identifier: &'a str,
+    pub password: &'a str,
+    /// The student's captcha answer (typed, or the reviewed
+    /// auto-fill). Empty when the form presented no captcha.
+    pub captcha_answer: &'a str,
+    /// Check Remember-Me. Only honoured when the form offers it;
+    /// never set silently by the client.
+    pub remember_me: bool,
+}
+
+impl fmt::Debug for LoginCredentials<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginCredentials")
+            .field("identifier_len", &self.identifier.chars().count())
+            .field("password_len", &self.password.chars().count())
+            .field("captcha_answer_len", &self.captcha_answer.chars().count())
+            .field("remember_me", &self.remember_me)
+            .finish()
+    }
+}
+
+struct PendingChallenge {
+    form: LoginForm,
+    page_url: String,
+}
+
+struct PendingOdForm {
+    form_id: u64,
+    form: OdApplyForm,
+}
+
+/// The ERP client over one transport. Not `Clone`: a cloned
+/// client would share the attempt gate's identity and could fan
+/// one user action into parallel credential submissions (the same
+/// reason `AttemptGate` is not `Clone`).
+pub struct ErpClient<T: Transport> {
+    transport: T,
+    config: ErpClientConfig,
+    jar: CookieJar,
+    login_flow: LoginFlow,
+    state: SessionState,
+    menu: MenuMap,
+    /// Landing/dashboard URL for this session (in-memory only).
+    landing_url: Option<String>,
+    pending: Option<PendingChallenge>,
+    next_challenge_id: u64,
+    /// The one Improvement Exam Registration form this session
+    /// fetched, plus its prepared confirmation when present.
+    /// Re-fetching replaces it and invalidates any token;
+    /// submitting consumes it before the POST is sent.
+    pending_improvement: Option<PendingImprovement>,
+    next_improvement_id: u64,
+    /// One-confirmation-one-POST gate for OD Apply. Survives
+    /// sign-out like the login gate: an unknown OD outcome must
+    /// not become submittable again by signing out and back in.
+    od_gate: OdSubmitGate,
+    pending_od: Option<PendingOdForm>,
+    next_od_form_id: u64,
+}
+
+/// A fetched improvement form awaiting prepare/submit. The
+/// prepared POST pairs are built at prepare time (validated
+/// against the served options) so submit sends exactly what the
+/// summary showed.
+struct PendingImprovement {
+    form: InternalForm,
+    prepared: Option<PreparedPairs>,
+}
+
+struct PreparedPairs {
+    id: u64,
+    digest: u64,
+    pairs: Vec<(String, String)>,
+}
+
+impl<T: Transport> fmt::Debug for ErpClient<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErpClient")
+            .field("origin", &self.config.origin.base())
+            .field("state", &self.state)
+            .field("jar", &self.jar)
+            .field("menu_labels", &self.menu.len())
+            .field("challenge_pending", &self.pending.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T: Transport> ErpClient<T> {
+    /// Fresh client, signed out, fresh gate.
+    pub fn new(transport: T, config: ErpClientConfig) -> Self {
+        let jar = CookieJar::new(config.origin.host());
+        Self {
+            transport,
+            config,
+            jar,
+            login_flow: LoginFlow::new(),
+            state: SessionState::SignedOut,
+            menu: MenuMap::default(),
+            landing_url: None,
+            pending: None,
+            next_challenge_id: 1,
+            pending_improvement: None,
+            next_improvement_id: 1,
+            od_gate: OdSubmitGate::new(),
+            pending_od: None,
+            next_od_form_id: 1,
+        }
+    }
+
+    /// Restore around a persisted gate + unsealed jar (host owns
+    /// sealing). State starts `Unknown` when the jar is non-empty:
+    /// the first fetch decides Active vs Expired; boot sends
+    /// nothing.
+    pub fn restore(
+        transport: T,
+        config: ErpClientConfig,
+        login_flow: LoginFlow,
+        jar: CookieJar,
+    ) -> Self {
+        let state = if jar.is_empty() {
+            SessionState::SignedOut
+        } else {
+            SessionState::Unknown
+        };
+        Self {
+            transport,
+            config,
+            jar,
+            login_flow,
+            state,
+            menu: MenuMap::default(),
+            landing_url: None,
+            pending: None,
+            next_challenge_id: 1,
+            pending_improvement: None,
+            next_improvement_id: 1,
+            od_gate: OdSubmitGate::new(),
+            pending_od: None,
+            next_od_form_id: 1,
+        }
+    }
+
+    pub fn state(&self) -> SessionState {
+        self.state
+    }
+
+    pub fn menu(&self) -> &MenuMap {
+        &self.menu
+    }
+
+    pub fn jar(&self) -> &CookieJar {
+        &self.jar
+    }
+
+    pub fn jar_mut(&mut self) -> &mut CookieJar {
+        &mut self.jar
+    }
+
+    /// The login flow (gate) for the host to persist. Persisting
+    /// the gate is what stops process death resetting the
+    /// credential budget/cooldown.
+    pub fn login_flow(&self) -> &LoginFlow {
+        &self.login_flow
+    }
+
+    pub fn login_flow_mut(&mut self) -> &mut LoginFlow {
+        &mut self.login_flow
+    }
+
+    /// Local sign-out: jar, menu, landing and pending challenge
+    /// dropped. The attempt gate deliberately survives — sign-out
+    /// must not become a budget-reset button (PHASE-F §3.2.6).
+    /// No ERP logout request is guessed; if capture verifies a
+    /// logout endpoint it becomes a best-effort step before this.
+    pub fn sign_out_local(&mut self) {
+        self.jar.clear();
+        self.menu = MenuMap::default();
+        self.landing_url = None;
+        self.pending = None;
+        self.pending_improvement = None;
+        // The fetched OD form dies with the session (its hidden
+        // tokens are session-scoped); the OD gate deliberately
+        // survives, like the login gate's budget.
+        self.pending_od = None;
+        self.state = SessionState::SignedOut;
+        self.login_flow.reset_for_new_login();
+    }
+
+    // ---- transport plumbing -------------------------------------
+
+    /// One hop: pin check, cookie header in, `Set-Cookie` into the
+    /// jar, caps verified. Redirects are NOT followed here.
+    async fn hop(
+        &mut self,
+        mut request: Request,
+        body_limit: usize,
+        now_unix: u64,
+    ) -> Result<Response, ClientError> {
+        let origin = &self.config.origin;
+        // The URL must already be absolute and on-pin; resolve()
+        // against the origin root proves both.
+        let pinned = origin
+            .resolve(&origin.url_for_path("/"), &request.url)
+            .ok_or_else(|| {
+                ClientError::Erp(ErpError::ConfigurationError(
+                    "request URL is off the ERP origin; refused before sending".to_string(),
+                ))
+            })?;
+        request.url = pinned;
+        let path = origin.path_of(&request.url);
+        if let Some(cookie) =
+            self.jar
+                .cookie_header(origin.scheme(), origin.host(), &path, now_unix)
+        {
+            request.headers.push(("Cookie".to_string(), cookie));
+        }
+        let response =
+            self.transport
+                .send(request, body_limit)
+                .await
+                .map_err(|error| match error.kind {
+                    TransportErrorKind::NeverSent | TransportErrorKind::InvalidRequest => {
+                        ClientError::Erp(ErpError::NetworkError)
+                    }
+                    TransportErrorKind::SentUnknown | TransportErrorKind::TooLarge => {
+                        ClientError::OutcomeUnknown
+                    }
+                })?;
+        if !response.within_caps(body_limit) {
+            // A transport that did not enforce the streaming cap:
+            // the answer is unusable, the attempt (if any) counted.
+            return Err(ClientError::OutcomeUnknown);
+        }
+        self.jar
+            .store_from_response(origin.host(), &path, &response.set_cookies, now_unix);
+        Ok(response)
+    }
+
+    /// GET with manual same-host redirect following (cookies
+    /// collected per hop). Returns the final response + its URL.
+    /// An off-pin `Location` is drift, never followed.
+    async fn get_following(
+        &mut self,
+        url: &str,
+        now_unix: u64,
+    ) -> Result<(Response, String), ClientError> {
+        self.get_following_capped(url, MAX_RESPONSE_BODY_BYTES, now_unix)
+            .await
+    }
+
+    async fn get_following_capped(
+        &mut self,
+        url: &str,
+        body_limit: usize,
+        now_unix: u64,
+    ) -> Result<(Response, String), ClientError> {
+        let mut current = url.to_string();
+        for _ in 0..=MAX_REDIRECT_HOPS {
+            let response = self
+                .hop(Request::get(current.clone()), body_limit, now_unix)
+                .await?;
+            if !(300..400).contains(&response.status) {
+                return Ok((response, current));
+            }
+            let Some(location) = response.header("location").map(str::to_string) else {
+                return Ok((response, current));
+            };
+            current = self
+                .config
+                .origin
+                .resolve(&current, &location)
+                .ok_or_else(|| {
+                    ClientError::Erp(ErpError::layout(
+                        "session",
+                        "redirect leaves the ERP origin; not followed",
+                    ))
+                })?;
+        }
+        Err(ClientError::Erp(ErpError::layout(
+            "session",
+            "too many redirects",
+        )))
+    }
+
+    fn body_text(response: &Response, page: &str) -> Result<String, ClientError> {
+        response
+            .body_text()
+            .ok_or_else(|| ClientError::Erp(ErpError::layout(page, "response over size cap")))
+    }
+
+    /// Expiry signal on a fetched page: 401/403, or a bounce back
+    /// to the login form. On expiry the menu map dies with the
+    /// session; the jar is kept (F-D4 interim).
+    fn check_expiry(&mut self, status: u16, html: &str) -> Result<(), ClientError> {
+        if status == 401 || status == 403 || page_has_login_form(html) {
+            self.state = SessionState::Expired;
+            self.menu = MenuMap::default();
+            self.landing_url = None;
+            self.pending_improvement = None;
+            return Err(ClientError::Erp(ErpError::SessionExpired));
+        }
+        Ok(())
+    }
+
+    fn adopt_signed_in_page(&mut self, html: &str, page_url: &str) {
+        let menu = MenuMap::discover(html, page_url, &self.config.origin);
+        if !menu.is_empty() {
+            self.menu = menu;
+        }
+        self.landing_url = Some(page_url.to_string());
+        self.state = SessionState::Active;
+    }
+
+    // ---- login dance --------------------------------------------
+
+    /// Fetch the login page (+ captcha image) and present a
+    /// challenge. Not a credential attempt: no budget consumed.
+    /// Runs the solver first via `login_flow` (manual fallback
+    /// always; uncalibrated solver declines today). When the jar
+    /// already authenticates, returns `AlreadySignedIn` instead.
+    pub async fn fetch_login_challenge(
+        &mut self,
+        solver: &dyn CaptchaSolver,
+        now_unix: u64,
+    ) -> Result<ChallengeFetch, ClientError> {
+        let start = self.config.origin.url_for_path(&self.config.login_path);
+        let (response, page_url) = self.get_following(&start, now_unix).await?;
+        if (500..600).contains(&response.status) {
+            return Err(ClientError::Erp(ErpError::ErpServerError(format!(
+                "ERP answered HTTP {} for the login page",
+                response.status
+            ))));
+        }
+        let html = Self::body_text(&response, "login")?;
+        if !page_has_login_form(&html)
+            && MenuMap::page_looks_signed_in(&html, &page_url, &self.config.origin)
+        {
+            self.adopt_signed_in_page(&html, &page_url);
+            self.pending = None;
+            return Ok(ChallengeFetch::AlreadySignedIn);
+        }
+        let form = discover_login_form(&html, &page_url, &self.config.origin)?;
+        self.present_challenge(form, page_url, solver, now_unix)
+            .await
+            .map(ChallengeFetch::Challenge)
+    }
+
+    /// Fetch with the shipped (uncalibrated, manual-fallback)
+    /// solver. Convenience for hosts that do not inject one.
+    pub async fn fetch_login_challenge_default_solver(
+        &mut self,
+        now_unix: u64,
+    ) -> Result<ChallengeFetch, ClientError> {
+        let solver = TemplateCaptchaSolver::uncalibrated();
+        self.fetch_login_challenge(&solver, now_unix).await
+    }
+
+    async fn present_challenge(
+        &mut self,
+        form: LoginForm,
+        page_url: String,
+        solver: &dyn CaptchaSolver,
+        now_unix: u64,
+    ) -> Result<LoginChallenge, ClientError> {
+        let (captcha_image, captcha_content_type) = match &form.captcha_image_url {
+            Some(url) => {
+                let response = self
+                    .hop(Request::get(url.clone()), MAX_CAPTCHA_IMAGE_BYTES, now_unix)
+                    .await?;
+                if response.status != 200 {
+                    return Err(ClientError::Erp(ErpError::ErpServerError(format!(
+                        "captcha image fetch answered HTTP {}",
+                        response.status
+                    ))));
+                }
+                let content_type = response.header("content-type").map(str::to_string);
+                (Some(response.body), content_type)
+            }
+            None => (None, None),
+        };
+        let id = self.next_challenge_id;
+        self.next_challenge_id = self.next_challenge_id.wrapping_add(1).max(1);
+        let outcome = match &captcha_image {
+            Some(bytes) => {
+                let image = CaptchaImage {
+                    encoded: bytes,
+                    gray: None,
+                    width: 0,
+                    height: 0,
+                };
+                self.login_flow.on_captcha_challenge(id, solver, &image)
+            }
+            None => ChallengeOutcome::ManualRequired {
+                reason: erp_proto::login_flow::ManualReason::Unsupported,
+            },
+        };
+        let challenge = LoginChallenge {
+            id,
+            has_captcha: form.captcha_field.is_some(),
+            has_remember_me: form.remember_field.is_some(),
+            captcha_image,
+            captcha_content_type,
+            outcome,
+        };
+        self.pending = Some(PendingChallenge { form, page_url });
+        Ok(challenge)
+    }
+
+    /// Re-fetch just the captcha image for the pending challenge
+    /// (student tapped refresh). New challenge id, solver runs
+    /// once on the new image. Whether the ERP rotates the answer
+    /// on image fetch is [O]; the form/hidden fields are kept, and
+    /// a full [`Self::fetch_login_challenge`] is the heavier reset.
+    pub async fn refresh_captcha_image(
+        &mut self,
+        solver: &dyn CaptchaSolver,
+        now_unix: u64,
+    ) -> Result<LoginChallenge, ClientError> {
+        let pending = self.pending.take().ok_or_else(|| {
+            ClientError::Erp(ErpError::InvalidArgument(
+                "no login challenge to refresh".to_string(),
+            ))
+        })?;
+        if pending.form.captcha_image_url.is_none() {
+            self.pending = Some(pending);
+            return Err(ClientError::Erp(ErpError::InvalidArgument(
+                "this login presents no captcha image".to_string(),
+            )));
+        }
+        self.present_challenge(pending.form, pending.page_url, solver, now_unix)
+            .await
+    }
+
+    /// Submit the one gated login attempt. `user_initiated` must
+    /// be true (the student's tap); the gate refuses otherwise and
+    /// nothing is sent. Exactly one POST per permit; the outcome
+    /// is recorded on the gate exactly once.
+    pub async fn submit_login(
+        &mut self,
+        credentials: &LoginCredentials<'_>,
+        user_initiated: bool,
+        now_unix: u64,
+    ) -> Result<(), ClientError> {
+        let pending = self.pending.take().ok_or_else(|| {
+            ClientError::Erp(ErpError::InvalidArgument(
+                "no login challenge; fetch one before submitting".to_string(),
+            ))
+        })?;
+        let identifier = normalise_identifier(credentials.identifier);
+        if identifier.is_empty() || credentials.password.is_empty() {
+            self.pending = Some(pending);
+            return Err(ClientError::Erp(ErpError::InvalidArgument(
+                "identifier and password are required".to_string(),
+            )));
+        }
+        if pending.form.captcha_field.is_some() && credentials.captcha_answer.trim().is_empty() {
+            self.pending = Some(pending);
+            return Err(ClientError::Erp(ErpError::CaptchaRequired));
+        }
+        // The gate decides before anything is sent. A refusal
+        // keeps the challenge so the student can submit after the
+        // cooldown (or refresh it); nothing was consumed.
+        let permit =
+            match self
+                .login_flow
+                .submit(user_initiated, now_unix, credentials.captcha_answer)
+            {
+                Ok(permit) => permit,
+                Err(refusal) => {
+                    self.pending = Some(pending);
+                    return Err(ClientError::Gate(refusal));
+                }
+            };
+        self.send_login_post(pending, identifier, credentials, permit, now_unix)
+            .await
+    }
+
+    async fn send_login_post(
+        &mut self,
+        pending: PendingChallenge,
+        identifier: &str,
+        credentials: &LoginCredentials<'_>,
+        permit: AttemptPermit,
+        now_unix: u64,
+    ) -> Result<(), ClientError> {
+        let form = &pending.form;
+        let mut pairs: Vec<(&str, &str)> = Vec::new();
+        for (name, value) in &form.hidden_fields {
+            pairs.push((name, value));
+        }
+        pairs.push((&form.identifier_field, identifier));
+        pairs.push((&form.password_field, credentials.password));
+        if let Some(captcha_field) = &form.captcha_field {
+            pairs.push((captcha_field, credentials.captcha_answer.trim()));
+        }
+        if credentials.remember_me
+            && let Some(remember_field) = &form.remember_field
+        {
+            pairs.push((remember_field, "on"));
+        }
+        if let Some((name, value)) = &form.submit_field {
+            pairs.push((name, value));
+        }
+        let mut request =
+            Request::form(form.action.clone(), &pairs).header("Referer", pending.page_url.clone());
+        debug_assert_eq!(request.method, Method::Post);
+        debug_assert!(!request.retry, "login POST is never retryable");
+
+        // The one POST. hop() maps never-sent to NetworkError and
+        // sent-unknown to OutcomeUnknown; record accordingly.
+        let post_result = self
+            .hop(request.clone(), MAX_RESPONSE_BODY_BYTES, now_unix)
+            .await;
+        // Zero the body copy we still hold (it carries the
+        // password); the transport owned its copy for the send.
+        request.body.fill(0);
+        let response = match post_result {
+            Ok(response) => response,
+            Err(ClientError::Erp(ErpError::NetworkError)) => {
+                // Never sent: no budget consumed.
+                self.login_flow
+                    .record_failure(permit, FailureKind::Network, None, now_unix);
+                return Err(ClientError::Erp(ErpError::NetworkError));
+            }
+            Err(other) => {
+                // Sent, outcome unknown (or unusable answer): the
+                // ERP may have counted it — abandon cooldown.
+                self.login_flow.abandon(permit, now_unix);
+                return Err(other);
+            }
+        };
+
+        // Follow the post-login redirect chain manually, same-host
+        // GET hops, cookies per hop. A hop failure here leaves the
+        // attempt's outcome unconfirmed: abandon, don't guess.
+        let (final_response, final_url) = if (300..400).contains(&response.status) {
+            match self
+                .follow_post_redirect(response, &pending.page_url, now_unix)
+                .await
+            {
+                Ok(pair) => pair,
+                Err(error) => {
+                    self.login_flow.abandon(permit, now_unix);
+                    return Err(error);
+                }
+            }
+        } else {
+            (response, pending.page_url.clone())
+        };
+
+        let html = match Self::body_text(&final_response, "login") {
+            Ok(html) => html,
+            Err(error) => {
+                self.login_flow.abandon(permit, now_unix);
+                return Err(error);
+            }
+        };
+        match classify_login_response(
+            final_response.status,
+            &html,
+            &final_url,
+            &self.config.origin,
+        ) {
+            LoginOutcome::Success(menu) => {
+                self.login_flow.record_success(permit);
+                self.menu = menu;
+                self.landing_url = Some(final_url);
+                self.state = SessionState::Active;
+                Ok(())
+            }
+            LoginOutcome::Rejected(error) => {
+                let retry_after = match &error {
+                    ErpError::LockedOut { retry_after_secs } => *retry_after_secs,
+                    _ => None,
+                };
+                self.login_flow
+                    .record_failure(permit, error.failure_kind(), retry_after, now_unix);
+                if matches!(error, ErpError::PasswordExpired) {
+                    // A dead password must not keep a session alive.
+                    self.state = SessionState::SignedOut;
+                }
+                Err(ClientError::Erp(error))
+            }
+            LoginOutcome::Drift => {
+                self.login_flow
+                    .record_failure(permit, FailureKind::Drift, None, now_unix);
+                Err(ClientError::Erp(ErpError::layout(
+                    "login",
+                    "login response not recognised (ERP changed or maintenance)",
+                )))
+            }
+        }
+    }
+
+    async fn follow_post_redirect(
+        &mut self,
+        first: Response,
+        start_url: &str,
+        now_unix: u64,
+    ) -> Result<(Response, String), ClientError> {
+        let mut response = first;
+        let mut current = start_url.to_string();
+        for _ in 0..MAX_REDIRECT_HOPS {
+            let Some(location) = response.header("location").map(str::to_string) else {
+                return Ok((response, current));
+            };
+            let next = self
+                .config
+                .origin
+                .resolve(&current, &location)
+                .ok_or_else(|| {
+                    ClientError::Erp(ErpError::layout(
+                        "login",
+                        "post-submit redirect leaves the ERP origin; not followed",
+                    ))
+                })?;
+            response = self
+                .hop(
+                    Request::get(next.clone()),
+                    MAX_RESPONSE_BODY_BYTES,
+                    now_unix,
+                )
+                .await?;
+            current = next;
+            if !(300..400).contains(&response.status) {
+                return Ok((response, current));
+            }
+        }
+        Err(ClientError::Erp(ErpError::layout(
+            "login",
+            "too many post-submit redirects",
+        )))
+    }
+
+    // ---- page fetch ---------------------------------------------
+
+    /// Fetch and parse one `PageSpec` page through the session.
+    ///
+    /// Navigation by label: menu pages resolve through the
+    /// session menu map; tab pages fetch Student Complete Detail
+    /// and resolve the tab anchor on it; dashboard pages read the
+    /// landing page; popup pages need the caller-discovered row
+    /// href in `query.discovered_href` (row discovery belongs to
+    /// the parent page's parser). A disabled spec (hostel fees,
+    /// payment-routed) refuses before any request.
+    ///
+    /// Request building: the spec's builder runs first; while
+    /// builders are `ReconPending`, menu/tab/dashboard pages fall
+    /// back to a plain GET of the discovered href — the same read
+    /// navigation the portal menu itself performs. Popup pages do
+    /// not fall back (their mechanics are genuinely unknown).
+    pub async fn fetch_page<P>(
+        &mut self,
+        spec: &'static PageSpec<P>,
+        query: &Query<'_>,
+        now_unix: u64,
+    ) -> Result<P, ClientError> {
+        let nav = &spec.nav;
+        if nav.menu_label.is_none()
+            && nav.tab_label.is_none()
+            && nav.dashboard_widget.is_none()
+            && nav.popup_of.is_none()
+        {
+            return Err(ClientError::Erp(ErpError::ConfigurationError(format!(
+                "page {} is disabled and never fetched",
+                spec.name
+            ))));
+        }
+        if self.state == SessionState::SignedOut {
+            return Err(ClientError::Erp(ErpError::SessionExpired));
+        }
+
+        // Resolve this session's href for the page.
+        let href: String = if let Some(parent) = nav.popup_of {
+            query.discovered_href.map(str::to_string).ok_or_else(|| {
+                ClientError::Erp(ErpError::InvalidArgument(format!(
+                    "page {} is a popup of {parent}; caller must supply the discovered row href",
+                    spec.name
+                )))
+            })?
+        } else if let Some(tab_label) = nav.tab_label {
+            let parent_href = self
+                .menu
+                .resolve("Academic", "Student Related", "Student Complete Detail")?
+                .to_string();
+            let (parent_response, parent_url) = self.get_following(&parent_href, now_unix).await?;
+            let parent_html = Self::body_text(&parent_response, spec.name)?;
+            self.check_expiry(parent_response.status, &parent_html)?;
+            let anchors = discover_anchors(&parent_html, &parent_url, &self.config.origin);
+            resolve_anchor(&anchors, "Academic", tab_label)?
+                .href
+                .clone()
+        } else if let Some(menu_label) = nav.menu_label {
+            self.menu
+                .resolve(
+                    nav.menu_section.unwrap_or_default(),
+                    nav.menu_subsection.unwrap_or_default(),
+                    menu_label,
+                )?
+                .to_string()
+        } else {
+            // Dashboard widget: the landing page itself.
+            self.landing_url
+                .clone()
+                .unwrap_or_else(|| self.config.origin.url_for_path("/"))
+        };
+
+        // Builder first; GET-of-discovered-href fallback only for
+        // menu/tab/dashboard navigation (see method docs).
+        let resolved_query = Query {
+            term: query.term,
+            args: query.args,
+            discovered_href: Some(&href),
+        };
+        let request = match (spec.build_request)(&resolved_query) {
+            Ok(request) => request,
+            Err(ErpError::ReconPending(_)) if nav.popup_of.is_none() => Request::get(href.clone()),
+            Err(error) => return Err(ClientError::Erp(error)),
+        };
+
+        let (response, page_url) = if request.method == Method::Get {
+            self.get_following(&request.url, now_unix).await?
+        } else {
+            let url = request.url.clone();
+            let response = self
+                .hop(request, MAX_RESPONSE_BODY_BYTES, now_unix)
+                .await
+                .map_err(|error| match error {
+                    // A read whose outcome is unknown is a network
+                    // failure to the caller, not a login outcome.
+                    ClientError::OutcomeUnknown => ClientError::Erp(ErpError::NetworkError),
+                    other => other,
+                })?;
+            (response, url)
+        };
+        if (500..600).contains(&response.status) {
+            return Err(ClientError::Erp(ErpError::ErpServerError(format!(
+                "ERP answered HTTP {} for page {}",
+                response.status, spec.name
+            ))));
+        }
+        let html = Self::body_text(&response, spec.name)?;
+        self.check_expiry(response.status, &html)?;
+        if self.state == SessionState::Unknown {
+            self.state = SessionState::Active;
+            if self.landing_url.is_none() {
+                self.landing_url = Some(page_url.clone());
+            }
+        }
+        // A fetched page carrying the menu refreshes the map
+        // (hrefs rotate per session; labels are the stable key).
+        let discovered = MenuMap::discover(&html, &page_url, &self.config.origin);
+        if discovered.len() >= 2 {
+            self.menu = discovered;
+        }
+        let data = (spec.parse)(&html, now_unix)?;
+        Ok(data)
+    }
+
+    /// Fetch the signed-in student's own profile-photo bytes from the
+    /// profile page this session just fetched (Kunal's order, 22 Dec
+    /// 2026: the app shows the student's ERP photo after login).
+    ///
+    /// The photo element is UNVERIFIED (no capture yet — see
+    /// `erp_proto::types::PhotoPattern`), so this is deliberately
+    /// fail-soft decoration, never a sync failure: no candidate, an
+    /// ambiguous candidate, an off-origin src, a non-200, a non-image
+    /// content type or non-image bytes all return `Ok(None)` and the
+    /// app keeps its initials placeholder. The src is re-discovered
+    /// from `profile_html` and used for this one fetch only — never
+    /// cached, logged or persisted (it may be session-shaped, the
+    /// notice-attachment rule). Resolution and every redirect hop go
+    /// through the origin pin; the encoded body is capped at
+    /// [`MAX_DOWNLOAD_BODY_BYTES`] while streaming, and the app-side
+    /// decoder caps decoded dimensions (decompression-bomb guard in
+    /// `AvatarPhoto.MAX_DECODE_SIDE`). Only the returned bytes may be
+    /// cached, app-private, as the avatar file — sign-out teardown
+    /// deletes that file with the rest of the account.
+    pub async fn fetch_profile_photo(
+        &mut self,
+        profile_html: &str,
+        page_url: &str,
+        now_unix: u64,
+    ) -> Result<Option<ProfilePhoto>, ClientError> {
+        if self.state == SessionState::SignedOut {
+            return Err(ClientError::Erp(ErpError::SessionExpired));
+        }
+        let Some(src) = photo_src_live(profile_html)? else {
+            return Ok(None);
+        };
+        // Off-pin src (absolute URL to another host): refused before
+        // any request, placeholder instead — never fetched to check.
+        let Some(url) = self.config.origin.resolve(page_url, &src) else {
+            return Ok(None);
+        };
+        let (response, _) = self
+            .get_following_capped(&url, MAX_DOWNLOAD_BODY_BYTES, now_unix)
+            .await?;
+        if response.status == 401 || response.status == 403 {
+            self.state = SessionState::Expired;
+            self.menu = MenuMap::default();
+            self.landing_url = None;
+            self.pending_improvement = None;
+            return Err(ClientError::Erp(ErpError::SessionExpired));
+        }
+        if response.status != 200 || response.body.is_empty() {
+            return Ok(None);
+        }
+        let content_type = response.header("content-type").map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        });
+        // Raster ID-photo types only: SVG is script-bearing and never
+        // an avatar. A missing/generic type still has to pass the
+        // magic-byte sniff below.
+        if let Some(kind) = &content_type {
+            if !matches!(
+                kind.as_str(),
+                "image/jpeg"
+                    | "image/png"
+                    | "image/webp"
+                    | "image/gif"
+                    | "application/octet-stream"
+            ) {
+                return Ok(None);
+            }
+        }
+        if !looks_like_raster_image(&response.body) {
+            return Ok(None);
+        }
+        Ok(Some(ProfilePhoto {
+            bytes: response.body,
+            content_type,
+        }))
+    }
+
+    // ---- Improvement Exam Registration (write action) ----------
+    //
+    // Kunal's order, 22 Dec 2026: the submit happens in the app,
+    // payment never does. Form discovery is verbatim (the form
+    // was not captured — see `crate::improvement_exam`), a
+    // payment-shaped form/response/redirect refuses and flags
+    // with ERP guidance, the confirmation summary is mandatory,
+    // one confirmation is exactly one POST, and an unknown
+    // outcome is terminal — never retried.
+
+    /// Fetch the Improvement Exam Registration page by its real
+    /// menu path and discover the served form. Redirects are
+    /// followed as GET only after a payment-shape check on each
+    /// `Location`: a hop toward a fee/payment page is refused
+    /// and flagged, never opened. A payment-shaped form likewise
+    /// returns the flag and stores nothing submittable.
+    pub async fn fetch_improvement_exam(
+        &mut self,
+        now_unix: u64,
+    ) -> Result<ImprovementExamFetch, ClientError> {
+        if self.state == SessionState::SignedOut {
+            return Err(ClientError::Erp(ErpError::SessionExpired));
+        }
+        // Any earlier form/token dies with a fresh fetch.
+        self.pending_improvement = None;
+        let (section, subsection, label) = IMPROVEMENT_MENU_PATH;
+        let href = self.menu.resolve(section, subsection, label)?.to_string();
+        self.fetch_improvement_exam_hops(href, now_unix, 0).await
+    }
+
+    async fn fetch_improvement_exam_hops(
+        &mut self,
+        mut current: String,
+        now_unix: u64,
+        mut hops: usize,
+    ) -> Result<ImprovementExamFetch, ClientError> {
+        loop {
+            if hops > MAX_REDIRECT_HOPS {
+                return Err(ClientError::Erp(ErpError::layout(
+                    "improvement_exam_registration",
+                    "too many redirects",
+                )));
+            }
+            let response = self
+                .hop(Request::get(current.clone()), MAX_RESPONSE_BODY_BYTES, now_unix)
+                .await
+                .map_err(|error| match error {
+                    ClientError::OutcomeUnknown => ClientError::Erp(ErpError::NetworkError),
+                    other => other,
+                })?;
+            if !(300..400).contains(&response.status) {
+                return self.finish_improvement_fetch(response, current);
+            }
+            let Some(location) = response.header("location").map(str::to_string) else {
+                return self.finish_improvement_fetch(response, current);
+            };
+            if let Some(matched) = payment_signal(&location) {
+                return Ok(ImprovementExamFetch::PaymentRequired(PaymentFlag {
+                    signal: PaymentSignal::Redirect,
+                    matched,
+                    label: None,
+                    guidance: crate::improvement_exam::PAYMENT_GUIDANCE,
+                }));
+            }
+            current = self
+                .config
+                .origin
+                .resolve(&current, &location)
+                .ok_or_else(|| {
+                    ClientError::Erp(ErpError::layout(
+                        "improvement_exam_registration",
+                        "redirect leaves the ERP origin; not followed",
+                    ))
+                })?;
+            hops += 1;
+        }
+    }
+
+    fn finish_improvement_fetch(
+        &mut self,
+        response: Response,
+        page_url: String,
+    ) -> Result<ImprovementExamFetch, ClientError> {
+        if (500..600).contains(&response.status) {
+            return Err(ClientError::Erp(ErpError::ErpServerError(format!(
+                "ERP answered HTTP {} for Improvement Exam Registration",
+                response.status
+            ))));
+        }
+        // Landed on a payment-shaped URL (the menu href itself is
+        // trusted by label; a landed page is not): flag, store
+        // nothing, submit nothing.
+        if let Some(matched) = payment_signal(self.config.origin.path_of(&page_url).as_str()) {
+            return Ok(ImprovementExamFetch::PaymentRequired(PaymentFlag {
+                signal: PaymentSignal::LandedPage,
+                matched,
+                label: None,
+                guidance: crate::improvement_exam::PAYMENT_GUIDANCE,
+            }));
+        }
+        let html = Self::body_text(&response, "improvement_exam_registration")?;
+        self.check_expiry(response.status, &html)?;
+        if self.state == SessionState::Unknown {
+            self.state = SessionState::Active;
+        }
+        let discovered_menu = MenuMap::discover(&html, &page_url, &self.config.origin);
+        if discovered_menu.len() >= 2 {
+            self.menu = discovered_menu;
+        }
+        match discover(&html, &page_url, &self.config.origin)? {
+            Discovered::Ready(form) => {
+                let view = form.view();
+                self.pending_improvement = Some(PendingImprovement {
+                    form: *form,
+                    prepared: None,
+                });
+                Ok(ImprovementExamFetch::Ready(view))
+            }
+            Discovered::PaymentRequired(flag) => {
+                self.pending_improvement = None;
+                Ok(ImprovementExamFetch::PaymentRequired(flag))
+            }
+            Discovered::AlreadyRegistered => {
+                self.pending_improvement = None;
+                Ok(ImprovementExamFetch::AlreadyRegistered)
+            }
+        }
+    }
+
+    /// Validate the student's selections against the fetched
+    /// form and prepare the mandatory confirmation summary.
+    /// Preparing again invalidates the previous token. Nothing
+    /// is sent here.
+    pub fn prepare_improvement_exam(
+        &mut self,
+        selections: &[ImprovementSelection],
+    ) -> Result<PreparedImprovementExam, ClientError> {
+        let pending = self.pending_improvement.as_mut().ok_or_else(|| {
+            ClientError::Erp(ErpError::InvalidArgument(
+                "no Improvement Exam Registration form fetched; fetch before preparing"
+                    .to_string(),
+            ))
+        })?;
+        // A failed re-prepare must not leave the previous token
+        // live beside a summary the student no longer sees.
+        pending.prepared = None;
+        let (summary, pairs, digest) = validate_and_build(&pending.form, selections)?;
+        let id = self.next_improvement_id;
+        self.next_improvement_id = self.next_improvement_id.wrapping_add(1).max(1);
+        pending.prepared = Some(PreparedPairs { id, digest, pairs });
+        Ok(PreparedImprovementExam {
+            summary,
+            confirmation: ImprovementConfirmation { id, digest },
+        })
+    }
+
+    /// Submit the one prepared registration. The confirmation is
+    /// consumed **before** anything is sent: whatever happens
+    /// next — success, rejection, payment flag, network failure,
+    /// unknown outcome — this confirmation can never send again,
+    /// and no outcome is ever retried automatically. A stale,
+    /// mismatched or already-consumed confirmation refuses with
+    /// zero requests sent.
+    pub async fn submit_improvement_exam(
+        &mut self,
+        confirmation: ImprovementConfirmation,
+        now_unix: u64,
+    ) -> Result<ImprovementSubmitOutcome, ClientError> {
+        let pending = self.pending_improvement.take().ok_or_else(|| {
+            ClientError::Erp(ErpError::InvalidArgument(
+                "no prepared Improvement Exam Registration; fetch and confirm first"
+                    .to_string(),
+            ))
+        })?;
+        let prepared = match pending.prepared {
+            Some(prepared)
+                if prepared.id == confirmation.id && prepared.digest == confirmation.digest =>
+            {
+                prepared
+            }
+            _ => {
+                // Stale/mismatched token: refuse, send nothing,
+                // and drop the form too — the student re-fetches
+                // and re-confirms from a fresh page.
+                return Err(ClientError::Erp(ErpError::InvalidArgument(
+                    "confirmation does not match the prepared registration; \
+                     fetch and confirm again"
+                        .to_string(),
+                )));
+            }
+        };
+        // Consumed: pending_improvement is already taken, so a
+        // second submit (double-tap, retry) finds nothing.
+        let form = pending.form;
+        // Last payment gate on the exact action about to be
+        // POSTed (discovery already scanned it; belt and braces
+        // so no future refactor can route around the refusal).
+        if let Some(matched) = payment_signal(&form.action) {
+            return Ok(ImprovementSubmitOutcome::PaymentRequired {
+                flag: PaymentFlag {
+                    signal: PaymentSignal::FormAction,
+                    matched,
+                    label: None,
+                    guidance: crate::improvement_exam::PAYMENT_GUIDANCE,
+                },
+                post_sent: false,
+            });
+        }
+        let pairs: Vec<(&str, &str)> = prepared
+            .pairs
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        let request =
+            Request::form(form.action.clone(), &pairs).header("Referer", form.page_url.clone());
+        debug_assert_eq!(request.method, Method::Post);
+        debug_assert!(!request.retry, "registration POST is never retryable");
+
+        // The one POST.
+        let response = match self.hop(request, MAX_RESPONSE_BODY_BYTES, now_unix).await {
+            Ok(response) => response,
+            Err(ClientError::Erp(ErpError::NetworkError)) => {
+                // Never sent. Still consumed: re-fetch, re-confirm.
+                return Ok(ImprovementSubmitOutcome::NotSent);
+            }
+            Err(ClientError::OutcomeUnknown) => {
+                return Ok(ImprovementSubmitOutcome::OutcomeUnknown);
+            }
+            Err(other) => return Err(other),
+        };
+        self.classify_improvement_response(response, &form.page_url, now_unix)
+            .await
+    }
+
+    /// Classify the POST's answer, following same-origin GET
+    /// redirects only. A payment-shaped or off-origin redirect,
+    /// a 307/308 (which would re-POST), a 5xx, a session bounce
+    /// or unrecognised wording is `OutcomeUnknown` (or the
+    /// payment flag) — never a resend.
+    async fn classify_improvement_response(
+        &mut self,
+        mut response: Response,
+        page_url: &str,
+        now_unix: u64,
+    ) -> Result<ImprovementSubmitOutcome, ClientError> {
+        let mut current = page_url.to_string();
+        for _ in 0..=MAX_REDIRECT_HOPS {
+            if (300..400).contains(&response.status) {
+                if matches!(response.status, 307 | 308) {
+                    // Following would re-POST the registration.
+                    return Ok(ImprovementSubmitOutcome::OutcomeUnknown);
+                }
+                let Some(location) = response.header("location").map(str::to_string) else {
+                    return Ok(ImprovementSubmitOutcome::OutcomeUnknown);
+                };
+                if let Some(matched) = payment_signal(&location) {
+                    return Ok(ImprovementSubmitOutcome::PaymentRequired {
+                        flag: PaymentFlag {
+                            signal: PaymentSignal::Redirect,
+                            matched,
+                            label: None,
+                            guidance: crate::improvement_exam::PAYMENT_GUIDANCE,
+                        },
+                        post_sent: true,
+                    });
+                }
+                let Some(next) = self.config.origin.resolve(&current, &location) else {
+                    return Ok(ImprovementSubmitOutcome::OutcomeUnknown);
+                };
+                current = next;
+                response = match self
+                    .hop(Request::get(current.clone()), MAX_RESPONSE_BODY_BYTES, now_unix)
+                    .await
+                {
+                    Ok(response) => response,
+                    // The POST already went out; a failed
+                    // confirmation read leaves the outcome
+                    // unknown, never a reason to resend.
+                    Err(_) => return Ok(ImprovementSubmitOutcome::OutcomeUnknown),
+                };
+                continue;
+            }
+            if (500..600).contains(&response.status) {
+                return Ok(ImprovementSubmitOutcome::OutcomeUnknown);
+            }
+            if response.status == 401 || response.status == 403 {
+                self.state = SessionState::Expired;
+                self.menu = MenuMap::default();
+                self.landing_url = None;
+                return Ok(ImprovementSubmitOutcome::OutcomeUnknown);
+            }
+            if (400..500).contains(&response.status) {
+                return Ok(ImprovementSubmitOutcome::Rejected);
+            }
+            let html = match Self::body_text(&response, "improvement_exam_registration") {
+                Ok(html) => html,
+                Err(_) => return Ok(ImprovementSubmitOutcome::OutcomeUnknown),
+            };
+            if page_has_login_form(&html) {
+                self.state = SessionState::Expired;
+                self.menu = MenuMap::default();
+                self.landing_url = None;
+                return Ok(ImprovementSubmitOutcome::OutcomeUnknown);
+            }
+            return Ok(match classify_response(&html) {
+                ResponseClass::Registered => ImprovementSubmitOutcome::Registered,
+                ResponseClass::AlreadyRegistered => {
+                    ImprovementSubmitOutcome::AlreadyRegistered
+                }
+                ResponseClass::PaymentRequired(flag) => {
+                    ImprovementSubmitOutcome::PaymentRequired {
+                        flag,
+                        post_sent: true,
+                    }
+                }
+                ResponseClass::Rejected => ImprovementSubmitOutcome::Rejected,
+                ResponseClass::Unknown => ImprovementSubmitOutcome::OutcomeUnknown,
+            });
+        }
+        Ok(ImprovementSubmitOutcome::OutcomeUnknown)
+    }
+
+    /// Re-read the landing/dashboard page and rebuild the menu map
+    /// (session restore, href rotation). Expiry surfaces as
+    /// `SessionExpired` and clears the map.
+    pub async fn refresh_menu(&mut self, now_unix: u64) -> Result<(), ClientError> {
+        if self.state == SessionState::SignedOut {
+            return Err(ClientError::Erp(ErpError::SessionExpired));
+        }
+        let url = self
+            .landing_url
+            .clone()
+            .unwrap_or_else(|| self.config.origin.url_for_path("/"));
+        let (response, page_url) = self.get_following(&url, now_unix).await?;
+        if (500..600).contains(&response.status) {
+            return Err(ClientError::Erp(ErpError::ErpServerError(format!(
+                "ERP answered HTTP {} for the dashboard",
+                response.status
+            ))));
+        }
+        let html = Self::body_text(&response, "dashboard")?;
+        self.check_expiry(response.status, &html)?;
+        if !MenuMap::page_looks_signed_in(&html, &page_url, &self.config.origin) {
+            return Err(ClientError::Erp(ErpError::layout(
+                "dashboard",
+                "signed-in menu not found on the landing page",
+            )));
+        }
+        self.adopt_signed_in_page(&html, &page_url);
+        Ok(())
+    }
+    // ---- OD Apply write path -------------------------------------
+    //
+    // The one user-confirmed write (see crate::od_apply). Fetching
+    // the form is a read; submitting needs the student's explicit
+    // confirmation bound to the fetched form instance, sends
+    // exactly one POST, and never auto-retries. Payment is not
+    // involved anywhere in this path.
+
+    /// True while a previous OD submit's outcome is unconfirmed:
+    /// further submits refuse until the student checks the ERP
+    /// and acknowledges via
+    /// [`Self::acknowledge_od_unknown_outcome_checked`].
+    pub fn od_unknown_outcome_pending(&self) -> bool {
+        self.od_gate.unknown_outcome_pending()
+    }
+
+    /// The student checked the ERP and knows whether the previous
+    /// OD application landed. Sends nothing; the next submit
+    /// still needs a fresh form and its own confirmation.
+    pub fn acknowledge_od_unknown_outcome_checked(&mut self) {
+        self.od_gate.acknowledge_unknown_outcome_checked();
+    }
+
+    /// Fetch the OD Apply form (`Academic > Attendance
+    /// Management > OD Apply by Student`, resolved by menu label)
+    /// and discover it as served. Returns the render schema; the
+    /// action and hidden tokens stay in the client, bound to
+    /// `schema.form_id`. An unreadable form is drift — the app
+    /// shows that, never a guessed form. Fetching sends no
+    /// application.
+    pub async fn fetch_od_apply_form(
+        &mut self,
+        now_unix: u64,
+    ) -> Result<OdFormSchema, ClientError> {
+        if self.state == SessionState::SignedOut {
+            return Err(ClientError::Erp(ErpError::SessionExpired));
+        }
+        let href = self
+            .menu
+            .resolve("Academic", "Attendance Management", "OD Apply by Student")?
+            .to_string();
+        let (response, page_url) = self.get_following(&href, now_unix).await?;
+        if (500..600).contains(&response.status) {
+            return Err(ClientError::Erp(ErpError::ErpServerError(format!(
+                "ERP answered HTTP {} for the OD Apply page",
+                response.status
+            ))));
+        }
+        let html = Self::body_text(&response, "od_apply")?;
+        self.check_expiry(response.status, &html)?;
+        if self.state == SessionState::Unknown {
+            self.state = SessionState::Active;
+            if self.landing_url.is_none() {
+                self.landing_url = Some(page_url.clone());
+            }
+        }
+        let discovered = MenuMap::discover(&html, &page_url, &self.config.origin);
+        if discovered.len() >= 2 {
+            self.menu = discovered;
+        }
+        let form = discover_od_apply_form(&html, &page_url, &self.config.origin)?;
+        let form_id = self.next_od_form_id;
+        self.next_od_form_id = self.next_od_form_id.wrapping_add(1).max(1);
+        let schema = form.schema(form_id);
+        self.pending_od = Some(PendingOdForm { form_id, form });
+        Ok(schema)
+    }
+
+    /// Submit the fetched OD form exactly once, on the student's
+    /// explicit confirmation of the review step.
+    ///
+    /// Order of refusals, all before any byte is sent: no fetched
+    /// form, a stale `form_id` (the form was refetched since the
+    /// student reviewed it), validation (unknown/missing/invalid
+    /// values, unknown required fields, attachment caps), then
+    /// the gate (no confirmation, a submit already in flight, a
+    /// previous unknown outcome still unchecked).
+    ///
+    /// Once the POST is attempted the fetched form is consumed —
+    /// a second call cannot resend it — except when nothing left
+    /// the device ([`OdApplyError::NeverSent`]), where the form
+    /// is kept and a fresh confirmation may try again. A sent
+    /// submit whose outcome cannot be confirmed returns
+    /// `Ok(OdApplyOutcome::Unknown)` and blocks further submits
+    /// until the student checks the ERP. There is no auto-retry.
+    pub async fn submit_od_apply(
+        &mut self,
+        form_id: u64,
+        submission: &OdSubmission,
+        user_confirmed: bool,
+        now_unix: u64,
+    ) -> Result<OdApplyOutcome, OdApplyError> {
+        let Some(pending) = self.pending_od.as_ref() else {
+            return Err(OdApplyError::NoFormFetched);
+        };
+        if pending.form_id != form_id {
+            return Err(OdApplyError::Refused(OdGateRefusal::StaleForm));
+        }
+        // Validate before the gate: a fixable value error must not
+        // consume the student's confirmation.
+        let request = pending.form.build_request(submission)?;
+        let permit = self.od_gate.confirm(form_id, user_confirmed)?;
+        let pending = self.pending_od.take().ok_or(OdApplyError::NoFormFetched)?;
+        let page_url = request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("referer"))
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        debug_assert_eq!(request.method, Method::Post);
+        debug_assert!(!request.retry, "OD submit POST is never retryable");
+
+        // The one POST.
+        let response = match self
+            .hop(request, MAX_RESPONSE_BODY_BYTES, now_unix)
+            .await
+        {
+            Ok(response) => response,
+            Err(ClientError::Erp(ErpError::NetworkError)) => {
+                // Never sent: keep the form, clear the gate. A
+                // fresh confirmation may submit again.
+                self.od_gate.record(permit, OdGateOutcome::NeverSent);
+                self.pending_od = Some(pending);
+                return Err(OdApplyError::NeverSent);
+            }
+            Err(ClientError::Erp(error)) => {
+                // Refused before sending (off-pin guard): nothing
+                // was submitted.
+                self.od_gate.record(permit, OdGateOutcome::NeverSent);
+                self.pending_od = Some(pending);
+                return Err(OdApplyError::Erp(error));
+            }
+            Err(_) => {
+                // Sent, outcome unknown (timeout / dropped /
+                // unusable answer). Never auto-retry.
+                self.od_gate.record(permit, OdGateOutcome::Unknown);
+                return Ok(OdApplyOutcome::Unknown(OdUnknownReason::Transport));
+            }
+        };
+
+        // Follow the post-submit redirect chain manually,
+        // same-host GET hops. Any failure here leaves the sent
+        // application's outcome unconfirmed: unknown, not retry.
+        let (final_response, _final_url) = if (300..400).contains(&response.status) {
+            match self
+                .follow_post_redirect(response, &page_url, now_unix)
+                .await
+            {
+                Ok(pair) => pair,
+                Err(_) => {
+                    self.od_gate.record(permit, OdGateOutcome::Unknown);
+                    return Ok(OdApplyOutcome::Unknown(
+                        OdUnknownReason::RedirectNotFollowed,
+                    ));
+                }
+            }
+        } else {
+            (response, page_url)
+        };
+
+        let html = match Self::body_text(&final_response, "od_apply") {
+            Ok(html) => html,
+            Err(_) => {
+                self.od_gate.record(permit, OdGateOutcome::Unknown);
+                return Ok(OdApplyOutcome::Unknown(OdUnknownReason::UnreadableResponse));
+            }
+        };
+        let outcome = classify_od_apply_response(final_response.status, &html);
+        match outcome {
+            OdApplyOutcome::Submitted => {
+                self.od_gate.record(permit, OdGateOutcome::Submitted);
+            }
+            OdApplyOutcome::Rejected(_) => {
+                self.od_gate.record(permit, OdGateOutcome::Rejected);
+            }
+            OdApplyOutcome::Unknown(reason) => {
+                self.od_gate.record(permit, OdGateOutcome::Unknown);
+                if reason == OdUnknownReason::SessionExpired {
+                    self.state = SessionState::Expired;
+                    self.menu = MenuMap::default();
+                    self.landing_url = None;
+                }
+            }
+        }
+        // A final page carrying the menu refreshes the map, as on
+        // read fetches (hrefs rotate per session).
+        if self.state != SessionState::Expired {
+            let discovered = MenuMap::discover(&html, &_final_url, &self.config.origin);
+            if discovered.len() >= 2 {
+                self.menu = discovered;
+                self.state = SessionState::Active;
+            }
+        }
+        Ok(outcome)
+    }
+
+}

@@ -1,8 +1,8 @@
 //! Stdio JSON-RPC transport for MCP (newline-delimited, one message per
 //! line — the MCP stdio framing). Local stdio on the student's own
-//! machine is the only mode this skeleton supports: no sockets, no HTTP,
-//! no hosting. Any hosted remote is gate D3 (PLAN.md section 4e) and is
-//! not built here.
+//! machine is the only mode supported: no sockets, no HTTP, no
+//! hosting. Any hosted remote is gate D3 (PLAN.md section 4e),
+//! undecided and not built here — flag-only.
 //!
 //! Protocol surface: `initialize`, `notifications/initialized`, `ping`,
 //! `tools/list`, `tools/call`. Tool execution failures (consent,
@@ -22,7 +22,7 @@ use crate::core::{CoreData, DataSource, Freshness};
 use crate::error::CoreError;
 use crate::tools::{TOOL_NAMES, call_tool, tool_definitions};
 
-/// MCP protocol revisions this skeleton speaks, newest first.
+/// MCP protocol revisions this server speaks, newest first.
 pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// One message cap, shared by the stdio loop and [`Server::handle_line`]:
@@ -374,11 +374,14 @@ impl<C: CoreData> Server<C> {
              presented as a real student's data. Read-only tools only: \
              there is no payment tool and no write tool."
         } else {
-            "Read-only MITAOE ERP data for the consenting student. \
-             Every result carries a freshness stamp; stale or demo data is \
-             flagged, never presented as current. There is no payment tool \
-             and no write tool. On session_expired, ask the student to log \
-             in again themselves; never retry silently."
+            "Read-only MITAOE ERP data for the consenting student, \
+             served from the local cache the app synced (never a fresh \
+             ERP fetch). Every result carries a freshness stamp; stale \
+             data is flagged, never presented as current, and a page \
+             that has not synced is a cache_unavailable error, not \
+             empty data. There is no payment tool and no write tool. \
+             On session_expired, ask the student to log in again \
+             themselves; never retry silently."
         };
         Ok(json!({
             "protocolVersion": version,
@@ -587,7 +590,7 @@ fn success_result(tool: &str, snapshot: &crate::core::Snapshot) -> Value {
     if snapshot.freshness.source == DataSource::Mock {
         warnings.push(json!({
             "kind": "demo_data",
-            "message": "invented demo data from the mock core; not ERP data"
+            "message": "invented demo data; not ERP data"
         }));
     } else if snapshot.freshness.fetched_at_unix.is_none() {
         // A real-core snapshot with no fetch time has unknown

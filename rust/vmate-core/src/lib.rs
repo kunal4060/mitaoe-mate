@@ -31,10 +31,11 @@
 //!    under the cookie gate (see [`Core::current`]).
 //! 2. **Session slot** (`Core::slot`) — dropped before calling `account_changed()`,
 //!    `identity_may_have_changed()`, or `otp::Board::close_all()`.
-//! 3. **File locks** (`store::Locks`: `account` → `forwarding`; `changes`; `device`; `demo`;
-//!    `regno`; `access`; `config`; `forwarding_leave`; `SettingsStore::write_lock`;
-//!    `Shared::consent_write`; `Shared::docs_write`) — `account` may nest `forwarding`
-//!    (`Core::forget_held`); `SettingsStore::write_lock` may nest `SettingsStore::state`;
+//! 3. **File locks** (`store::Locks`: `account` → `forwarding` → `erp_cache`; `changes`;
+//!    `device`; `demo`; `regno`; `access`; `config`; `forwarding_leave`;
+//!    `SettingsStore::write_lock`; `Shared::consent_write`; `Shared::docs_write`) — `account`
+//!    may nest `forwarding` (`Core::forget_held`), which may nest `erp_cache` (ERP cache
+//!    teardown); `SettingsStore::write_lock` may nest `SettingsStore::state`;
 //!    `consent_write` may nest `Shared::consent`; `docs_write` may nest `Shared::docs`; `config`
 //!    may nest `Shared::client_config`.
 //! 4. **Cookie stores** (the shared store's gate → `store::cookies::Shared::active` →

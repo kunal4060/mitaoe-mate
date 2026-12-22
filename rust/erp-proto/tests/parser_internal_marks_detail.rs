@@ -10,11 +10,18 @@
 //! code is popup identity (it keys the request and cache path), so a
 //! missing/blank/conflicting/control-carrying code is layout drift;
 //! the course name is optional display text. A recognised popup with
-//! zero components is legitimately empty; a body without the
-//! recognised layout marker fails loudly instead of parsing as an
-//! empty component list over good cache. Payment is out of scope
-//! entirely: payment affordances on a drifted/hostile page are never
-//! parsed or stored. Fixtures are MOCK (invented values).
+//! zero components is legitimately empty; a body without a recognised
+//! layout fails loudly instead of parsing as an empty component list
+//! over good cache. Payment is out of scope entirely: payment
+//! affordances on a drifted/hostile page are never parsed or stored.
+//! Fixtures are MOCK (invented values).
+//!
+//! Real-layout extraction is header-anchored: an Assessment +
+//! Obtained header row anchors the table, columns map by header
+//! text, and a Max column is read only when printed — the real
+//! internal marks pages show obtained only, so no max column means
+//! `max: None` on every component. The mock format remains a
+//! fixture-only fallback behind its explicit marker.
 
 use erp_proto::cache_guard::EmptyPolicy;
 use erp_proto::error::ErpError;
@@ -74,7 +81,7 @@ fn assert_layout(html: &str) -> String {
 fn fixture_popup_exact_spec_identity_and_stamp() {
     let data =
         parse(include_str!("../fixtures/internal_marks_detail.html")).expect("fixture parses");
-    assert_eq!(data.course_code, "MOCK301");
+    assert_eq!(data.course_code, "2301301T");
     assert_eq!(data.course_name.as_deref(), Some("Mock Data Structures"));
     assert_eq!(data.fetched_at_unix, NOW);
     assert_eq!(
@@ -473,4 +480,244 @@ fn stamp_passthrough_json_round_trip_and_no_payment_ever_stored() {
     assert!(json.contains("\"obtained\":8.0"), "{json}");
     let back: InternalMarksDetailData = serde_json::from_str(&json).expect("deserializes");
     assert_eq!(back, data);
+}
+
+// ---------------------------------------------------------------------------
+// Real HTML table shape (header-anchored; invented values, no mock marker).
+// ---------------------------------------------------------------------------
+
+/// A real-shape popup: identity labels above an Assessment/Obtained
+/// table with NO max column — the shape the real internal marks
+/// pages print (obtained only), so every `max` must be `None`.
+fn real_page(rows: &str) -> String {
+    format!(
+        "<html><body><div class=\"popup\">\
+         <table><tr><td>Course Code</td><td>2310211T</td></tr>\
+         <tr><td>Course Name</td><td>Data Structures</td></tr></table>\
+         <table><thead><tr><th>Assessment Type</th><th>Obtained</th></tr></thead>\
+         <tbody>{rows}</tbody></table></div></body></html>"
+    )
+}
+
+#[test]
+fn real_table_without_max_column_max_is_none_never_invented() {
+    let html = real_page(
+        "<tr><td>IA 1</td><td>8</td></tr>\
+         <tr><td>IA 2</td><td></td></tr>\
+         <tr><td>Mid Term</td><td>15.5</td></tr>\
+         <tr><td>Quiz</td><td>0</td></tr>\
+         <tr><td>Viva</td><td>-</td></tr>\
+         <tr><td>Assignment</td><td>AB</td></tr>",
+    );
+    let data = parse(&html).expect("real popup parses");
+    assert_eq!(data.course_code, "2310211T");
+    assert_eq!(data.course_name.as_deref(), Some("Data Structures"));
+    assert_eq!(data.fetched_at_unix, NOW);
+    assert_eq!(
+        triples(&data),
+        [
+            ("IA 1", Some(8.0), None),
+            // Blank / dash / AB obtained is unposted, never 0.
+            ("IA 2", None, None),
+            ("Mid Term", Some(15.5), None),
+            ("Quiz", Some(0.0), None),
+            ("Viva", None, None),
+            ("Assignment", None, None),
+        ],
+        "obtained as printed; absent max column is None on every row"
+    );
+}
+
+#[test]
+fn real_table_with_max_column_maps_by_header_not_position() {
+    // Shuffled columns, an extra serial column, header variants and
+    // nested markup/entities: mapping is by header text alone.
+    let html = "<html><body>\
+        <p>Subject Code : 2310218L</p><p>Subject Name : DS Lab</p>\
+        <table><tr><th>Sr. No.</th><th>Maximum Marks</th>\
+        <th>Marks Obtained</th><th>Assessment</th></tr>\
+        <tr><td>1</td><td>10</td><td>11</td><td><span>IA &amp; Quiz</span></td></tr>\
+        <tr><td>2</td><td></td><td>7.5</td><td>Mid&nbsp;Term</td></tr>\
+        <tr><td>3</td><td>20</td><td></td><td>End Term</td></tr></table>\
+        </body></html>";
+    let data = parse(html).expect("real popup parses");
+    assert_eq!(data.course_code, "2310218L", "label casing preserved");
+    assert_eq!(data.course_name.as_deref(), Some("DS Lab"));
+    assert_eq!(
+        triples(&data),
+        [
+            // Obtained above max preserved: no scheme assumed.
+            ("IA & Quiz", Some(11.0), Some(10.0)),
+            ("Mid Term", Some(7.5), None),
+            ("End Term", None, Some(20.0)),
+        ]
+    );
+}
+
+#[test]
+fn real_identity_from_code_column_and_combined_label() {
+    // No label above: a code column in the table supplies identity,
+    // and every row must agree on it.
+    let html = "<table><tr><th>Course Code</th><th>Course Name</th>\
+        <th>Assessment Type</th><th>Obtained</th></tr>\
+        <tr><td>2310211T</td><td>Data Structures</td><td>IA 1</td><td>8</td></tr>\
+        <tr><td>2310211T</td><td>Data Structures</td><td>IA 2</td><td>9</td></tr></table>";
+    let data = parse(html).expect("code-column popup parses");
+    assert_eq!(data.course_code, "2310211T");
+    assert_eq!(data.course_name.as_deref(), Some("Data Structures"));
+    assert_eq!(data.components.len(), 2);
+
+    // Combined "code - name" printed as the code label value splits.
+    let html = "<div>Course Code: 2310211T - Data Structures</div>\
+        <table><tr><th>Assessment Type</th><th>Obtained</th></tr>\
+        <tr><td>IA 1</td><td>8</td></tr></table>";
+    let data = parse(html).expect("combined-label popup parses");
+    assert_eq!(data.course_code, "2310211T");
+    assert_eq!(data.course_name.as_deref(), Some("Data Structures"));
+}
+
+#[test]
+fn real_missing_or_conflicting_identity_is_drift() {
+    let table = "<table><tr><th>Assessment Type</th><th>Obtained</th></tr>\
+                 <tr><td>IA 1</td><td>8</td></tr></table>";
+    for html in [
+        // Anchored table but no printed identity anywhere.
+        table.to_string(),
+        // Conflicting code labels: ambiguous, never first-wins.
+        format!("<p>Course Code: 2310211T</p><p>Course Code: 2310218T</p>{table}"),
+        // Label identity conflicts with the table's code column.
+        "<p>Course Code: 2310211T</p>\
+         <table><tr><th>Course Code</th><th>Assessment Type</th><th>Obtained</th></tr>\
+         <tr><td>2310218T</td><td>IA 1</td><td>8</td></tr></table>"
+            .to_string(),
+        // Rows disagree on the code column.
+        "<table><tr><th>Course Code</th><th>Assessment Type</th><th>Obtained</th></tr>\
+         <tr><td>2310211T</td><td>IA 1</td><td>8</td></tr>\
+         <tr><td>2310218T</td><td>IA 2</td><td>9</td></tr></table>"
+            .to_string(),
+    ] {
+        assert_layout(&html);
+    }
+    // Conflicting names are unknown display text, not drift.
+    let html = format!(
+        "<p>Course Code: 2310211T</p><p>Course Name: DS</p>\
+         <p>Course Name: OS</p>{table}"
+    );
+    let data = parse(&html).expect("popup parses");
+    assert_eq!(data.course_name, None);
+    assert_eq!(data.components.len(), 1);
+}
+
+#[test]
+fn real_header_anchor_required_both_columns_unambiguous() {
+    for html in [
+        // Login bounce / no table at all.
+        "<html><body>Please login again</body></html>".to_string(),
+        // Assessment without obtained, obtained without assessment.
+        real_page("").replace("<th>Obtained</th>", "<th>Remarks</th>"),
+        real_page("").replace("<th>Assessment Type</th>", "<th>Subject</th>"),
+        // A max column alone never anchors as obtained.
+        real_page("").replace("<th>Obtained</th>", "<th>Max Marks</th>"),
+        // Duplicate anchors are ambiguous, never first-wins.
+        "<p>Course Code: 2310211T</p><table><tr><th>Assessment Type</th>\
+         <th>Obtained</th><th>Marks Obtained</th></tr>\
+         <tr><td>IA 1</td><td>8</td><td>9</td></tr></table>"
+            .to_string(),
+        "<p>Course Code: 2310211T</p><table><tr><th>Assessment Type</th>\
+         <th>Component</th><th>Obtained</th></tr>\
+         <tr><td>IA 1</td><td>IA 1</td><td>8</td></tr></table>"
+            .to_string(),
+        "<p>Course Code: 2310211T</p><table><tr><th>Assessment Type</th>\
+         <th>Obtained</th><th>Max</th><th>Maximum Marks</th></tr>\
+         <tr><td>IA 1</td><td>8</td><td>10</td><td>10</td></tr></table>"
+            .to_string(),
+    ] {
+        assert_layout(&html);
+    }
+}
+
+#[test]
+fn real_recognised_empty_and_no_records_row() {
+    let data = parse(&real_page("")).expect("empty real popup parses");
+    assert_eq!(data.course_code, "2310211T");
+    assert!(data.components.is_empty());
+    assert!(pagespec::INTERNAL_MARKS_DETAIL.is_empty(&data));
+
+    let data = parse(&real_page(
+        "<tr><td colspan=\"2\">No records found</td></tr>",
+    ))
+    .expect("no-records popup parses");
+    assert!(data.components.is_empty());
+}
+
+#[test]
+fn real_bad_numbers_and_blank_assessment_are_drift() {
+    for value in ["8/10", "1e2", "+8", "-1", "NaN", "inf", "8%", "eight"] {
+        assert_layout(&real_page(&format!(
+            "<tr><td>IA 1</td><td>{value}</td></tr>"
+        )));
+    }
+    // A drifted max cell poisons the page too: no partial list.
+    let html = "<p>Course Code: 2310211T</p><table>\
+        <tr><th>Assessment Type</th><th>Obtained</th><th>Max</th></tr>\
+        <tr><td>IA 1</td><td>8</td><td>ten</td></tr></table>";
+    assert_layout(html);
+    // Blank assessment beside a good row: drift, not a skipped row.
+    assert_layout(&real_page(
+        "<tr><td>IA 1</td><td>8</td></tr><tr><td></td><td>9</td></tr>",
+    ));
+}
+
+#[test]
+fn real_fake_tables_total_repeated_header_and_leakage() {
+    // Comment/script fake tables are text; the anchored table's own
+    // total row and repeated header are not components; rows of a
+    // following table never leak in; duplicates are preserved.
+    let html = format!(
+        "<!-- <table><tr><th>Assessment Type</th><th>Obtained</th></tr>\
+              <tr><td>FAKE1</td><td>99</td></tr></table> -->\
+         <script>var t = '<tr><td>FAKE2</td><td>99</td></tr>';</script>{}\
+         <table><tr><td>IA 9</td><td>99</td></tr></table>",
+        real_page(
+            "<tr><td>IA 1</td><td>8</td></tr>\
+             <tr><th>Assessment Type</th><th>Obtained</th></tr>\
+             <tr><td>IA 1</td><td>8</td></tr>\
+             <tr><td></td><td></td></tr>\
+             <tr><td>Total</td><td>16</td></tr>"
+        )
+    );
+    let data = parse(&html).expect("real popup parses");
+    assert_eq!(
+        triples(&data),
+        [("IA 1", Some(8.0), None), ("IA 1", Some(8.0), None)]
+    );
+}
+
+#[test]
+fn real_payment_column_never_stored_and_mock_still_fallback() {
+    let html = "<p>Course Code: 2310211T</p><table>\
+        <tr><th>Assessment Type</th><th>Obtained</th><th>Pay Now</th></tr>\
+        <tr><td>IA 1</td><td>8</td>\
+        <td><a href=\"https://pay.example.invalid/checkout\">Pay</a></td></tr></table>";
+    let data = parse(html).expect("real popup parses");
+    assert_eq!(triples(&data), [("IA 1", Some(8.0), None)]);
+    let json = serde_json::to_string(&data).expect("serializes");
+    for banned in ["pay", "checkout"] {
+        assert!(
+            !json.to_lowercase().contains(banned),
+            "cached JSON must not carry {banned}: {json}"
+        );
+    }
+    assert!(json.contains("\"max\":null"), "{json}");
+
+    // The mock marker still selects the fixture format even beside a
+    // real-shaped table.
+    let html = format!(
+        "{}{}",
+        page(&row("Mock A1", Some("8"), Some("10"))),
+        real_page("<tr><td>IA 1</td><td>9</td></tr>")
+    );
+    let data = parse(&html).expect("mock fallback parses");
+    assert_eq!(data.course_code, "MOCK301");
+    assert_eq!(triples(&data), [("Mock A1", Some(8.0), Some(10.0))]);
 }

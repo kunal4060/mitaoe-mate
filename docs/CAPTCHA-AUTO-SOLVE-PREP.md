@@ -1,4 +1,4 @@
-# Auto-captcha solve — prep (NOT enabled)
+# Auto-captcha solve — prep, then ACTIVATED (22 Dec 2026, 08:20 IST)
 
 Written 22 Dec 2026 on Kunal's order: *"auto captcha ke liye jo bhi
 lagega bana ke rakh, bolu toh add kar dena"* + *"ek agent ko kaam pe
@@ -7,6 +7,18 @@ first, auto try later**. So this file + `rust/erp-proto/src/captcha_solver.rs`
 are everything that can be prepared now, kept **unwired and disabled**.
 Nothing here is called by the app, the login flow, or MCP. Enabling is
 a separate, explicit decision by Kunal (checklist in §7).
+
+> **Activation update (22 Dec 2026, 08:20 IST):** Kunal gave that
+> decision — *"login me AUTO CAPTCHA laga do"*. The solver is now wired
+> into `rust/erp-proto/src/login_flow.rs` (auto first once per challenge,
+> manual fallback, max 1 auto attempt/login, one permit = one POST) with a
+> template-classifier pipeline + train/evaluate harness tested on synthetic
+> captchas, and the Kotlin captcha field wired behind the demo-only gate.
+> `AUTO_CAPTCHA_ENABLED = true`; `AUTO_CAPTCHA_CALIBRATED = false` because
+> §1's unknowns still hold — no labelled sample exists, accuracy is
+> unmeasured, the shipped solver has zero templates and declines to manual.
+> §5's measurement protocol + enable bar are now the calibration step that
+> flips the second constant. Recorded in `docs/COORDINATION.md`.
 
 Payment is permanently out of scope as everywhere else; this doc does
 not touch it.

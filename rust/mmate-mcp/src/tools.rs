@@ -97,7 +97,7 @@ pub fn tool_definitions() -> Value {
         tool(
             "fees_readonly",
             "Fee rows as printed per ledger (year/semester/category; \
-             total/paid/balance/concession/refund/total due in paise; \
+             applied/paid/excess/outstanding amount in paise; \
              installments with due date and fine if printed). Read-only \
              display only: there is no payment tool, payment link or pay \
              action, in the app or via MCP.",

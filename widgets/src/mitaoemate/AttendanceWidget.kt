@@ -55,13 +55,16 @@ object AttendanceWidget : GlanceAppWidget() {
             Line("84%", "Data Structures", false, "CSE2001", "38 of 45", true),
         )
         val at = System.currentTimeMillis()
-        provideContent { WidgetTheme { Widget(Data(lines, at - 2 * 3_600_000L), at) } }
+        provideContent { WidgetTheme { Widget(Data(lines, at - 2 * 3_600_000L, demo = true), at) } }
     }
 
-    /** [updatedAtMs] is when attendance was last fetched. */
-    private class Data(val lines: List<Line>, val updatedAtMs: Long)
+    /** [updatedAtMs] is when attendance was last fetched; [demo] labels fictional bundle/preview data. */
+    private class Data(val lines: List<Line>, val updatedAtMs: Long, val demo: Boolean)
 
+    // Real-data seam (docs/WIDGETS-REAL-DATA.md): only this load swaps to
+    // the erp_bridge record once it crosses FFI; Line/render stay.
     private suspend fun load(context: Context): Data? = Widgets.cached(context, "attendance") { c, f ->
+        val demo = Widgets.demoData(c, f)
         val attendance = c.cachedAttendance(f) ?: return@cached null
         val courses = attendance.courses
         val insights = Settings.current.calculatedInsights
@@ -83,7 +86,7 @@ object AttendanceWidget : GlanceAppWidget() {
             // the neutral/safe styling, whatever its percentage says.
             val safe = !it.debarred && (!insights || it.safe || noClassesYet(it))
             Line(percent, name, it.kind == ClassKind.LAB, widgetText(it.code, 32), label, safe)
-        }.let { Data(it, widgetUpdatedAtMs(attendance.updatedAt)) }
+        }.let { Data(it, widgetUpdatedAtMs(attendance.updatedAt), demo) }
     }
 
     @Composable
@@ -92,16 +95,16 @@ object AttendanceWidget : GlanceAppWidget() {
         val age = data?.let { dataAge(it.updatedAtMs, renderMs) }
         val top = lines.firstOrNull()
         if (top == null) {
-            WidgetMessage("attendance", "widget_user_check", if (data == null) "Open MITAOE Mate to load your attendance" else "No attendance yet", age)
+            WidgetMessage("attendance", "widget_user_check", if (data == null) "Open MITAOE Mate to load your attendance" else widgetDemoLabel(data?.demo == true, "No attendance yet"), age)
             return
         }
         if (!widgetTall()) {
-            WidgetShort("attendance", top.advice, top.name, { BadgeText(top.percent, top.kind, !top.safe) }, !top.safe, age = age)
+            WidgetShort("attendance", widgetDemoLabel(data?.demo == true, top.advice), top.name, { BadgeText(top.percent, top.kind, !top.safe) }, !top.safe, age = age)
             return
         }
         val c = GlanceTheme.colors
         val adviceChars = rowTrailingChars(LocalSize.current.width.value, fixedDp = 44f, maxChars = 18, fontScale = widgetFontScale())
-        WidgetTall("attendance", top.percent, top.advice, top.name, { Chips("", listOf(top.code.takeIf { it != top.name }.orEmpty(), top.kind), 12.sp) }, if (lines.size > 1) "Attendance" else "", !top.safe, age = age) { open ->
+        WidgetTall("attendance", top.percent, top.advice, top.name, { Chips("", listOf(top.code.takeIf { it != top.name }.orEmpty(), top.kind), 12.sp) }, widgetDemoLabel(data?.demo == true, if (lines.size > 1) "Attendance" else ""), !top.safe, age = age) { open ->
             val rows = widgetRows(lines.drop(1))
             itemsIndexed(rows) { i, l ->
                 val tone = if (l.safe) c.onSurfaceVariant else c.error

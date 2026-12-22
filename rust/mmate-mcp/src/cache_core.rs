@@ -1,0 +1,1385 @@
+//! The real, cache-backed [`CoreData`]: read-only over the
+//! `erp_bridge` envelope files the app already synced.
+//!
+//! On-disk contract (owned by `vmate-core`'s `erp_bridge::cache_io`,
+//! mirrored here as a reader only — this crate never writes, creates,
+//! renames or deletes a cache file, and `clippy.toml` bans the write
+//! spellings):
+//!
+//! ```text
+//! <data_dir>/erp-pages/real/<session>/<semester>/<cache_file>   term-scoped
+//! <data_dir>/erp-pages/real/<cache_file>                        global
+//! <data_dir>/erp-pages/real/<session>/<semester>/<stem>/<arg>.json  popups
+//! <data_dir>/erp-pages/demo/…                                   demo mirror
+//! ```
+//!
+//! Each file is one stamped JSON envelope
+//! `{ page, stamp: { term, generation, fetched_at_unix,
+//! schema_version }, payload }`, where `payload` is the page's typed
+//! `erp-proto` shape. Page names, cache paths, schema versions and
+//! freshness TTLs all come from the `erp-proto` page registry
+//! ([`PageSpec`]), never from literals here, so this read path cannot
+//! drift from the app's cache format: a schema bump in `erp-proto`
+//! makes old envelopes refuse here exactly as they refuse in the app.
+//! The envelope decode itself is this module's own (the bridge's
+//! `decode_cache` lives in `vmate-core`, whose graph — transport,
+//! credential custody — must never enter this crate).
+//!
+//! Honesty rules, same as the mock core's contract but with real data:
+//!
+//! - **Absent cache is unavailable, never mock.** A page with no
+//!   envelope (not synced yet, corrupt, wrong page/schema/term,
+//!   unreadable, or a term-scoped page with no term configured) is a
+//!   structured `cache_unavailable` error. It is never replaced by
+//!   invented data, an empty list or zeroed numbers: "we do not know"
+//!   and "the ERP printed nothing" are different answers, and only a
+//!   present envelope may claim the second.
+//! - **Freshness from the stamp.** Every snapshot carries
+//!   `source: cache`, the envelope's `fetched_at_unix`, its age at
+//!   call time, and `stale` once past the page's registry TTL. A tool
+//!   that merges several envelopes (exam schedule + registration,
+//!   fees ledgers, attendance-history popups, marks detail popups)
+//!   stamps the oldest fetch and is stale if any part is: the merged
+//!   answer is only as fresh as its stalest input. Stale data is
+//!   returned flagged, never hidden and never presented as current.
+//! - **Whitelist output.** Payloads are decoded into their typed
+//!   `erp-proto` shapes and re-emitted field by field in the mock
+//!   core's documented shapes (minus `demo`), so nothing unlisted can
+//!   ride through: `profile` stays the redacted
+//!   name/branch/semester subset (PRN/email/phone/division/batch/
+//!   `extra` are decoded only to be dropped), a notice attachment's
+//!   URL is always withheld (`url: null`, downloads stay in the app —
+//!   a session href or payment link in a tampered cache therefore
+//!   cannot leave through MCP), admit-card `extra` columns are
+//!   dropped, and exam-registration `extra` entries whose label
+//!   looks credential/payment-shaped are dropped. The payload's own
+//!   `fetched_at_unix` is stripped: the freshness envelope owns fetch
+//!   time. There is no payment, write or credential surface here, as
+//!   anywhere in this crate (PLAN.md section 4d/4e); fees are printed
+//!   balances only, and the hostel ledger is read only if its
+//!   envelope exists (its page stays disabled in the registry until
+//!   a non-payment read source is verified — reading a present file
+//!   navigates nothing).
+//! - **Demo namespace is demo.** Pointing this core at the `demo`
+//!   namespace (the app's fictional-data mirror) makes
+//!   [`CoreData::is_mock`] true, stamps `source: mock` and injects
+//!   `demo: true`, so demo envelopes can exercise the real read path
+//!   without ever passing as a real student's data. The `real`
+//!   namespace is the default and the only one the binary serves
+//!   without an explicit `--demo-namespace` flag.
+//!
+//! No network, no login, no credentials: a tool call reads files the
+//! app synced earlier, on the student's own machine, over local
+//! stdio. Any hosted/remote variant is decision gate D3, undecided
+//! and not built here.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use erp_proto::cache_guard::PageStamp;
+use erp_proto::pagespec::{
+    ADMIT_CARD, ATTENDANCE, ATTENDANCE_HISTORY, COURSE_REGISTERED, DASHBOARD, EXAM_REGISTRATION,
+    EXAM_SCHEDULE, FEES, HOLIDAYS, HOSTEL_FEES, INTERNAL_MARKS, INTERNAL_MARKS_DETAIL, NOTICES,
+    PLACEMENT, PROFILE, PageSpec, Query, RESULTS, TIMETABLE,
+};
+use erp_proto::term::TermKey;
+use erp_proto::types::{
+    AttendanceEntry, AttendanceStatus, CourseType, ExamRegistrationKind, FeeKind, FeeStatus,
+    LabelValue, Weekday,
+};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::core::{AttendanceHistoryArgs, CoreData, DataSource, Freshness, NoticesArgs, Snapshot};
+use crate::error::CoreError;
+
+/// Cache root under the app data folder, sibling of the legacy VTOP
+/// `pages/` tree. Mirrors `erp_bridge::cache_io::ERP_CACHE_ROOT`; the
+/// two must never drift (a rename there is a cache-format change, and
+/// this reader would then honestly report every page unavailable
+/// rather than read the wrong tree).
+const ERP_CACHE_ROOT: &str = "erp-pages";
+
+/// Read cap for one envelope, matching the bridge cache I/O cap: a
+/// restored/tampered file far past this is corrupt (= unavailable),
+/// not an unbounded allocation.
+const MAX_ENVELOPE_BYTES: u64 = 32 << 20;
+
+/// Cap on popup files aggregated by one `attendance_history` call
+/// (one file per course). Past this the cache is not a plausible
+/// course set; refusing beats silently truncating history.
+const MAX_POPUP_FILES: usize = 512;
+
+/// IST offset from UTC in seconds (no DST). The ERP, its timetable
+/// weekdays and "today" are IST concepts; the student's machine clock
+/// timezone is not consulted.
+const IST_OFFSET_SECONDS: u64 = 5 * 3_600 + 1_800;
+
+/// Which student's cache a file belongs to, mirroring the bridge's
+/// structural namespaces: distinct directories, so demo data can
+/// never be read as real data (or the reverse) whatever page/term a
+/// caller passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CacheNamespace {
+    /// The signed-in student's real synced cache. The default.
+    #[default]
+    Real,
+    /// The app's fictional demo mirror. Serving it is demo mode:
+    /// disclosed at `initialize`, `demo: true` in every payload,
+    /// `source: mock` in every freshness stamp.
+    Demo,
+}
+
+impl CacheNamespace {
+    fn segment(self) -> &'static str {
+        match self {
+            CacheNamespace::Real => "real",
+            CacheNamespace::Demo => "demo",
+        }
+    }
+
+    fn is_demo(self) -> bool {
+        matches!(self, CacheNamespace::Demo)
+    }
+}
+
+/// One stored envelope, decoded. The wire shape is the bridge's
+/// `ErpCacheEnvelope<T>`; unknown fields are ignored on decode and
+/// never re-emitted (output is whitelist-built per tool).
+#[derive(Debug, Deserialize)]
+struct Envelope<T> {
+    page: String,
+    stamp: PageStamp,
+    payload: T,
+}
+
+fn unavailable(what: &str, detail: impl Into<String>) -> CoreError {
+    CoreError::CacheUnavailable {
+        what: what.to_string(),
+        detail: detail.into(),
+    }
+}
+
+fn system_now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// The cache-backed core. Construct with the app's data directory
+/// (the folder containing `erp-pages/`) and the current term for
+/// term-scoped pages; global pages (fees, notices, profile,
+/// placements, holidays) read without one. The term is explicit,
+/// never guessed from the cache tree: archived terms sit beside the
+/// current one, and picking whichever envelope is newest would
+/// silently serve an archived term as current whenever the current
+/// term has not synced yet.
+#[derive(Debug, Clone)]
+pub struct CacheCore {
+    data_dir: PathBuf,
+    namespace: CacheNamespace,
+    term: Option<TermKey>,
+    clock: fn() -> u64,
+}
+
+impl CacheCore {
+    /// Real-namespace core over `data_dir`, wall clock for ages.
+    pub fn new(data_dir: impl Into<PathBuf>, term: Option<TermKey>) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+            namespace: CacheNamespace::Real,
+            term,
+            clock: system_now_unix,
+        }
+    }
+
+    /// Serve the demo namespace instead (demo mode; see module docs).
+    pub fn with_namespace(mut self, namespace: CacheNamespace) -> Self {
+        self.namespace = namespace;
+        self
+    }
+
+    /// Inject the clock (unix seconds). Tests pin it so age/stale/
+    /// today answers are deterministic; production keeps the wall
+    /// clock from [`CacheCore::new`].
+    pub fn with_clock(mut self, clock: fn() -> u64) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub fn namespace(&self) -> CacheNamespace {
+        self.namespace
+    }
+
+    pub fn term(&self) -> Option<&TermKey> {
+        self.term.as_ref()
+    }
+
+    fn namespace_root(&self) -> PathBuf {
+        self.data_dir
+            .join(ERP_CACHE_ROOT)
+            .join(self.namespace.segment())
+    }
+
+    /// The exact file for `spec` under `query`, derived from the
+    /// registry spec — never from a caller-supplied string — and
+    /// re-rooted under the namespace, segment by segment, exactly as
+    /// the bridge cache I/O derives it. Segments are re-validated
+    /// even though the spec escapes them: this is the last point
+    /// before a path reaches the disk, and a future spec change must
+    /// not be able to aim a read outside the namespace root.
+    fn path_for<T>(&self, spec: &PageSpec<T>, query: &Query<'_>) -> Result<PathBuf, CoreError> {
+        if spec.term_scoped && self.term.is_none() {
+            return Err(unavailable(
+                spec.name,
+                "no current term is configured for this server, so the \
+                 term-scoped cache cannot be located; restart with the \
+                 student's session and semester",
+            ));
+        }
+        let spec_path = spec.cache_path(query).map_err(|_| {
+            // The registry refused the query (an argument too long for
+            // a cache path segment, …). The argument value is never
+            // echoed: it is client-controlled.
+            CoreError::InvalidArgument {
+                detail: format!("arguments cannot address the cached {} page", spec.name),
+            }
+        })?;
+        let below = spec_path.strip_prefix("pages/").filter(|below| {
+            !below.is_empty()
+                && below.split('/').all(|segment| {
+                    !segment.is_empty()
+                        && segment != "."
+                        && segment != ".."
+                        && !segment.chars().any(|ch| ch.is_control() || ch == '\\')
+                })
+        });
+        let Some(below) = below else {
+            return Err(unavailable(
+                spec.name,
+                "the page registry produced an unusable cache path",
+            ));
+        };
+        let mut path = self.namespace_root();
+        for segment in below.split('/') {
+            path.push(segment);
+        }
+        Ok(path)
+    }
+
+    fn query(&self) -> Query<'_> {
+        Query {
+            term: self.term.as_ref(),
+            args: &[],
+            discovered_href: None,
+        }
+    }
+
+    /// Decodes one envelope's JSON for `spec`, refusing corrupt
+    /// bytes, a different page, a stale parser schema, or another
+    /// term's payload — the bridge `decode_cache` rules, re-owned
+    /// here (see module docs). Pure: no filesystem, unit-tested.
+    fn decode<T: DeserializeOwned>(
+        &self,
+        spec: &PageSpec<T>,
+        json_text: &str,
+    ) -> Result<Envelope<T>, CoreError> {
+        let envelope: Envelope<T> = serde_json::from_str(json_text).map_err(|_| {
+            unavailable(
+                spec.name,
+                "the cached envelope is corrupt or not in the expected shape; \
+                 sync again in MITAOE Mate",
+            )
+        })?;
+        if envelope.page != spec.name {
+            return Err(unavailable(
+                spec.name,
+                "the cached envelope belongs to a different page; sync again \
+                 in MITAOE Mate",
+            ));
+        }
+        if envelope.stamp.schema_mismatch(spec.schema_version) {
+            return Err(unavailable(
+                spec.name,
+                format!(
+                    "the cached envelope uses schema {} but this server expects {}; \
+                     sync again in MITAOE Mate",
+                    envelope.stamp.schema_version, spec.schema_version
+                ),
+            ));
+        }
+        if spec.term_scoped && envelope.stamp.term.as_ref() != self.term.as_ref() {
+            return Err(unavailable(
+                spec.name,
+                "the cached envelope belongs to another term; sync the current \
+                 term in MITAOE Mate",
+            ));
+        }
+        Ok(envelope)
+    }
+
+    /// Reads and decodes the envelope at `path` for `spec`:
+    /// `Ok(None)` only when the file is absent. A present but
+    /// unreadable/oversize/non-UTF-8/corrupt file is an error, never
+    /// absence — presenting "not synced yet" for a cache that exists
+    /// but cannot be trusted would misdirect the student, and
+    /// presenting its numbers would be worse.
+    fn read_at<T: DeserializeOwned>(
+        &self,
+        spec: &PageSpec<T>,
+        path: &Path,
+    ) -> Result<Option<Envelope<T>>, CoreError> {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => {
+                return Err(unavailable(
+                    spec.name,
+                    "the cached envelope could not be read; check the cache \
+                     directory this server was started with",
+                ));
+            }
+        };
+        let mut bytes = Vec::new();
+        // Capped read: one byte past the cap proves oversize without
+        // ever allocating the whole tampered file.
+        let read_result = file.take(MAX_ENVELOPE_BYTES + 1).read_to_end(&mut bytes);
+        if read_result.is_err() {
+            return Err(unavailable(
+                spec.name,
+                "the cached envelope could not be read; check the cache \
+                 directory this server was started with",
+            ));
+        }
+        if bytes.len() as u64 > MAX_ENVELOPE_BYTES {
+            return Err(unavailable(
+                spec.name,
+                "the cached envelope is oversize and cannot be trusted; sync \
+                 again in MITAOE Mate",
+            ));
+        }
+        let json_text = String::from_utf8(bytes).map_err(|_| {
+            unavailable(
+                spec.name,
+                "the cached envelope is corrupt (not UTF-8); sync again in \
+                 MITAOE Mate",
+            )
+        })?;
+        self.decode(spec, &json_text).map(Some)
+    }
+
+    /// The envelope for `spec` under `query`, or `Ok(None)` when
+    /// absent. See [`CacheCore::read_at`] for the error rules.
+    fn read<T: DeserializeOwned>(
+        &self,
+        spec: &PageSpec<T>,
+        query: &Query<'_>,
+    ) -> Result<Option<Envelope<T>>, CoreError> {
+        let path = self.path_for(spec, query)?;
+        self.read_at(spec, &path)
+    }
+
+    /// Like [`CacheCore::read`], but absence is `cache_unavailable`:
+    /// the page has not synced, so the honest answer is "unknown",
+    /// never an empty/zeroed payload.
+    fn read_required<T: DeserializeOwned>(
+        &self,
+        spec: &PageSpec<T>,
+        query: &Query<'_>,
+    ) -> Result<Envelope<T>, CoreError> {
+        self.read(spec, query)?.ok_or_else(|| {
+            unavailable(
+                spec.name,
+                "no cached data for this page yet; open MITAOE Mate and sync, \
+                 then retry",
+            )
+        })
+    }
+
+    /// Optional secondary read (course-name join, dashboard for
+    /// today): absent, corrupt or unaddressable all degrade to
+    /// `None`, because the primary answer stays honest without it
+    /// (a null course name, a weekly-timetable derivation). Primary
+    /// data never goes through here.
+    fn read_optional<T: DeserializeOwned>(
+        &self,
+        spec: &PageSpec<T>,
+        query: &Query<'_>,
+    ) -> Option<Envelope<T>> {
+        self.read(spec, query).ok().flatten()
+    }
+
+    /// Freshness for a snapshot merged from `parts` (stamp + the
+    /// page's registry TTL): oldest fetch wins, stale if any part is
+    /// past its TTL at call time. Demo-namespace data stamps
+    /// `source: mock` so the server's demo warning fires.
+    fn freshness(&self, parts: &[(&PageStamp, u64)]) -> Freshness {
+        let now = (self.clock)();
+        let fetched_at = parts
+            .iter()
+            .map(|(stamp, _)| stamp.fetched_at_unix)
+            .min()
+            .unwrap_or(now);
+        let stale = parts
+            .iter()
+            .any(|(stamp, ttl)| now.saturating_sub(stamp.fetched_at_unix) >= *ttl);
+        Freshness {
+            source: if self.namespace.is_demo() {
+                DataSource::Mock
+            } else {
+                DataSource::Cache
+            },
+            fetched_at_unix: Some(i64::try_from(fetched_at).unwrap_or(i64::MAX)),
+            age_seconds: Some(now.saturating_sub(fetched_at)),
+            stale,
+        }
+    }
+
+    /// Wraps whitelist-built `data` with its freshness stamp,
+    /// injecting the in-band demo flag for the demo namespace so a
+    /// transcript can never pass fictional data off as real.
+    fn snapshot(&self, mut data: Value, parts: &[(&PageStamp, u64)]) -> Snapshot {
+        if self.namespace.is_demo()
+            && let Value::Object(map) = &mut data
+        {
+            map.insert("demo".to_string(), Value::Bool(true));
+        }
+        Snapshot::new(data, self.freshness(parts))
+    }
+
+    /// Course code → name from Course Registered, for the timetable
+    /// joins. Empty when that page has not synced (names stay null,
+    /// never invented).
+    fn course_names(&self) -> HashMap<String, String> {
+        let mut names = HashMap::new();
+        if let Some(envelope) = self.read_optional(&COURSE_REGISTERED, &self.query()) {
+            for course in envelope.payload.courses {
+                names.insert(course.course_code, course.course_name);
+            }
+        }
+        names
+    }
+}
+
+/// An `erp-proto` `f32` figure as JSON, rounded to 4 decimal places:
+/// the ERP prints 79.2, and emitting the f32's exact f64 expansion
+/// (79.19999694824219) would quote false precision the portal never
+/// claimed. Non-finite values (corrupt cache) become null, never a
+/// number. Absent stays absent — `None` is not zero.
+fn f32_json(value: Option<f32>) -> Value {
+    match value {
+        Some(value) if value.is_finite() => {
+            json!((f64::from(value) * 10_000.0).round() / 10_000.0)
+        }
+        _ => Value::Null,
+    }
+}
+
+fn weekday_label(weekday: Weekday) -> &'static str {
+    match weekday {
+        Weekday::Mon => "Mon",
+        Weekday::Tue => "Tue",
+        Weekday::Wed => "Wed",
+        Weekday::Thu => "Thu",
+        Weekday::Fri => "Fri",
+        Weekday::Sat => "Sat",
+        Weekday::Sun => "Sun",
+    }
+}
+
+fn weekday_index(weekday: Weekday) -> u64 {
+    match weekday {
+        Weekday::Mon => 0,
+        Weekday::Tue => 1,
+        Weekday::Wed => 2,
+        Weekday::Thu => 3,
+        Weekday::Fri => 4,
+        Weekday::Sat => 5,
+        Weekday::Sun => 6,
+    }
+}
+
+/// Weekday (Mon = 0) of a unix timestamp in IST. 1970-01-01 was a
+/// Thursday, hence the +3 shift.
+fn ist_weekday_index(unix_seconds: u64) -> u64 {
+    let ist_days = unix_seconds.saturating_add(IST_OFFSET_SECONDS) / 86_400;
+    (ist_days + 3) % 7
+}
+
+/// IST calendar-day number of a unix timestamp, for "was this fetched
+/// today (IST)?" comparisons without a date library.
+fn ist_day_number(unix_seconds: u64) -> u64 {
+    unix_seconds.saturating_add(IST_OFFSET_SECONDS) / 86_400
+}
+
+fn status_label(status: AttendanceStatus) -> &'static str {
+    match status {
+        AttendanceStatus::Present => "Present",
+        AttendanceStatus::Absent => "Absent",
+        AttendanceStatus::Od => "Od",
+        AttendanceStatus::Other => "Other",
+    }
+}
+
+fn course_type_label(course_type: &CourseType) -> &str {
+    // `Other` serialises as an object in erp-proto; the MCP shape is
+    // always the printed label string, as the mock emits.
+    course_type.label()
+}
+
+fn registration_kind_label(kind: &ExamRegistrationKind) -> &str {
+    match kind {
+        ExamRegistrationKind::Regular => "Regular",
+        ExamRegistrationKind::Backlog => "Backlog",
+        ExamRegistrationKind::Other(label) => label,
+    }
+}
+
+fn fee_kind_label(kind: FeeKind) -> &'static str {
+    match kind {
+        FeeKind::Academic => "Academic",
+        FeeKind::Hostel => "Hostel",
+    }
+}
+
+/// One attendance-history entry in the tool shape (the ERP popup is
+/// per-course; the tool aggregates, so each entry carries its code).
+fn history_entry_json(course_code: &str, entry: &AttendanceEntry) -> Value {
+    json!({
+        "date": entry.date,
+        "course_code": course_code,
+        "slot": entry.slot,
+        "session_type": entry.session_type,
+        "status": status_label(entry.status),
+        "label": entry.label,
+    })
+}
+
+/// Sort key for newest-first history: ISO dates order
+/// lexicographically; a raw non-ISO ERP date string still orders
+/// deterministically among its peers. Later slot first within a day.
+fn history_sort_key(entry: &Value) -> (String, String) {
+    (
+        entry["date"].as_str().unwrap_or_default().to_string(),
+        entry["slot"].as_str().unwrap_or_default().to_string(),
+    )
+}
+
+/// True for a plain `YYYY-MM-DD` shape (sorting only; calendar
+/// validity is the parser's job, already done before caching).
+fn is_iso_date_shape(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 10
+        && bytes.get(4) == Some(&b'-')
+        && bytes.get(7) == Some(&b'-')
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+}
+
+/// Exam-registration `extra` columns ride through verbatim except
+/// entries whose label looks credential/payment-shaped: those must
+/// never leave through MCP, whatever a tampered cache claims the ERP
+/// printed. (Admit-card and profile `extra` are dropped wholesale.)
+fn extra_json(extra: &[LabelValue]) -> Value {
+    const BANNED_LABEL_PARTS: [&str; 10] = [
+        "password",
+        "token",
+        "cookie",
+        "secret",
+        "credential",
+        "upi",
+        "gateway",
+        "payment",
+        "pay_url",
+        "checkout",
+    ];
+    Value::Array(
+        extra
+            .iter()
+            .filter(|field| {
+                let label = field.label.to_lowercase();
+                !BANNED_LABEL_PARTS.iter().any(|part| label.contains(part))
+            })
+            .map(|field| json!({"label": field.label, "value": field.value}))
+            .collect(),
+    )
+}
+
+/// One fee ledger in the tool shape. Printed rows/installments only:
+/// no pay action, link or gateway field exists to emit.
+fn fee_ledger_json(ledger: &FeeStatus) -> Value {
+    json!({
+        "kind": fee_kind_label(ledger.kind),
+        "rows": ledger.rows.iter().map(|row| json!({
+            "year": row.year,
+            "semester": row.semester,
+            "category": row.category,
+            "applied_paise": row.applied_paise,
+            "paid_paise": row.paid_paise,
+            "excess_paise": row.excess_paise,
+            "outstanding_paise": row.outstanding_paise,
+            "receipt_date": row.receipt_date,
+            "receipt_no": row.receipt_no,
+            "cancelled": row.cancelled,
+        })).collect::<Vec<_>>(),
+        "installments": ledger.installments.iter().map(|installment| json!({
+            "label": installment.label,
+            "due_date": installment.due_date,
+            "fine_paise": installment.fine_paise,
+            "payable_paise": installment.payable_paise,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+impl CoreData for CacheCore {
+    fn is_mock(&self) -> bool {
+        self.namespace.is_demo()
+    }
+
+    fn attendance(&self) -> Result<Snapshot, CoreError> {
+        let envelope = self.read_required(&ATTENDANCE, &self.query())?;
+        let payload = &envelope.payload;
+        let data = json!({
+            "semester": payload.semester,
+            "session": payload.session,
+            "summary": {
+                "total": payload.summary.total,
+                "present": payload.summary.present,
+                "absent": payload.summary.absent,
+                "od": payload.summary.od,
+                "percent": f32_json(payload.summary.percent),
+            },
+            "courses": payload.courses.iter().map(|course| json!({
+                "course_code": course.course_code,
+                "course_name": course.course_name,
+                "course_type": course_type_label(&course.course_type),
+                "component": course.component,
+                "faculty_name": course.faculty_name,
+                "classes_total": course.classes_total,
+                "classes_present": course.classes_present,
+                "classes_absent": course.classes_absent,
+                "classes_od": course.classes_od,
+                "erp_percent": f32_json(course.erp_percent),
+                "history": course.history.iter()
+                    .map(|entry| json!({
+                        "date": entry.date,
+                        "slot": entry.slot,
+                        "session_type": entry.session_type,
+                        "status": status_label(entry.status),
+                        "label": entry.label,
+                    }))
+                    .collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "threshold_note": "75% line is app-side config, not an ERP-printed rule; \
+                               no skip verdict until the rule is sourced",
+        });
+        Ok(self.snapshot(data, &[(&envelope.stamp, ATTENDANCE.freshness_ttl_secs)]))
+    }
+
+    fn attendance_history(&self, args: &AttendanceHistoryArgs) -> Result<Snapshot, CoreError> {
+        // One popup envelope per course under
+        // <term>/attendance_history/<course>.json. A filtered call
+        // reads exactly that course's file (absent = unavailable,
+        // never an empty history claiming no classes); an unfiltered
+        // call aggregates every popup file present.
+        let mut envelopes = Vec::new();
+        if let Some(code) = &args.course_code {
+            let query = Query {
+                term: self.term.as_ref(),
+                args: &[("course_code", code.as_str())],
+                discovered_href: None,
+            };
+            let envelope = self.read_required(&ATTENDANCE_HISTORY, &query)?;
+            if envelope.payload.course_code.trim() != code.trim() {
+                return Err(unavailable(
+                    ATTENDANCE_HISTORY.name,
+                    "the cached popup belongs to a different course; sync again \
+                     in MITAOE Mate",
+                ));
+            }
+            envelopes.push(envelope);
+        } else {
+            if self.term.is_none() {
+                return Err(unavailable(
+                    ATTENDANCE_HISTORY.name,
+                    "no current term is configured for this server, so the \
+                     term-scoped cache cannot be located; restart with the \
+                     student's session and semester",
+                ));
+            }
+            // The popup directory is the spec path's parent; derive it
+            // from a placeholder course so term escaping stays the
+            // registry's, then list it. File names are never trusted
+            // as course codes — each envelope's payload names its
+            // course, and the stamp checks bind it to the term.
+            let probe = Query {
+                term: self.term.as_ref(),
+                args: &[("course_code", "probe")],
+                discovered_href: None,
+            };
+            let probe_path = self.path_for(&ATTENDANCE_HISTORY, &probe)?;
+            let Some(dir) = probe_path.parent() else {
+                return Err(unavailable(
+                    ATTENDANCE_HISTORY.name,
+                    "the page registry produced an unusable cache path",
+                ));
+            };
+            let listing = match std::fs::read_dir(dir) {
+                Ok(listing) => listing,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(unavailable(
+                        ATTENDANCE_HISTORY.name,
+                        "no cached attendance history yet; open MITAOE Mate and \
+                         sync, then retry",
+                    ));
+                }
+                Err(_) => {
+                    return Err(unavailable(
+                        ATTENDANCE_HISTORY.name,
+                        "the cached attendance history could not be read; check \
+                         the cache directory this server was started with",
+                    ));
+                }
+            };
+            let mut files: Vec<PathBuf> = Vec::new();
+            for entry in listing {
+                let Ok(entry) = entry else {
+                    return Err(unavailable(
+                        ATTENDANCE_HISTORY.name,
+                        "the cached attendance history could not be read; check \
+                         the cache directory this server was started with",
+                    ));
+                };
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                // Envelope files only: crash-leftover temp files and
+                // anything else in the directory are not popups.
+                if name.ends_with(".json") && !name.starts_with('.') {
+                    files.push(entry.path());
+                }
+            }
+            if files.is_empty() {
+                return Err(unavailable(
+                    ATTENDANCE_HISTORY.name,
+                    "no cached attendance history yet; open MITAOE Mate and \
+                     sync, then retry",
+                ));
+            }
+            if files.len() > MAX_POPUP_FILES {
+                return Err(unavailable(
+                    ATTENDANCE_HISTORY.name,
+                    "the cached attendance history holds implausibly many course \
+                     files and cannot be trusted; sync again in MITAOE Mate",
+                ));
+            }
+            files.sort();
+            for path in &files {
+                // A present-but-corrupt popup fails the whole call:
+                // silently omitting one course would present partial
+                // history as complete.
+                if let Some(envelope) = self.read_at(&ATTENDANCE_HISTORY, path)? {
+                    envelopes.push(envelope);
+                }
+            }
+            if envelopes.is_empty() {
+                return Err(unavailable(
+                    ATTENDANCE_HISTORY.name,
+                    "no cached attendance history yet; open MITAOE Mate and \
+                     sync, then retry",
+                ));
+            }
+        }
+        let mut entries: Vec<Value> = Vec::new();
+        for envelope in &envelopes {
+            for entry in &envelope.payload.entries {
+                entries.push(history_entry_json(&envelope.payload.course_code, entry));
+            }
+        }
+        // Tool contract is newest first; limit then keeps the newest.
+        entries.sort_by_key(|entry| std::cmp::Reverse(history_sort_key(entry)));
+        if let Some(limit) = args.limit {
+            entries.truncate(limit as usize);
+        }
+        let parts: Vec<(&PageStamp, u64)> = envelopes
+            .iter()
+            .map(|envelope| (&envelope.stamp, ATTENDANCE_HISTORY.freshness_ttl_secs))
+            .collect();
+        Ok(self.snapshot(json!({"entries": entries}), &parts))
+    }
+
+    fn timetable(&self) -> Result<Snapshot, CoreError> {
+        let envelope = self.read_required(&TIMETABLE, &self.query())?;
+        let names = self.course_names();
+        let mut slots: Vec<&erp_proto::types::TimetableSlot> =
+            envelope.payload.slots.iter().collect();
+        slots.sort_by_key(|slot| {
+            (
+                weekday_index(slot.weekday),
+                slot.start_min.unwrap_or(u16::MAX),
+                slot.slot_label.clone(),
+            )
+        });
+        let data = json!({
+            "semester": envelope.payload.semester,
+            "session": envelope.payload.session,
+            "note": "code-only timetable: ERP prints no faculty or room",
+            "slots": slots.iter().map(|slot| json!({
+                "weekday": weekday_label(slot.weekday),
+                "slot_label": slot.slot_label,
+                "start_min": slot.start_min,
+                "end_min": slot.end_min,
+                "course_code": slot.course_code,
+                "course_name": slot.course_name.clone()
+                    .or_else(|| names.get(&slot.course_code).cloned()),
+                // Explicit nulls, as the parser emits: the ERP prints
+                // neither, and a tampered cache must not invent them.
+                "faculty": Value::Null,
+                "room": Value::Null,
+            })).collect::<Vec<_>>(),
+        });
+        Ok(self.snapshot(data, &[(&envelope.stamp, TIMETABLE.freshness_ttl_secs)]))
+    }
+
+    fn today_classes(&self) -> Result<Snapshot, CoreError> {
+        let now = (self.clock)();
+        let names = self.course_names();
+        // The dashboard's Today's Time Table widget is the ERP's own
+        // answer for the day it was fetched — including a holiday's
+        // honest empty list, which the weekly grid cannot know. It
+        // is only "today" when fetched today (IST); an older
+        // dashboard must not present yesterday's classes as today's,
+        // so then the answer derives from the weekly timetable for
+        // today's weekday (IST), labelled as derived.
+        if let Some(dashboard) = self.read_optional(&DASHBOARD, &self.query())
+            && ist_day_number(dashboard.stamp.fetched_at_unix) == ist_day_number(now)
+        {
+            let data = json!({
+                "note": "today's classes as printed on the ERP dashboard; \
+                         code-only timetable: ERP prints no faculty or room",
+                "classes": dashboard.payload.today_timetable.iter().map(|entry| json!({
+                    "slot_label": entry.slot_label,
+                    "course_code": entry.course_code,
+                    "course_name": names.get(&entry.course_code),
+                })).collect::<Vec<_>>(),
+            });
+            return Ok(self.snapshot(data, &[(&dashboard.stamp, DASHBOARD.freshness_ttl_secs)]));
+        }
+        let envelope = self.read_required(&TIMETABLE, &self.query())?;
+        let today = ist_weekday_index(now);
+        let mut slots: Vec<&erp_proto::types::TimetableSlot> = envelope
+            .payload
+            .slots
+            .iter()
+            .filter(|slot| weekday_index(slot.weekday) == today)
+            .collect();
+        slots.sort_by_key(|slot| (slot.start_min.unwrap_or(u16::MAX), slot.slot_label.clone()));
+        let data = json!({
+            "note": "derived from the weekly timetable for today (IST); a \
+                     holiday or schedule change today is not reflected. \
+                     Code-only timetable: ERP prints no faculty or room",
+            "classes": slots.iter().map(|slot| json!({
+                "slot_label": slot.slot_label,
+                "course_code": slot.course_code,
+                "course_name": slot.course_name.clone()
+                    .or_else(|| names.get(&slot.course_code).cloned()),
+            })).collect::<Vec<_>>(),
+        });
+        Ok(self.snapshot(data, &[(&envelope.stamp, TIMETABLE.freshness_ttl_secs)]))
+    }
+
+    fn internal_marks(&self) -> Result<Snapshot, CoreError> {
+        let envelope = self.read_required(&INTERNAL_MARKS, &self.query())?;
+        // Component breakdowns live in per-course detail popups.
+        // A present popup's components win over the tab's (the popup
+        // breaks the same marks down; the two are never added); an
+        // absent popup leaves the tab's own components, honestly
+        // empty when none were printed. A present-but-corrupt popup
+        // fails the call rather than presenting "no components".
+        let mut detail_envelopes = Vec::new();
+        let mut courses = Vec::new();
+        for course in &envelope.payload.courses {
+            let query = Query {
+                term: self.term.as_ref(),
+                args: &[("course_code", course.course_code.as_str())],
+                discovered_href: None,
+            };
+            // An ERP-printed code that cannot address a cache file
+            // (absurd length) degrades to the tab row; it must not
+            // fail the whole marks answer.
+            let detail = match self.path_for(&INTERNAL_MARKS_DETAIL, &query) {
+                Ok(path) => self.read_at(&INTERNAL_MARKS_DETAIL, &path)?,
+                Err(_) => None,
+            };
+            let components = match &detail {
+                Some(detail) if detail.payload.course_code.trim() != course.course_code.trim() => {
+                    return Err(unavailable(
+                        INTERNAL_MARKS_DETAIL.name,
+                        "the cached marks popup belongs to a different course; \
+                         sync again in MITAOE Mate",
+                    ));
+                }
+                Some(detail) if !detail.payload.components.is_empty() => &detail.payload.components,
+                _ => &course.components,
+            };
+            courses.push(json!({
+                "course_code": course.course_code,
+                "course_name": course.course_name,
+                "obtained": f32_json(course.obtained),
+                "components": components.iter().map(|component| json!({
+                    "assessment_type": component.assessment_type,
+                    "obtained": f32_json(component.obtained),
+                    "max": f32_json(component.max),
+                })).collect::<Vec<_>>(),
+            }));
+            if let Some(detail) = detail {
+                detail_envelopes.push(detail);
+            }
+        }
+        let data = json!({
+            "semester": envelope.payload.semester,
+            "session": envelope.payload.session,
+            "note": "obtained as printed, no maximum on the tab; components rendered generically",
+            "courses": courses,
+        });
+        let mut parts: Vec<(&PageStamp, u64)> =
+            vec![(&envelope.stamp, INTERNAL_MARKS.freshness_ttl_secs)];
+        parts.extend(
+            detail_envelopes
+                .iter()
+                .map(|detail| (&detail.stamp, INTERNAL_MARKS_DETAIL.freshness_ttl_secs)),
+        );
+        Ok(self.snapshot(data, &parts))
+    }
+
+    fn results(&self) -> Result<Snapshot, CoreError> {
+        let envelope = self.read_required(&RESULTS, &self.query())?;
+        let payload = &envelope.payload;
+        let published = !payload.summaries.is_empty()
+            || !payload.courses.is_empty()
+            || payload.sgpa.is_some()
+            || payload.cgpa.is_some();
+        let data = json!({
+            "semester": payload.semester,
+            "session": payload.session,
+            "published": published,
+            "note": if published {
+                "as printed; grade scale unverified, no SGPA maths"
+            } else {
+                "ERP has not published results; grade scale unverified"
+            },
+            "courses": payload.courses.iter().map(|course| json!({
+                "course_code": course.course_code,
+                "course_name": course.course_name,
+                "credits": f32_json(course.credits),
+                "grade": course.grade,
+                "grade_points": f32_json(course.grade_points),
+                "total_marks": f32_json(course.total_marks),
+            })).collect::<Vec<_>>(),
+            "summaries": payload.summaries.iter().map(|summary| json!({
+                "session": summary.session,
+                "section": summary.section,
+                "registered_courses": summary.registered_courses,
+                "failed_courses": summary.failed_courses,
+                "registered_credits": f32_json(summary.registered_credits),
+                "earned_credits": f32_json(summary.earned_credits),
+                "sgpa": f32_json(summary.sgpa),
+                "cgpa": f32_json(summary.cgpa),
+                "result_date": summary.result_date,
+            })).collect::<Vec<_>>(),
+            "sgpa": f32_json(payload.sgpa),
+            "cgpa": f32_json(payload.cgpa),
+        });
+        Ok(self.snapshot(data, &[(&envelope.stamp, RESULTS.freshness_ttl_secs)]))
+    }
+
+    fn fees_readonly(&self) -> Result<Snapshot, CoreError> {
+        // Read-only display as printed; no payment in app or via MCP.
+        // The hostel ledger's page is disabled in the registry (its
+        // only known source is an excluded payment page), so its
+        // envelope normally does not exist and the answer is an
+        // honest null plus note. If one is present (a verified
+        // non-payment source landed), it is read like any other
+        // envelope — reading a file navigates nothing. A present
+        // but corrupt/wrong-kind hostel envelope fails the call:
+        // "not verified yet" would be a false claim about it.
+        let academic = self.read_required(&FEES, &self.query())?;
+        if academic.payload.kind != FeeKind::Academic {
+            return Err(unavailable(
+                FEES.name,
+                "the cached fees envelope is not the academic ledger; sync \
+                 again in MITAOE Mate",
+            ));
+        }
+        let hostel = self.read(&HOSTEL_FEES, &self.query())?;
+        if let Some(hostel) = &hostel
+            && hostel.payload.kind != FeeKind::Hostel
+        {
+            return Err(unavailable(
+                HOSTEL_FEES.name,
+                "the cached hostel fees envelope is not the hostel ledger; \
+                 sync again in MITAOE Mate",
+            ));
+        }
+        let data = json!({
+            "note": "read-only display as printed; no payment in app or via MCP",
+            "academic": fee_ledger_json(&academic.payload),
+            "hostel": hostel.as_ref().map(|envelope| fee_ledger_json(&envelope.payload)),
+            "hostel_note": if hostel.is_some() {
+                Value::Null
+            } else {
+                json!("hostel figures only once a non-payment read source is verified")
+            },
+        });
+        let mut parts: Vec<(&PageStamp, u64)> = vec![(&academic.stamp, FEES.freshness_ttl_secs)];
+        if let Some(hostel) = &hostel {
+            parts.push((&hostel.stamp, HOSTEL_FEES.freshness_ttl_secs));
+        }
+        Ok(self.snapshot(data, &parts))
+    }
+
+    fn notices(&self, args: &NoticesArgs) -> Result<Snapshot, CoreError> {
+        let envelope = self.read_required(&NOTICES, &self.query())?;
+        let mut items: Vec<&erp_proto::types::Notice> = envelope.payload.notices.iter().collect();
+        // Newest first, then limit keeps the newest. ISO-dated
+        // notices order by date; undated/raw-dated ones keep ERP
+        // order after them rather than sorting as year zero or
+        // jumping the queue on a raw string.
+        items.sort_by(|a, b| {
+            let key = |notice: &erp_proto::types::Notice| {
+                notice
+                    .date
+                    .as_deref()
+                    .filter(|date| is_iso_date_shape(date))
+                    .map(str::to_string)
+            };
+            key(b).cmp(&key(a))
+        });
+        if let Some(limit) = args.limit {
+            items.truncate(limit as usize);
+        }
+        let data = json!({
+            "note": "attachment metadata only; downloads stay in the app and \
+                     attachment URLs are not exposed via MCP",
+            "notices": items.iter().map(|notice| json!({
+                "id": notice.id,
+                "title": notice.title,
+                "date": notice.date,
+                "category": notice.category,
+                "body": notice.body,
+                // Label kept, URL always withheld (module docs).
+                "attachment": notice.attachment.as_ref().map(|attachment| json!({
+                    "label": attachment.label,
+                    "url": Value::Null,
+                })),
+                "source": notice.source,
+                "expires_on": notice.expires_on,
+            })).collect::<Vec<_>>(),
+        });
+        Ok(self.snapshot(data, &[(&envelope.stamp, NOTICES.freshness_ttl_secs)]))
+    }
+
+    fn exam_schedule(&self) -> Result<Snapshot, CoreError> {
+        // One tool over the two Examination pages. Both envelopes are
+        // required: answering with an empty registration list because
+        // that page has not synced would claim "not registered".
+        let schedule = self.read_required(&EXAM_SCHEDULE, &self.query())?;
+        let registration = self.read_required(&EXAM_REGISTRATION, &self.query())?;
+        let data = json!({
+            "semester": schedule.payload.semester,
+            "exams": schedule.payload.exams.iter().map(|exam| json!({
+                "date": exam.date,
+                "slot_label": exam.slot_label,
+                "start_min": exam.start_min,
+                "end_min": exam.end_min,
+                "course_code": exam.course_code,
+                "course_name": exam.course_name,
+                "semester": exam.semester,
+                "registration_kind": registration_kind_label(&exam.registration_kind),
+            })).collect::<Vec<_>>(),
+            "registration_rows": registration.payload.rows.iter().map(|row| json!({
+                "course_code": row.course_code,
+                "course_name": row.course_name,
+                "semester": row.semester,
+                "status": row.status,
+                "extra": extra_json(&row.extra),
+            })).collect::<Vec<_>>(),
+        });
+        Ok(self.snapshot(
+            data,
+            &[
+                (&schedule.stamp, EXAM_SCHEDULE.freshness_ttl_secs),
+                (&registration.stamp, EXAM_REGISTRATION.freshness_ttl_secs),
+            ],
+        ))
+    }
+
+    fn admit_card_status(&self) -> Result<Snapshot, CoreError> {
+        let envelope = self.read_required(&ADMIT_CARD, &self.query())?;
+        let data = json!({
+            "download_available": envelope.payload.download_available,
+            // Seat numbers as printed; unverified `extra` columns are
+            // withheld, like profile's.
+            "rows": envelope.payload.rows.iter().map(|row| json!({
+                "course_code": row.course_code,
+                "course_name": row.course_name,
+                "exam_name": row.exam_name,
+                "seat_no": row.seat_no,
+            })).collect::<Vec<_>>(),
+            "note": "seat_no shown only as printed on the ERP admit card",
+        });
+        Ok(self.snapshot(data, &[(&envelope.stamp, ADMIT_CARD.freshness_ttl_secs)]))
+    }
+
+    fn courses(&self) -> Result<Snapshot, CoreError> {
+        let envelope = self.read_required(&COURSE_REGISTERED, &self.query())?;
+        let data = json!({
+            "session": envelope.payload.session,
+            "semester": envelope.payload.semester,
+            "courses": envelope.payload.courses.iter().map(|course| json!({
+                "course_code": course.course_code,
+                "course_name": course.course_name,
+                "credits": f32_json(course.credits),
+                "is_audit": course.is_audit,
+                "is_honor": course.is_honor,
+                "is_backlog": course.is_backlog,
+                "course_type": course.course_type.as_ref().map(course_type_label),
+                "session": course.session,
+                "semester": course.semester,
+            })).collect::<Vec<_>>(),
+            "registration_slip_available": envelope.payload.registration_slip_available,
+        });
+        Ok(self.snapshot(
+            data,
+            &[(&envelope.stamp, COURSE_REGISTERED.freshness_ttl_secs)],
+        ))
+    }
+
+    fn profile(&self) -> Result<Snapshot, CoreError> {
+        // Redacted subset by design: PRN, programme, division, batch,
+        // email, phone and `extra` are decoded only to be dropped,
+        // never emitted (address/qualification/disciplinary tabs are
+        // separate pages this core never reads).
+        let envelope = self.read_required(&PROFILE, &self.query())?;
+        let data = json!({
+            "redacted": true,
+            "name": envelope.payload.name,
+            "branch": envelope.payload.branch,
+            "semester": envelope.payload.semester,
+            "note": "address/qualification/disciplinary tabs are not exposed via MCP",
+        });
+        Ok(self.snapshot(data, &[(&envelope.stamp, PROFILE.freshness_ttl_secs)]))
+    }
+
+    fn placements(&self) -> Result<Snapshot, CoreError> {
+        let envelope = self.read_required(&PLACEMENT, &self.query())?;
+        let data = json!({
+            "note": "as printed; no inferred eligibility verdict",
+            "drives": envelope.payload.drives.iter().map(|drive| json!({
+                "company": drive.company,
+                "date": drive.date,
+                "salary": drive.salary,
+                "eligibility": drive.eligibility,
+                "degree_branch": drive.degree_branch,
+            })).collect::<Vec<_>>(),
+        });
+        Ok(self.snapshot(data, &[(&envelope.stamp, PLACEMENT.freshness_ttl_secs)]))
+    }
+
+    fn holidays(&self) -> Result<Snapshot, CoreError> {
+        let envelope = self.read_required(&HOLIDAYS, &self.query())?;
+        let data = json!({
+            "holidays": envelope.payload.holidays.iter().map(|holiday| json!({
+                "title": holiday.title,
+                "date": holiday.date,
+                "day": holiday.day,
+            })).collect::<Vec<_>>(),
+        });
+        Ok(self.snapshot(data, &[(&envelope.stamp, HOLIDAYS.freshness_ttl_secs)]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erp_proto::cache_guard::SyncGeneration;
+
+    fn term() -> TermKey {
+        TermKey::new("2026-27", "Sem 5").expect("term")
+    }
+
+    fn core() -> CacheCore {
+        CacheCore::new("/nonexistent-data-dir", Some(term()))
+    }
+
+    fn envelope_json(page: &str, schema: u32, term_json: Value) -> String {
+        json!({
+            "page": page,
+            "stamp": {
+                "term": term_json,
+                "generation": 7,
+                "fetched_at_unix": 1_767_225_600_u64,
+                "schema_version": schema,
+            },
+            "payload": {
+                "semester": "Sem 5",
+                "session": "2026-27",
+                "summary": {"total": 1, "present": 1, "absent": 0, "od": 0,
+                            "percent": 100.0},
+                "courses": [],
+                "fetched_at_unix": 1_767_225_600_u64,
+            },
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn decode_accepts_a_well_formed_envelope() {
+        let text = envelope_json(
+            "attendance",
+            ATTENDANCE.schema_version,
+            json!({"session": "2026-27", "semester": "Sem 5"}),
+        );
+        let envelope = core()
+            .decode(&ATTENDANCE, &text)
+            .expect("well-formed envelope decodes");
+        assert_eq!(envelope.stamp.generation, SyncGeneration(7));
+        assert_eq!(envelope.payload.summary.total, 1);
+    }
+
+    #[test]
+    fn decode_refuses_corrupt_wrong_page_schema_and_term() {
+        let core = core();
+        let good_term = json!({"session": "2026-27", "semester": "Sem 5"});
+        for text in [
+            "not json".to_string(),
+            envelope_json("fees", ATTENDANCE.schema_version, good_term.clone()),
+            envelope_json(
+                "attendance",
+                ATTENDANCE.schema_version + 1,
+                good_term.clone(),
+            ),
+            envelope_json(
+                "attendance",
+                ATTENDANCE.schema_version,
+                json!({"session": "2025-26", "semester": "Sem 5"}),
+            ),
+            envelope_json("attendance", ATTENDANCE.schema_version, Value::Null),
+        ] {
+            let error = core
+                .decode(&ATTENDANCE, &text)
+                .expect_err("refused envelope");
+            assert_eq!(error.kind(), "cache_unavailable", "{text}");
+        }
+    }
+
+    #[test]
+    fn freshness_uses_oldest_part_and_any_stale_part() {
+        // 2026-01-01T00:00:00Z; attendance TTL is 6h.
+        const NOW: u64 = 1_767_225_600;
+        let core = core().with_clock(|| NOW);
+        let stamp = |fetched_at_unix| PageStamp {
+            term: Some(term()),
+            generation: SyncGeneration(1),
+            fetched_at_unix,
+            schema_version: 1,
+        };
+        let fresh = stamp(NOW - 3_600);
+        let boundary = stamp(NOW - 6 * 3_600);
+        let almost = stamp(NOW - 6 * 3_600 + 1);
+        let ttl = ATTENDANCE.freshness_ttl_secs;
+
+        let only_fresh = core.freshness(&[(&fresh, ttl)]);
+        assert_eq!(only_fresh.source, DataSource::Cache);
+        assert_eq!(only_fresh.fetched_at_unix, Some((NOW - 3_600) as i64));
+        assert_eq!(only_fresh.age_seconds, Some(3_600));
+        assert!(!only_fresh.stale);
+
+        // Exactly at the TTL the part is stale (the bridge's is_fresh
+        // is age < ttl); one second inside it is not.
+        assert!(core.freshness(&[(&boundary, ttl)]).stale);
+        assert!(!core.freshness(&[(&almost, ttl)]).stale);
+
+        // Merged: oldest fetch stamps the answer, any stale part
+        // flags the whole snapshot.
+        let merged = core.freshness(&[(&fresh, ttl), (&boundary, ttl)]);
+        assert_eq!(merged.fetched_at_unix, Some((NOW - 6 * 3_600) as i64));
+        assert_eq!(merged.age_seconds, Some(6 * 3_600));
+        assert!(merged.stale);
+    }
+
+    #[test]
+    fn demo_namespace_stamps_mock_and_injects_demo_flag() {
+        const NOW: u64 = 1_767_225_600;
+        let core = core()
+            .with_namespace(CacheNamespace::Demo)
+            .with_clock(|| NOW);
+        assert!(core.is_mock());
+        let stamp = PageStamp {
+            term: Some(term()),
+            generation: SyncGeneration(1),
+            fetched_at_unix: NOW,
+            schema_version: 1,
+        };
+        let snapshot = core.snapshot(json!({"entries": []}), &[(&stamp, 3_600)]);
+        assert_eq!(snapshot.data["demo"], true);
+        assert_eq!(snapshot.freshness.source, DataSource::Mock);
+        // The real namespace never injects the flag.
+        let real = core
+            .clone()
+            .with_namespace(CacheNamespace::Real)
+            .snapshot(json!({"entries": []}), &[(&stamp, 3_600)]);
+        assert!(real.data.get("demo").is_none());
+        assert_eq!(real.freshness.source, DataSource::Cache);
+    }
+
+    #[test]
+    fn ist_weekday_and_day_boundaries() {
+        // 2026-01-01T00:00:00Z is 05:30 IST on Thursday 1 Jan 2026.
+        const JAN_1_UTC: u64 = 1_767_225_600;
+        assert_eq!(ist_weekday_index(JAN_1_UTC), weekday_index(Weekday::Thu));
+        // 18:29 UTC is still Thursday in IST (23:59); 18:30 UTC is
+        // Friday 00:00 IST — the day flips on IST, not UTC or local.
+        assert_eq!(
+            ist_weekday_index(JAN_1_UTC + 18 * 3_600 + 29 * 60),
+            weekday_index(Weekday::Thu)
+        );
+        assert_eq!(
+            ist_weekday_index(JAN_1_UTC + 18 * 3_600 + 30 * 60),
+            weekday_index(Weekday::Fri)
+        );
+        assert_eq!(
+            ist_day_number(JAN_1_UTC),
+            ist_day_number(JAN_1_UTC + 18 * 3_600 + 29 * 60)
+        );
+        assert_ne!(
+            ist_day_number(JAN_1_UTC),
+            ist_day_number(JAN_1_UTC + 18 * 3_600 + 30 * 60)
+        );
+    }
+
+    #[test]
+    fn extra_drops_credential_and_payment_shaped_labels() {
+        let extra = vec![
+            LabelValue {
+                label: "Status".to_string(),
+                value: "REGISTERED".to_string(),
+            },
+            LabelValue {
+                label: "Payment Token".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+            LabelValue {
+                label: "UPI ID".to_string(),
+                value: "must-not-leave".to_string(),
+            },
+        ];
+        let emitted = extra_json(&extra);
+        assert_eq!(emitted, json!([{"label": "Status", "value": "REGISTERED"}]));
+    }
+}

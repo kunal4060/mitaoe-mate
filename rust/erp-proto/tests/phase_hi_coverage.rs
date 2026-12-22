@@ -449,18 +449,18 @@ fn notice_session_attachment_url_never_reaches_the_cache_json() {
         );
     }
 
-    // A plain public https URL with no label is still retained
-    // verbatim — dropping session hrefs must not break legitimate
-    // external attachments that print no label.
+    // A URL with no label leaves no attachment at all: attachment
+    // URLs are never stored, public-looking or not — only a printed
+    // label survives, and the host re-discovers the target live.
     let page = format!(
         "{MARKER}<li data-mock-row=\"notice\" data-title=\"Mock: public\" \
          data-attachment-url=\"https://example.invalid/mock-notice-attachment\"></li>"
     );
     let data = notices::parse_notices(&page, NOW).expect("notice parses");
-    let attachment = data.notices[0].attachment.as_ref().expect("attachment");
-    assert_eq!(attachment.label, None);
-    assert_eq!(
-        attachment.url.as_deref(),
-        Some("https://example.invalid/mock-notice-attachment")
+    assert_eq!(data.notices[0].attachment, None);
+    let json = serde_json::to_string(&data).expect("cache JSON");
+    assert!(
+        !json.contains("example.invalid"),
+        "unlabelled attachment URL leaked into cache JSON"
     );
 }

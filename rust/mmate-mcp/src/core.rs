@@ -1,21 +1,26 @@
 //! The core-data seam: MCP is a second consumer of the same Rust core as
 //! the phone app, not a second data layer (PLAN.md section 1.7 / 4e).
 //!
-//! [`CoreData`] is the trait the real core (`erp-proto` + `erp-client` +
-//! `erp-analytics` + `mmate-core`, cache-first with freshness/drift rules)
-//! will implement once its parsers are verified against the real ERP.
-//! Until then [`MockCore`] serves clearly-labelled invented data so the
-//! protocol, consent gate and error taxonomy can be built and tested.
+//! [`CoreData`] is implemented by the real cache-backed core
+//! ([`crate::cache_core::CacheCore`], read-only over the `erp_bridge`
+//! envelope files the app synced, freshness-stamped from each
+//! envelope) and by [`MockCore`], which serves clearly-labelled
+//! invented data for protocol development and tests. The binary
+//! serves the cache core when pointed at a cache directory and the
+//! mock only behind the explicit `--demo` flag; an absent cache is a
+//! structured `cache_unavailable` error, never a mock fallback.
 //!
-//! Payloads are `serde_json::Value` at this seam on purpose: the ERP
-//! shapes lock only when their scrubbed fixtures land (section 3a), and
-//! inventing 14 typed structs now would manufacture rework. The trait
-//! methods, freshness envelope and errors are the stable contract; each
-//! payload tightens to a typed struct as its parser is verified. This
-//! crate deliberately does not depend on `erp-proto` (its `auth`/`http`
-//! modules are credential-adjacent; the skeleton's dependency list is
-//! JSON only), so alignment is by mirrored field names plus the exact
-//! key-set tests in `tests/mock_alignment.rs`, not by shared types.
+//! Payloads are `serde_json::Value` at this seam on purpose: the
+//! trait methods, freshness envelope and errors are the stable
+//! contract, and each tool's shape is the documented aggregate below.
+//! The cache core decodes the typed `erp-proto` payloads (the crate
+//! depends on `erp-proto` for its page registry, payload types,
+//! provenance stamp and term key only — it is sans-I/O, and no
+//! login/captcha/request/payment code path is reachable from any
+//! tool) and re-emits them whitelist-built in these shapes. The mock
+//! mirrors the same field names, pinned by the exact key-set tests
+//! in `tests/mock_alignment.rs`, so a client built against the mock
+//! is not trained on shapes the real core will never emit.
 //!
 //! Mock payload shapes mirror the `erp-proto` parser types field for
 //! field (`AttendanceData`, `AttendanceEntry`, `TimetableSlot`,
@@ -29,8 +34,9 @@
 //!
 //! - `demo: true` plus `note`-style honesty extras (`threshold_note`,
 //!   `hostel_note`, `published`, `redacted`) are MCP-envelope fields;
-//!   a real core must not emit `demo`, and clients must tolerate the
-//!   extras' absence.
+//!   the real cache core emits the notes but never `demo` (except
+//!   when serving the demo namespace, where it must), and clients
+//!   must tolerate the extras' absence.
 //! - No `fetched_at_unix` inside `data`: the freshness envelope owns
 //!   fetch time for every tool, so it is never duplicated (or faked
 //!   for mock data) inside the payload.
@@ -60,8 +66,9 @@ use crate::error::CoreError;
 pub enum DataSource {
     /// Fresh from the ERP in this session.
     Erp,
-    /// The on-device/on-machine cache (the normal MCP path: a tool call
-    /// is not a fresh ERP fetch by default, section 4e rate limits).
+    /// The on-device/on-machine cache (the MCP path: a tool call
+    /// reads what the app synced, never a fresh ERP fetch, section
+    /// 4e rate limits).
     Cache,
     /// Invented demo data from [`MockCore`]. Never real student data.
     Mock,
@@ -180,6 +187,57 @@ pub trait CoreData {
     fn holidays(&self) -> Result<Snapshot, CoreError>;
 }
 
+/// Forwarding impl so the binary can select the mock or cache core
+/// at startup (`Server<Box<dyn CoreData>>`) without a second dispatch
+/// enum duplicating the 14 methods.
+impl<T: CoreData + ?Sized> CoreData for Box<T> {
+    fn is_mock(&self) -> bool {
+        (**self).is_mock()
+    }
+    fn attendance(&self) -> Result<Snapshot, CoreError> {
+        (**self).attendance()
+    }
+    fn attendance_history(&self, args: &AttendanceHistoryArgs) -> Result<Snapshot, CoreError> {
+        (**self).attendance_history(args)
+    }
+    fn timetable(&self) -> Result<Snapshot, CoreError> {
+        (**self).timetable()
+    }
+    fn today_classes(&self) -> Result<Snapshot, CoreError> {
+        (**self).today_classes()
+    }
+    fn internal_marks(&self) -> Result<Snapshot, CoreError> {
+        (**self).internal_marks()
+    }
+    fn results(&self) -> Result<Snapshot, CoreError> {
+        (**self).results()
+    }
+    fn fees_readonly(&self) -> Result<Snapshot, CoreError> {
+        (**self).fees_readonly()
+    }
+    fn notices(&self, args: &NoticesArgs) -> Result<Snapshot, CoreError> {
+        (**self).notices(args)
+    }
+    fn exam_schedule(&self) -> Result<Snapshot, CoreError> {
+        (**self).exam_schedule()
+    }
+    fn admit_card_status(&self) -> Result<Snapshot, CoreError> {
+        (**self).admit_card_status()
+    }
+    fn courses(&self) -> Result<Snapshot, CoreError> {
+        (**self).courses()
+    }
+    fn profile(&self) -> Result<Snapshot, CoreError> {
+        (**self).profile()
+    }
+    fn placements(&self) -> Result<Snapshot, CoreError> {
+        (**self).placements()
+    }
+    fn holidays(&self) -> Result<Snapshot, CoreError> {
+        (**self).holidays()
+    }
+}
+
 /// Invented demo data for protocol development and tests. Every payload
 /// is labelled demo in-band as well as via `freshness.source = "mock"`,
 /// so a screenshot or transcript can never pass it off as real ERP data
@@ -208,11 +266,13 @@ impl CoreData for MockCore {
                         "percent": 79.2},
             "courses": [
                 {"course_code": "DEMO101", "course_name": "Demo Subject One",
-                 "course_type": "Theory", "classes_total": 40,
+                 "course_type": "Theory", "component": null,
+                 "faculty_name": null, "classes_total": 40,
                  "classes_present": 33, "classes_absent": 6, "classes_od": 1,
                  "erp_percent": 82.5, "history": []},
                 {"course_code": "DEMO102", "course_name": "Demo Subject Two",
-                 "course_type": "Lab", "classes_total": 32,
+                 "course_type": "Lab", "component": null,
+                 "faculty_name": null, "classes_total": 32,
                  "classes_present": 24, "classes_absent": 8, "classes_od": 0,
                  "erp_percent": 75.0, "history": []}
             ],
@@ -287,9 +347,10 @@ impl CoreData for MockCore {
             "demo": true,
             "semester": null,
             "session": null,
-            "note": "components rendered generically; IA/MSE/ESE scheme unverified",
+            "note": "obtained as printed, no maximum on the tab; components rendered generically",
             "courses": [
                 {"course_code": "DEMO101", "course_name": "Demo Subject One",
+                 "obtained": 22,
                  "components": [
                     {"assessment_type": "Demo Component A", "obtained": 18, "max": 20},
                     {"assessment_type": "Demo Component B", "obtained": 24, "max": 30}
@@ -310,6 +371,7 @@ impl CoreData for MockCore {
             "published": false,
             "note": "ERP has not published results; grade scale unverified",
             "courses": [],
+            "summaries": [],
             "sgpa": null,
             "cgpa": null
         }))
@@ -317,7 +379,8 @@ impl CoreData for MockCore {
 
     fn fees_readonly(&self) -> Result<Snapshot, CoreError> {
         // One `erp-proto` FeeStatus per ledger (FeeRow columns as
-        // recon-verified), nested under academic/hostel. No currency
+        // real-check verified: Applied/Paid/Excess/Outstanding),
+        // nested under academic/hostel. No currency
         // field: amounts are paise and the ERP prints no currency
         // code for the parser to carry. No pay action, link or
         // gateway field exists in this shape, ever (section 4d).
@@ -328,10 +391,10 @@ impl CoreData for MockCore {
                 "kind": "Academic",
                 "rows": [
                     {"year": "Demo Year", "semester": null,
-                     "category": "Demo Category", "total_paise": 10000000,
-                     "paid_paise": 6000000, "balance_paise": 4000000,
-                     "concession_paise": 0, "refund_paise": 0,
-                     "total_due_paise": 4000000}
+                     "category": "Demo Category", "applied_paise": 10000000,
+                     "paid_paise": 6000000, "excess_paise": 0,
+                     "outstanding_paise": 4000000, "receipt_date": null,
+                     "receipt_no": null, "cancelled": null}
                 ],
                 "installments": []
             },

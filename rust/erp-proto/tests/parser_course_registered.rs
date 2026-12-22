@@ -1,10 +1,15 @@
 //! Course Registered tab parser contracts (`parsers::course_registered`).
 //!
-//! Recon-verified columns (docs/ERP-DATA-LAYER.md): Code, Name,
-//! Credits, Audit/Honor/Backlog flags, Type, Session, Semester, plus
-//! a Registration Slip affordance. Fixtures are MOCK (invented values
-//! encoding the verified columns; no real student data, no payment
-//! surface — the slip is an availability flag only).
+//! Real columns verified 22 Dec 2026
+//! (docs/REAL-STRUCTURE-ANALYSIS-22DEC.md): exactly Course Code |
+//! Course Name | Course Credit | Semester | Section | Course
+//! Status | Course Type | Exam Type | Registration Type, first
+//! cell a link, plus a Registration Slip button. No
+//! Audit/Honor/Backlog columns exist on the real page. The
+//! real-table tests below use that exact shape with invented
+//! codes/values (no real student data, no payment surface; the
+//! slip is an availability flag only). The mock-fixture tests pin
+//! the fallback format, which still carries the old flag fields.
 //!
 //! Pinned here: absent optionals are `None`, never invented; a
 //! recognised-but-empty page is `Ok` empty (the cache guard's
@@ -372,4 +377,222 @@ fn duplicate_identity_attribute_on_a_row_is_drift() {
     // Both codes on one row: ambiguous identity, never first-wins.
     let attrs = "data-code=\"MOCK301\" data-code=\"MOCK302\" data-name=\"Mock\"";
     assert_layout(parse_course_registered(&page("", &row(attrs)), NOW));
+}
+
+// ---------------------------------------------------------------------------
+// Real table (exact nine-header anchor, 22 Dec 2026). Invented
+// codes/values in the verified shape.
+// ---------------------------------------------------------------------------
+
+const REAL_HEADER: &str = "<tr><th>Course Code</th><th>Course Name</th>\
+    <th>Course Credit</th><th>Semester</th><th>Section</th>\
+    <th>Course Status</th><th>Course Type</th><th>Exam Type</th>\
+    <th>Registration Type</th></tr>";
+
+fn real_page(rows: &str) -> String {
+    format!(
+        "<html><body><h2>Course Registered</h2>\
+         <table class=\"grid\"><thead>{REAL_HEADER}</thead><tbody>{rows}</tbody></table>\
+         <button>Registration Slip</button></body></html>"
+    )
+}
+
+/// One real-shape row: code cell is a link, Semester III /
+/// Registered / Regular as verified; code, name, credit, section
+/// and course type are invented test values.
+fn real_row(code: &str, name: &str, credit: &str, section: &str, ty: &str) -> String {
+    format!(
+        "<tr><td><a href=\"#\">{code}</a></td><td>{name}</td><td>{credit}</td>\
+         <td>III</td><td>{section}</td><td>Registered</td><td>{ty}</td>\
+         <td>Regular</td><td>Regular</td></tr>"
+    )
+}
+
+#[test]
+fn real_exact_headers_13_rows_credits_1_to_3_sum_22() {
+    // The verified shape: 13 rows, all Sem III / Registered /
+    // Regular, credits 1-3 totalling 22. Codes/names/sections/types
+    // are invented; the total is checked here only — the parser
+    // stores no total/footer value.
+    let credits = [3, 3, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1];
+    let rows: String = credits
+        .iter()
+        .enumerate()
+        .map(|(i, credit)| {
+            real_row(
+                &format!("99000{:02}{}", i + 1, if i % 3 == 2 { "L" } else { "T" }),
+                &format!("Invented Course {}", i + 1),
+                &credit.to_string(),
+                "A",
+                if i % 3 == 2 { "Lab" } else { "Theory" },
+            )
+        })
+        .collect();
+    let data = parse_course_registered(&real_page(&rows), NOW).expect("real table parses");
+    assert_eq!(data.fetched_at_unix, NOW);
+    assert_eq!(data.courses.len(), 13, "exact printed row count");
+    assert!(data.registration_slip_available, "slip button printed");
+    assert_eq!(data.semester.as_deref(), Some("III"));
+    assert_eq!(data.session, None, "no session printed, none invented");
+    let codes: Vec<&str> = data
+        .courses
+        .iter()
+        .map(|c| c.course_code.as_str())
+        .collect();
+    assert_eq!(codes.first().copied(), Some("9900001T"));
+    assert_eq!(codes.last().copied(), Some("9900013T"));
+    for (course, credit) in data.courses.iter().zip(credits) {
+        assert_eq!(course.credits, Some(credit as f32));
+        assert_eq!(course.semester.as_deref(), Some("III"));
+        assert_eq!(course.session, None, "no session column on real grid");
+        // No Audit/Honor/Backlog column exists to set these.
+        assert!(!course.is_audit && !course.is_honor && !course.is_backlog);
+        // Section/Status/Exam/Registration Type preserved verbatim.
+        assert_eq!(course.section.as_deref(), Some("A"));
+        assert_eq!(course.course_status.as_deref(), Some("Registered"));
+        assert_eq!(course.exam_type.as_deref(), Some("Regular"));
+        assert_eq!(course.registration_type.as_deref(), Some("Regular"));
+    }
+    assert_eq!(data.courses[0].course_type, Some(CourseType::Theory));
+    assert_eq!(data.courses[2].course_type, Some(CourseType::Lab));
+    let total: f32 = data.courses.iter().filter_map(|c| c.credits).sum();
+    assert_eq!(total, 22.0, "credits sum to the verified 22");
+    assert!(!pagespec::COURSE_REGISTERED.is_empty(&data));
+}
+
+#[test]
+fn real_anchor_is_exact_nine_headers_only() {
+    let row = real_row("9900001T", "Invented Course", "3", "A", "Theory");
+    // The old guessed Audit/Honor/Backlog shape does not anchor.
+    assert_layout(parse_course_registered(
+        &format!(
+            "<table><tr><th>Subject Code</th><th>Subject Name</th><th>Credits</th>\
+             <th>Audit</th><th>Honor</th><th>Backlog</th><th>Type</th>\
+             <th>Session</th><th>Semester</th></tr>{row}</table>"
+        ),
+        NOW,
+    ));
+    // A neighbouring grid (Exam Registration shape) does not anchor.
+    assert_layout(parse_course_registered(
+        "<table><tr><th>All</th><th>Course Code</th><th>Course Name</th>\
+         <th>Credit</th><th>Course Type</th><th>Exam Type</th></tr>\
+         <tr><td></td><td>9900001T</td><td>Invented Course</td><td>3</td>\
+         <td>Theory</td><td>Regular</td></tr></table>",
+        NOW,
+    ));
+    // Missing, extra or reordered columns do not anchor either.
+    for header in [
+        // 8 columns: Registration Type missing.
+        "<tr><th>Course Code</th><th>Course Name</th><th>Course Credit</th>\
+         <th>Semester</th><th>Section</th><th>Course Status</th>\
+         <th>Course Type</th><th>Exam Type</th></tr>",
+        // 10 columns: Sr. No. added.
+        "<tr><th>Sr. No.</th><th>Course Code</th><th>Course Name</th>\
+         <th>Course Credit</th><th>Semester</th><th>Section</th>\
+         <th>Course Status</th><th>Course Type</th><th>Exam Type</th>\
+         <th>Registration Type</th></tr>",
+        // Semester/Section swapped.
+        "<tr><th>Course Code</th><th>Course Name</th><th>Course Credit</th>\
+         <th>Section</th><th>Semester</th><th>Course Status</th>\
+         <th>Course Type</th><th>Exam Type</th><th>Registration Type</th></tr>",
+    ] {
+        assert_layout(parse_course_registered(
+            &format!("<table>{header}{row}</table>"),
+            NOW,
+        ));
+    }
+    // The exact table still anchors after unrelated page chrome /
+    // another table, and its rows are the only ones read.
+    let html = format!(
+        "<html><body><table><tr><th>Slot</th><th>CCode</th></tr>\
+         <tr><td>1</td><td>9900099T</td></tr></table>\
+         <table>{REAL_HEADER}{row}</table></body></html>"
+    );
+    let data = parse_course_registered(&html, NOW).expect("exact table anchors");
+    assert_eq!(data.courses.len(), 1);
+    assert_eq!(data.courses[0].course_code, "9900001T");
+    assert!(
+        !data.registration_slip_available,
+        "no slip affordance printed"
+    );
+}
+
+#[test]
+fn real_empty_table_is_ok_empty_unanchored_body_is_failure() {
+    // Exact header, no data rows (plus the ERP's empty-grid row):
+    // legitimately empty, the cache guard decides storage.
+    let data = parse_course_registered(
+        &real_page("<tr><td colspan=\"9\">No records found</td></tr>"),
+        NOW,
+    )
+    .expect("anchored empty table parses");
+    assert!(data.courses.is_empty());
+    assert!(pagespec::COURSE_REGISTERED.is_empty(&data));
+
+    // No anchor at all is failure, never empty data.
+    assert_layout(parse_course_registered(
+        "<html><body>Please sign in</body></html>",
+        NOW,
+    ));
+}
+
+#[test]
+fn real_drifted_cells_fail_loudly() {
+    // Credits are required and strict in real cells.
+    for credit in ["four", "-1", "1e1", "", "-"] {
+        let rows = real_row("9900001T", "Invented Course", credit, "A", "Theory");
+        assert_layout(parse_course_registered(&real_page(&rows), NOW));
+    }
+    // Code, name and semester are required; a short row is drift.
+    for rows in [
+        real_row("", "Invented Course", "3", "A", "Theory"),
+        real_row("9900001T", "", "3", "A", "Theory"),
+        "<tr><td><a href=\"#\">9900001T</a></td><td>Invented Course</td>\
+         <td>3</td><td></td><td>A</td><td>Registered</td><td>Theory</td>\
+         <td>Regular</td><td>Regular</td></tr>"
+            .to_string(),
+        "<tr><td><a href=\"#\">9900001T</a></td><td>Invented Course</td>\
+         <td>3</td><td>III</td><td>A</td><td>Registered</td><td>Theory</td>\
+         <td>Regular</td></tr>"
+            .to_string(),
+    ] {
+        assert_layout(parse_course_registered(&real_page(&rows), NOW));
+    }
+    // An unknown course type is kept verbatim, never coerced.
+    let rows = real_row("9900001T", "Invented Course", "2", "A", "Tutorial");
+    let data = parse_course_registered(&real_page(&rows), NOW).expect("unknown type parses");
+    assert_eq!(
+        data.courses[0].course_type,
+        Some(CourseType::Other("Tutorial".to_string()))
+    );
+    // Printed rows are kept as printed, duplicates included: rows
+    // differing only in columns with no stored field (Section etc.)
+    // must not collapse into one.
+    let rows = format!("{rows}{rows}");
+    let data = parse_course_registered(&real_page(&rows), NOW).expect("duplicate rows parse");
+    assert_eq!(data.courses.len(), 2);
+}
+
+#[test]
+fn real_page_session_label_and_slip_flag_only() {
+    // The page prints its session; rows carry no session column.
+    let rows = real_row("9900001T", "Invented Course", "3", "A", "Theory");
+    let html = format!(
+        "<html><body><div>Session : DECEMBER 2026</div>\
+         <table>{REAL_HEADER}{rows}</table>\
+         <button>Registration Slip</button></body></html>"
+    );
+    let data = parse_course_registered(&html, NOW).expect("labelled session parses");
+    assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"));
+    assert_eq!(data.semester.as_deref(), Some("III"));
+    assert_eq!(data.courses[0].session, None);
+    assert!(data.registration_slip_available);
+
+    // A slip mention inside a script is not an affordance.
+    let html = format!(
+        "<html><head><script>var x = 'Registration Slip';</script></head><body>\
+         <table>{REAL_HEADER}{rows}</table></body></html>"
+    );
+    let data = parse_course_registered(&html, NOW).expect("table parses");
+    assert!(!data.registration_slip_available);
 }

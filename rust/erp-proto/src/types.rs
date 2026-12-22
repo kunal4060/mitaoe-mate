@@ -8,8 +8,8 @@
 //! its columns (Mentor-Mentee, Disciplinary, Feedback, Grievance history,
 //! Revaluation Details, Marks Details, Personal/Address/Qualification),
 //! rows are generic [`RecordRow`]/[`DetailSection`] label-value lists —
-//! all data is carried, no column is invented. Result Details was empty
-//! this session, so [`ResultData`]'s SGPA schema stays provisional.
+//! all data is carried, no column is invented. Result Details' real
+//! per-semester summary shape was verified 22 Dec 2026.
 //!
 //! Conventions (same as `vtop-proto::types`):
 //! - Money is integer paise, never float. Salary/package text stays a
@@ -204,25 +204,44 @@ impl CourseType {
 }
 
 // ---------------------------------------------------------------------------
-// Attendance (Student Complete Detail → Attendance Details tab; dashboard
-// per-subject widget). Recon-verified columns: Code (clickable), Name,
-// Type (Theory/Lab), Total, Present, Absent, OD, %. Summary boxes:
-// Total / Present / Absent / OD / %. Semester/session toggle on the tab.
+// Attendance — two real shapes (22 Dec 2026 checks, see
+// docs/REAL-STRUCTURE-ANALYSIS-22DEC.md). Shape A (Student Complete
+// Detail → Attendance Details tab): Course Code (link) / Course Name /
+// Component / Course Type / Faculty Name / Total Classes / Present /
+// Absent / % — no per-subject OD column (OD is summary-only there).
+// Shape B (Student Attendance Details page): Course Code (link) /
+// Course Name / Subject Type / Total Classes / Total Present /
+// Total Absent / Total OD / Total Attendance(%) — no Component or
+// Faculty Name column. Summary in both: Total Classes / Present /
+// Absent / OD / percent (`%` in A, `Total Attendance (%)` in B).
 // ---------------------------------------------------------------------------
 
-/// One course's attendance line. There is no faculty column in the ERP
-/// attendance table, so there is no faculty field here.
+/// One course's attendance line. Columns a shape does not print stay
+/// `None` — never zero, never distributed from the summary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AttendanceCourse {
     /// ERP course code (the clickable cell that opens the date-wise popup).
     pub course_code: String,
     pub course_name: String,
+    /// Shape A's `Course Type` / Shape B's `Subject Type`, verbatim
+    /// (`Other` keeps any label that is not Theory/Lab).
     pub course_type: CourseType,
+    /// Shape A's `Component` column, verbatim; `None` in Shape B.
+    /// Its value vocabulary is unverified, so it is stored as printed
+    /// rather than guessed into [`CourseType`].
+    #[serde(default)]
+    pub component: Option<String>,
+    /// Shape A's `Faculty Name` column, verbatim; `None` in Shape B.
+    #[serde(default)]
+    pub faculty_name: Option<String>,
     pub classes_total: u32,
     pub classes_present: u32,
     pub classes_absent: u32,
-    /// On-duty count, its own ERP column.
-    pub classes_od: u32,
+    /// On-duty count: Shape B's `Total OD` column. `None` in Shape A,
+    /// whose table prints no per-subject OD (summary OD is never
+    /// distributed across subjects).
+    #[serde(default)]
+    pub classes_od: Option<u32>,
     /// Percentage as the ERP itself prints it. The UI prefers this over
     /// recomputing, so the app never disagrees with the portal on rounding
     /// or on whether OD counts toward the percentage (unverified).
@@ -303,8 +322,9 @@ pub enum OdRule {
 pub enum PercentConsistency {
     /// ERP printed no % (or no classes held): nothing to check.
     NoErpPercent,
-    /// Both rules produce the printed % (typically OD = 0): the rule
-    /// cannot be told apart from this line.
+    /// Both rules produce the printed % (typically OD = 0), or the
+    /// per-subject OD is unprinted (Shape A) so the OD-counts figure
+    /// is unknown: the rule cannot be told apart from this line.
     Ambiguous,
     /// Exactly one rule produces the printed %: evidence for that rule.
     /// Never [`OdRule::Unknown`].
@@ -332,7 +352,7 @@ pub const PERCENT_MATCH_TOLERANCE: f32 = 1.0;
 fn percent_consistency(
     erp_percent: Option<f32>,
     present: u32,
-    od: u32,
+    od: Option<u32>,
     total: u32,
 ) -> PercentConsistency {
     // A non-finite or out-of-range printed percent (corrupt cache) is
@@ -343,10 +363,26 @@ fn percent_consistency(
     ) else {
         return PercentConsistency::NoErpPercent;
     };
+    let present_only = (f64::from(present) * 100.0 / f64::from(total)) as f32;
+    let Some(od) = od else {
+        // Per-subject OD unprinted (Shape A): the OD-counts figure is
+        // unknown, so the printed % is evidence for neither rule —
+        // unless present alone already exceeds total, which no OD
+        // value can repair. `od_counts_percent` then carries the
+        // present-only lower bound.
+        return if present > total {
+            PercentConsistency::Inconsistent {
+                erp_percent: erp,
+                present_only_percent: present_only,
+                od_counts_percent: present_only,
+            }
+        } else {
+            PercentConsistency::Ambiguous
+        };
+    };
     // u64 sum, never saturating u32: present = u32::MAX, OD = 1,
     // total = u32::MAX must not saturate into attended == total.
     let attended = u64::from(present) + u64::from(od);
-    let present_only = (f64::from(present) * 100.0 / f64::from(total)) as f32;
     let od_counts = (attended as f64 * 100.0 / f64::from(total)) as f32;
     if present > total || od > total || attended > u64::from(total) {
         // Counts that cannot all be true (drift/corrupt cache): even
@@ -391,7 +427,7 @@ impl AttendanceSummary {
     /// See [`PercentConsistency`]: which OD rule the summary boxes'
     /// printed % is consistent with.
     pub fn percent_consistency(&self) -> PercentConsistency {
-        percent_consistency(self.percent, self.present, self.od, self.total)
+        percent_consistency(self.percent, self.present, Some(self.od), self.total)
     }
 }
 
@@ -410,7 +446,11 @@ impl AttendanceCourse {
         // line the planner may skip from.
         let effective = match rule {
             OdRule::PresentOnly => Some(self.classes_present),
-            OdRule::OdCountsAsPresent => self.classes_present.checked_add(self.classes_od),
+            // OD unprinted (Shape A): the OD-counts figure is unknown,
+            // so the verdict withholds — never present + 0.
+            OdRule::OdCountsAsPresent => self
+                .classes_od
+                .and_then(|od| self.classes_present.checked_add(od)),
             OdRule::Unknown => None,
         }?;
         (effective <= self.classes_total).then_some(effective)
@@ -453,17 +493,20 @@ impl AttendanceCourse {
         )
     }
 
-    /// True when present + absent + OD equals total. The columns are
-    /// recon-verified; the identity is inferred \[I\], so a mismatch is
-    /// a consistency warning (OD may be double-counted in another
-    /// column), never a parse error.
+    /// True when the printed counts add up to total: present + absent
+    /// + OD in Shape B; present + absent alone in Shape A, where OD
+    ///   is unprinted (a gap there may be the unprinted OD — still a
+    ///   consistency warning, never a parse error). The identity is
+    ///   inferred \[I\], so a mismatch is a warning (OD may be
+    ///   double-counted in another column), never a parse error.
     pub fn counts_add_up(&self) -> bool {
         // Checked, never saturating: present=u32::MAX, absent=1,
         // total=u32::MAX must not saturate into a false "adds up".
-        self.classes_present
-            .checked_add(self.classes_absent)
-            .and_then(|sum| sum.checked_add(self.classes_od))
-            == Some(self.classes_total)
+        let printed = self.classes_present.checked_add(self.classes_absent);
+        match self.classes_od {
+            Some(od) => printed.and_then(|sum| sum.checked_add(od)) == Some(self.classes_total),
+            None => printed == Some(self.classes_total),
+        }
     }
 
     /// The percentage to display: ERP-printed first, computed as fallback.
@@ -568,24 +611,31 @@ pub struct AttendanceData {
 
 impl AttendanceData {
     /// True when the summary boxes equal the sum of the course rows
-    /// (total/present/absent/OD). Inferred identity \[I\]: a mismatch is
-    /// a consistency warning — partial table, double-counted OD, or
-    /// drift — never a reason to blank the screen.
+    /// on every dimension the rows print (total/present/absent, plus
+    /// OD when every row prints it — Shape A rows do not, and the
+    /// summary OD is never distributed to check them). Inferred
+    /// identity \[I\]: a mismatch is a consistency warning — partial
+    /// table, double-counted OD, or drift — never a reason to blank
+    /// the screen.
     pub fn summary_matches_courses(&self) -> bool {
         // u128 sums, never saturating u32: corrupt course counts
         // summing past u32::MAX must not saturate into a false match
         // with a summary box that also reads u32::MAX.
         let (mut total, mut present, mut absent, mut od) = (0u128, 0u128, 0u128, 0u128);
+        let mut od_printed = true;
         for course in &self.courses {
             total += u128::from(course.classes_total);
             present += u128::from(course.classes_present);
             absent += u128::from(course.classes_absent);
-            od += u128::from(course.classes_od);
+            match course.classes_od {
+                Some(value) => od += u128::from(value),
+                None => od_printed = false,
+            }
         }
         u128::from(self.summary.total) == total
             && u128::from(self.summary.present) == present
             && u128::from(self.summary.absent) == absent
-            && u128::from(self.summary.od) == od
+            && (!od_printed || u128::from(self.summary.od) == od)
     }
 }
 
@@ -671,10 +721,15 @@ pub struct TimetableData {
 }
 
 // ---------------------------------------------------------------------------
-// Internal Marks (Student Complete Detail → Internal Marks tab): a course
-// table whose row opens a component-wise popup (Assessment Type, Obtained,
-// Max). No IA/MSE/ESE scheme or maxima are assumed — the popup's printed
-// Max is the only maximum.
+// Internal Marks (Student Complete Detail search → Internal Marks tab;
+// real check 22 Dec 2026, docs/ERP-REAL-CHECK-2026-12-22.md): the tab
+// prints obtained marks per course and NO maximum — max stays absent
+// (`None`), never invented. A course row may also open a component-wise
+// popup (Assessment Type, Obtained, Max). No IA/MSE/ESE scheme or
+// maxima are assumed — a printed Max is the only maximum. Course codes
+// are digits + `T`/`L` suffix (theory/lab): the suffix is part of the
+// identity, so joins key on the full code (`2310218T` != `2310218L`),
+// never on the digits alone.
 // ---------------------------------------------------------------------------
 
 /// One component row of the Internal Marks popup.
@@ -684,7 +739,8 @@ pub struct InternalMarkComponent {
     pub assessment_type: String,
     /// `None` = not yet declared/entered. Never conflated with 0.
     pub obtained: Option<f32>,
-    /// Max as printed in the popup; `None` only if the ERP omits it.
+    /// Max as printed in the popup; `None` when the ERP does not print
+    /// one (the real Internal Marks tab prints no maximum at all).
     pub max: Option<f32>,
 }
 
@@ -692,15 +748,23 @@ pub struct InternalMarkComponent {
 /// when fetched (see the `internal_marks_detail` page).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InternalMarksCourse {
+    /// Full ERP code including the `T`/`L` type suffix, verbatim.
     pub course_code: String,
     pub course_name: Option<String>,
+    /// Obtained marks as printed on the Internal Marks tab itself
+    /// (real check 22 Dec 2026: obtained only, no max column).
+    /// `None` = not printed/posted, never 0.
+    #[serde(default)]
+    pub obtained: Option<f32>,
     #[serde(default)]
     pub components: Vec<InternalMarkComponent>,
 }
 
 impl InternalMarksCourse {
-    /// Sum of posted components' obtained marks; `None` when nothing is
-    /// posted yet (never a fake 0 total).
+    /// Sum of posted components' obtained marks; with no posted
+    /// component, the tab's own course-level obtained figure. The two
+    /// are never added together (the popup breaks the same marks
+    /// down). `None` when nothing is posted yet (never a fake 0).
     pub fn obtained_total(&self) -> Option<f32> {
         let mut total = 0.0;
         let mut any = false;
@@ -715,10 +779,12 @@ impl InternalMarksCourse {
                 any = true;
             }
         }
-        if any && total.is_finite() {
-            Some(total)
-        } else {
-            None
+        if any {
+            return total.is_finite().then_some(total);
+        }
+        match self.obtained {
+            Some(obtained) if obtained.is_finite() && obtained >= 0.0 => Some(obtained),
+            _ => None,
         }
     }
 }
@@ -752,12 +818,38 @@ pub struct MarksDetailsData {
 }
 
 // ---------------------------------------------------------------------------
-// Result Details tab. Empty in the recon session — SGPA/grade schema is
-// UNVERIFIED. Fields below are provisional and must be corrected against
-// the first non-empty result before any screen trusts them.
+// Result Details tab. Real shape verified 22 Dec 2026
+// (docs/REAL-STRUCTURE-ANALYSIS-22DEC.md): after a Semester/Year radio
+// (I | II) is selected, one summary row per semester under the exact
+// headers [Show | Session | Section | Registered Courses | Failed
+// Courses | Registered Credits | Earned Credits | SGPA | CGPA |
+// Result Date]; the Show cell is empty (expand cell). There is no
+// per-course grade table on this tab.
 // ---------------------------------------------------------------------------
 
-/// One course line on a semester result (provisional schema, unverified).
+/// One semester summary row from Result Details, exactly as printed.
+/// SGPA/CGPA are the ERP's printed figures, carried verbatim and
+/// never recomputed from credits or each other; registered and
+/// earned credits stay separate, as do the course counts. `Option`
+/// is "not printed", never zero — a printed `0` failed count is
+/// `Some(0)`. Session/section/result date are verbatim text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResultSummary {
+    pub session: Option<String>,
+    pub section: Option<String>,
+    pub registered_courses: Option<u32>,
+    pub failed_courses: Option<u32>,
+    pub registered_credits: Option<f32>,
+    pub earned_credits: Option<f32>,
+    pub sgpa: Option<f32>,
+    pub cgpa: Option<f32>,
+    pub result_date: Option<String>,
+}
+
+/// One course line on a semester result. Legacy provisional shape:
+/// the real tab prints no per-course rows, so the real parser leaves
+/// `courses` empty; only the mock-fixture fallback fills these.
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResultCourse {
     pub course_code: String,
@@ -773,9 +865,14 @@ pub struct ResultData {
     pub semester: Option<String>,
     pub session: Option<String>,
     pub courses: Vec<ResultCourse>,
-    /// Provisional: whether the ERP prints SGPA at all is unverified.
+    /// Printed SGPA/CGPA of the (last) summary row, mirrored for
+    /// existing consumers; per-semester figures live in `summaries`.
     pub sgpa: Option<f32>,
     pub cgpa: Option<f32>,
+    /// Real Result Details rows, one per semester, in printed order.
+    /// `serde(default)` so pre-22-Dec cache JSON still deserialises.
+    #[serde(default)]
+    pub summaries: Vec<ResultSummary>,
     pub fetched_at_unix: u64,
 }
 
@@ -784,9 +881,13 @@ pub struct ResultData {
 // payment in the app, like Vitap Mate — the ERP's payment menu items are
 // known-but-excluded and never navigated (see
 // `pagespec::EXCLUDED_MENU_LABELS`), so there is no gateway, hand-off or
-// pay action anywhere in these types. Recon-verified row columns: Year,
-// Semester, Category, Total, Paid, Balance, Concession, Refund, Total
-// Due. Instalments are read-only schedule info (due date, fine, amount
+// pay action anywhere in these types. Two real shapes (22 Dec 2026,
+// docs/REAL-STRUCTURE-ANALYSIS-22DEC.md): (A) Student Complete Detail >
+// Fees Details — Academic Year / Semester / Fees Type / Receipt Date /
+// Receipt No / Actual Fees / Paid / Fees Outstanding / Excess Fees /
+// Cancelled; (B) the earlier check — Applied / Paid / Excess /
+// Outstanding Amount. Neither prints a Total/Paid/Balance summary.
+// Instalments are read-only schedule info (due date, fine, amount
 // due), populated only when a read-only source page shows them.
 // ---------------------------------------------------------------------------
 
@@ -798,7 +899,13 @@ pub enum FeeKind {
     Hostel,
 }
 
-/// One Fees Details row, columns exactly as recon-verified. Amounts paise.
+/// One Fees Details row, amounts in paise. Shape A prints Actual
+/// Fees / Paid / Fees Outstanding / Excess Fees (mapped onto
+/// applied / paid / outstanding / excess below) beside Receipt
+/// Date / Receipt No / Cancelled; shape B prints Applied / Paid /
+/// Excess / Outstanding Amount and none of the receipt columns.
+/// No Total/Balance/Concession/Refund/Total-Due column exists on
+/// either real shape, so none exists here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeeRow {
     /// Year column, verbatim (e.g. an academic-year label).
@@ -806,16 +913,42 @@ pub struct FeeRow {
     pub semester: Option<String>,
     /// Category column, verbatim (the fee category/head as ERP names it).
     pub category: String,
-    pub total_paise: i64,
+    /// Applied Amount as printed.
+    pub applied_paise: i64,
+    /// Paid Amount as printed.
     pub paid_paise: i64,
-    /// Balance as the ERP prints it (preferred over total − paid).
-    pub balance_paise: i64,
-    pub concession_paise: i64,
-    pub refund_paise: i64,
-    pub total_due_paise: i64,
+    /// Excess Amount as printed (overpayment sits here, so
+    /// Outstanding is never a negative credit figure).
+    pub excess_paise: i64,
+    /// Outstanding Amount as printed (preferred over applied − paid).
+    pub outstanding_paise: i64,
+    /// Receipt Date as printed (shape A only), ISO `YYYY-MM-DD` when
+    /// parseable, else raw ERP text; `None` on shape B / blank.
+    #[serde(default)]
+    pub receipt_date: Option<String>,
+    /// Receipt No link *text* as printed (shape A only). The link
+    /// href is session-scoped and is never stored.
+    #[serde(default)]
+    pub receipt_no: Option<String>,
+    /// Cancelled flag verbatim as printed (shape A only, e.g. `NO`);
+    /// never converted to a bool in storage. `None` on shape B / blank.
+    #[serde(default)]
+    pub cancelled: Option<String>,
 }
 
-/// One instalment line: read-only schedule info (due date / balance),
+impl FeeRow {
+    /// True only for an exact `YES` Cancelled flag (case-insensitive).
+    /// The parser rejects any other non-`NO` value as drift, so an
+    /// unknown flag can never silently count — or silently vanish
+    /// from — the money verdicts below.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled
+            .as_deref()
+            .is_some_and(|flag| flag.trim().eq_ignore_ascii_case("yes"))
+    }
+}
+
+/// One instalment line: read-only schedule info (due date / amount),
 /// never a pay action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeeInstallment {
@@ -886,21 +1019,25 @@ fn clamped_paise_sum(values: impl Iterator<Item = i64>) -> i64 {
 }
 
 impl FeeStatus {
-    /// Sum of the ERP-printed row balances (exact, clamped to `i64`:
-    /// corrupt cache values must not overflow-panic, wrap, or
-    /// saturate away in fold order).
-    pub fn balance_paise(&self) -> i64 {
-        clamped_paise_sum(self.rows.iter().map(|r| r.balance_paise))
-    }
-
-    /// Sum of the ERP-printed Total Due column.
-    pub fn total_due_paise(&self) -> i64 {
-        clamped_paise_sum(self.rows.iter().map(|r| r.total_due_paise))
+    /// Sum of the ERP-printed Outstanding column over live
+    /// (non-cancelled) rows — a cancelled receipt is void, so its
+    /// printed outstanding must not read as money still owed.
+    /// Exact, clamped to `i64`: corrupt cache values must not
+    /// overflow-panic, wrap, or saturate away in fold order. The
+    /// ERP prints no summary total; this derived sum is labelled as
+    /// such wherever it is shown.
+    pub fn outstanding_paise(&self) -> i64 {
+        clamped_paise_sum(
+            self.rows
+                .iter()
+                .filter(|r| !r.is_cancelled())
+                .map(|r| r.outstanding_paise),
+        )
     }
 
     pub fn is_cleared(&self) -> bool {
-        // Per row, never netted: one year's credit balance must not
-        // mask another row's amount still due, and a positive
+        // Per row, never netted: one row's excess must not mask
+        // another row's outstanding amount, and a positive
         // instalment payable — or a positive fine, even when the
         // payable is absent/zero — blocks "cleared" even if rows
         // net to 0. An instalment whose payable the ERP did not
@@ -908,11 +1045,14 @@ impl FeeStatus {
         // blocks "cleared" too: `next_due_date` already counts such
         // an instalment as due, and the two verdicts must not
         // contradict each other ("Cleared" beside a due date).
-        !self.rows.is_empty()
+        // Cancelled rows are void: they neither block nor prove
+        // "cleared" — a ledger of only cancelled rows is unknown.
+        self.rows.iter().any(|r| !r.is_cancelled())
             && self
                 .rows
                 .iter()
-                .all(|r| r.balance_paise <= 0 && r.total_due_paise <= 0)
+                .filter(|r| !r.is_cancelled())
+                .all(|r| r.outstanding_paise <= 0)
             && self.installments.iter().all(|i| {
                 i.payable_paise.is_some_and(|p| p <= 0) && i.fine_paise.is_none_or(|f| f <= 0)
             })
@@ -1084,6 +1224,57 @@ pub struct AdmitCardData {
 // Complete Detail tabs Student Info / Personal / Address / Qualification).
 // ---------------------------------------------------------------------------
 
+/// Shape class of a profile-photo `<img src>`, never the src itself.
+/// The real element is UNVERIFIED (no photo element was captured in the
+/// 22 Dec 2026 structure analysis; see
+/// `docs/REAL-STRUCTURE-ASSUMPTIONS.md` §26 photo checklist): a src may
+/// be session-shaped, so — exactly like a notice attachment href — the
+/// raw value is never cached, logged or recorded, and no URL is ever
+/// constructed from a guessed pattern. The live session re-discovers
+/// the src from the page it just fetched and fetches the bytes through
+/// the origin pin; only the bytes reach app-private storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhotoSrcShape {
+    /// No `src` attribute, or a blank one.
+    Missing,
+    /// `data:` URI (bytes inline in the page; handling unconfirmed).
+    DataUri,
+    /// Relative or root-relative path: resolvable against the page URL
+    /// under the origin pin.
+    SameOriginPath,
+    /// Absolute `http(s)://…` URL (host may or may not be the ERP's;
+    /// the origin pin decides at fetch time, never here).
+    AbsoluteUrl,
+    /// `//host/…` protocol-relative URL.
+    ProtocolRelative,
+    /// Anything else (`javascript:`, `blob:`, …): never fetched.
+    Other,
+}
+
+/// Pattern metadata for the one unambiguous profile-photo candidate on
+/// a recognised profile page. Metadata only — no src, no
+/// alt/title text (either could carry the student's name), no id/class
+/// values. Present only when exactly one non-chrome `<img>` carries a
+/// photo label signal; zero or several candidates leave the field
+/// `None` and the app shows its initials placeholder rather than risk
+/// displaying a logo or another element as the student's photo. Which
+/// signal the real ERP prints is unconfirmed until the next real
+/// structure analysis ticks the §26 photo checklist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhotoPattern {
+    pub src_shape: PhotoSrcShape,
+    /// The src carries a `?…` query (a session-token signal). The query
+    /// itself is never stored.
+    pub src_has_query: bool,
+    pub alt_present: bool,
+    pub title_present: bool,
+    /// Printed `width`/`height` attributes when they parse as plain
+    /// pixel counts; `None` when absent or CSS-shaped.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
 /// The signed-in student's profile summary (Student Information). Column
 /// set beyond identity is unverified, so anything else the ERP shows rides
 /// in `extra` verbatim. Manual `Debug`: presence and counts only, never
@@ -1102,6 +1293,10 @@ pub struct StudentProfile {
     pub phone: Option<String>,
     #[serde(default)]
     pub extra: Vec<LabelValue>,
+    /// Photo pattern metadata when one unambiguous candidate was found;
+    /// never a URL (see [`PhotoPattern`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo_pattern: Option<PhotoPattern>,
     pub fetched_at_unix: u64,
 }
 
@@ -1142,6 +1337,7 @@ impl fmt::Debug for StudentProfile {
             .field("email", &self.email.is_some())
             .field("phone", &self.phone.is_some())
             .field("extra", &self.extra.len())
+            .field("photo_pattern", &self.photo_pattern.is_some())
             .field("fetched_at_unix", &self.fetched_at_unix)
             .finish()
     }
@@ -1161,9 +1357,11 @@ impl fmt::Debug for StudentDetailData {
 }
 
 // ---------------------------------------------------------------------------
-// Course Registered tab. Recon-verified columns: Code, Name, Credits,
-// Audit/Honor/Backlog flags, Type, Session, Semester, plus a Registration
-// Slip affordance.
+// Course Registered tab. Real columns (22 Dec 2026): Course Code |
+// Course Name | Course Credit | Semester | Section | Course Status |
+// Course Type | Exam Type | Registration Type, plus a Registration
+// Slip affordance. Audit/Honor/Backlog have no real column (mock
+// fixture only) and stay `false` on the real path.
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1177,6 +1375,19 @@ pub struct RegisteredCourse {
     pub course_type: Option<CourseType>,
     pub session: Option<String>,
     pub semester: Option<String>,
+    /// `Section` column verbatim; `None` when not printed.
+    /// `serde(default)` so pre-22-Dec cache JSON still deserialises.
+    #[serde(default)]
+    pub section: Option<String>,
+    /// `Course Status` column verbatim (e.g. `Registered`).
+    #[serde(default)]
+    pub course_status: Option<String>,
+    /// `Exam Type` column verbatim.
+    #[serde(default)]
+    pub exam_type: Option<String>,
+    /// `Registration Type` column verbatim (e.g. `Regular`).
+    #[serde(default)]
+    pub registration_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1433,7 +1644,9 @@ mod tests {
             classes_total: total,
             classes_present: present,
             classes_absent: total - present,
-            classes_od: 0,
+            component: None,
+            faculty_name: None,
+            classes_od: Some(0),
             erp_percent: None,
             history: Vec::new(),
         }
@@ -1455,6 +1668,7 @@ mod tests {
                 label: "Father Name".into(),
                 value: "Mock Father".into(),
             }],
+            photo_pattern: None,
             fetched_at_unix: 7,
         };
         let detail = StudentDetailData {
@@ -1529,7 +1743,7 @@ mod tests {
         // inside the present column): present-only still computes,
         // the OD-counts rule withholds instead of reading 112.5%.
         let mut od_double = course(40, 40);
-        od_double.classes_od = 5;
+        od_double.classes_od = Some(5);
         od_double.classes_absent = 0;
         assert_eq!(od_double.computed_percent(), Some(100.0));
         assert_eq!(
@@ -1554,7 +1768,7 @@ mod tests {
         // 100% while present-only (98%) does not — still no evidence
         // for the OD rule, whose planner withholds on these counts.
         let mut over = course(100, 98);
-        over.classes_od = 3;
+        over.classes_od = Some(3);
         over.classes_absent = 0;
         over.erp_percent = Some(100.0);
         assert!(matches!(
@@ -1567,7 +1781,7 @@ mod tests {
         // OD-counts verdict must withhold and consistency must not
         // call the printed 100% ambiguous evidence.
         let mut extreme = course(u32::MAX, u32::MAX);
-        extreme.classes_od = 1;
+        extreme.classes_od = Some(1);
         extreme.classes_absent = 0;
         extreme.erp_percent = Some(100.0);
         assert_eq!(extreme.effective_present(OdRule::OdCountsAsPresent), None);
@@ -1593,7 +1807,7 @@ mod tests {
     ) -> AttendanceCourse {
         AttendanceCourse {
             classes_absent: total - present - od,
-            classes_od: od,
+            classes_od: Some(od),
             erp_percent,
             ..course(total, present)
         }
@@ -1743,7 +1957,7 @@ mod tests {
             data.summary.percent_consistency(),
             PercentConsistency::ConsistentWith(OdRule::PresentOnly)
         );
-        data.courses[0].classes_od = 2;
+        data.courses[0].classes_od = Some(2);
         assert!(!data.courses[0].counts_add_up());
         assert!(!data.summary_matches_courses());
     }
@@ -1887,12 +2101,13 @@ mod tests {
             year: "2099".into(),
             semester: None,
             category: "Mock".into(),
-            total_paise: 0,
+            applied_paise: 0,
             paid_paise: 0,
-            balance_paise: 0,
-            concession_paise: 0,
-            refund_paise: 0,
-            total_due_paise: 0,
+            excess_paise: 0,
+            outstanding_paise: 0,
+            receipt_date: None,
+            receipt_no: None,
+            cancelled: None,
         };
         let installment = |due: &str, fine: Option<i64>, payable: Option<i64>| FeeInstallment {
             label: None,
@@ -1927,17 +2142,15 @@ mod tests {
         // Sums are exact until the final clamp, in any fold order:
         // a saturating i64 fold of [MAX, MAX, -MAX] would read 0.
         let base = status.rows.first().expect("row").clone();
-        let extreme = |balance: i64| FeeRow {
-            balance_paise: balance,
-            total_due_paise: balance,
+        let extreme = |outstanding: i64| FeeRow {
+            outstanding_paise: outstanding,
             ..base.clone()
         };
         status.rows = vec![extreme(i64::MAX), extreme(i64::MAX), extreme(-i64::MAX)];
-        assert_eq!(status.balance_paise(), i64::MAX);
-        assert_eq!(status.total_due_paise(), i64::MAX);
+        assert_eq!(status.outstanding_paise(), i64::MAX);
         status.rows = vec![extreme(i64::MIN), extreme(i64::MIN), extreme(i64::MAX)];
         // Exact sum is i64::MIN - 1, so the final clamp reads i64::MIN.
-        assert_eq!(status.balance_paise(), i64::MIN);
+        assert_eq!(status.outstanding_paise(), i64::MIN);
     }
 
     #[test]

@@ -54,7 +54,13 @@ internal fun Insights(detail: AttendanceDetail) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
     val grow by animateFloatAsState(if (shown) 1f else 0f, MaterialTheme.motionScheme.slowSpatialSpec())
-    SectionCard(Modifier.fillMaxWidth().testTag("attendance.detail.insights"), shape = AppTheme.shapes.extraLargeIncreased) {
+    // Labelled by source: these counts tally the date-wise history
+    // rows, so they can differ from ERP's Absent/OD columns above.
+    SectionCard(
+        Modifier.fillMaxWidth().testTag("attendance.detail.insights"),
+        title = "Class history",
+        shape = AppTheme.shapes.extraLargeIncreased,
+    ) {
         val parts = listOf(present to tones.success.base, onDuty to tones.accentTone.base, absent to tones.danger.base).filter { it.first > 0 }
         val outer = AppTheme.shapes.cornerRadius(9.dp)
         val inner = AppTheme.shapes.cornerRadius(4.dp)

@@ -19,6 +19,14 @@
 //! from text/comments/scripts, ambiguous shapes that may read as
 //! unknown or drift but never as a wrong count, and agreement with
 //! the dashboard widget carrying the same count.
+//!
+//! Real extraction (no mock marker) is label-anchored on the
+//! dashboard widget: the visible `Assignments` label anchors the
+//! count in the same node or the nearest plain-integer node inside
+//! the same widget container. The real dashboard prints `0` there —
+//! printed zero is data. The mock format above remains the fallback
+//! for marker-carrying fixture bodies. Real-shape tests are at the
+//! end of this file.
 
 use erp_proto::error::ErpError;
 use erp_proto::pagespec;
@@ -432,5 +440,269 @@ fn dashboard_widget_and_assignments_page_agree_on_the_count() {
             assignments_data.count, dashboard_data.assignments_count,
             "{html}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------
+// Real dashboard widget (label-anchored; no mock marker). Shapes are
+// invented markup around the recon-verified label/count — no real
+// student data. The real dashboard prints 0 for this widget.
+// ---------------------------------------------------------------------
+
+#[test]
+fn real_dashboard_widget_printed_zero_is_data() {
+    // Bootstrap-style card row: attendance %, assignments, notices.
+    // The printed 0 is the assignments count — not empty, and not
+    // borrowed from (or confused with) the neighbouring widgets.
+    let html = r#"<!DOCTYPE html><html><body>
+      <div class="row">
+        <div class="col"><div class="card"><div class="card-body">
+          <h5>Attendance</h5><span>81.11%</span>
+        </div></div></div>
+        <div class="col"><div class="card"><div class="card-body">
+          <h5>Assignments</h5><span class="badge">0</span>
+        </div></div></div>
+        <div class="col"><div class="card"><div class="card-body">
+          <h5>Notices</h5><span class="badge">5</span>
+        </div></div></div>
+      </div></body></html>"#;
+    let data = parse(html).expect("real widget parses");
+    assert_eq!(data.count, Some(0));
+    assert!(
+        !pagespec::ASSIGNMENTS.is_empty(&data),
+        "a printed 0 is data, not an empty page"
+    );
+    assert_eq!(data.fetched_at_unix, NOW);
+}
+
+#[test]
+fn real_label_anchor_shapes_parse() {
+    for (html, expected) in [
+        // Count in the same node as the label.
+        ("<div>Assignments: 0</div>", 0),
+        ("<div>Assignments (3)</div>", 3),
+        ("<div>Assignments - 2</div>", 2),
+        ("<div>Assignments 4</div>", 4),
+        ("<div>5 Assignments</div>", 5),
+        ("<div>Total Assignments: 6</div>", 6),
+        ("<div>Pending Assignments (7)</div>", 7),
+        ("<div>assignments count: 8</div>", 8),
+        ("<div>ASSIGNMENTS&nbsp;:&nbsp;9</div>", 9),
+        // Badge inside the label's link.
+        (
+            "<ul><li><a href=\"#\">Assignments <span class=\"badge\">2</span></a></li></ul>",
+            2,
+        ),
+        // Counter widget: big number above its label.
+        ("<div class=\"card\"><h3>4</h3><p>Assignments</p></div>", 4),
+        // Header/body split card.
+        (
+            "<div class=\"card\"><div class=\"card-header\"><h4>Assignments</h4></div>\
+             <div class=\"card-body\"><span>7</span></div></div>",
+            7,
+        ),
+        // Table label/value cells, end tags omitted as ERPs do.
+        (
+            "<table><tr><td>Assignments<td>0<tr><td>Notices<td>5</table>",
+            0,
+        ),
+        // Parenthesised badge and count-with-word badge.
+        ("<div><h4>Assignments</h4><span>(3)</span></div>", 3),
+        ("<div><h4>Assignments</h4><span>3 pending</span></div>", 3),
+        // Icon decoration before the label text.
+        ("<div><h4>\u{1f4da} Assignments</h4><span>1</span></div>", 1),
+    ] {
+        let data = parse(html).unwrap_or_else(|e| panic!("{html} must parse: {e}"));
+        assert_eq!(data.count, Some(expected), "{html}");
+    }
+}
+
+#[test]
+fn real_neighbouring_widgets_are_never_borrowed() {
+    // Assignments card prints no count; the notices figure and the
+    // attendance percent next door must not fill it in.
+    let html = r#"<div class="row">
+        <div class="col"><div class="card"><div class="card-body">
+          <h5>Attendance</h5><span>81.11</span>
+        </div></div></div>
+        <div class="col"><div class="card"><div class="card-body">
+          <h5>Assignments</h5>
+        </div></div></div>
+        <div class="col"><div class="card"><div class="card-body">
+          <h5>Notices</h5><span class="badge">5</span>
+        </div></div></div>
+      </div>"#;
+    let data = parse(html).expect("label without count is unknown");
+    assert_eq!(data.count, None);
+    assert!(pagespec::ASSIGNMENTS.is_empty(&data));
+
+    // Flat markup with no widget containers: every figure is equally
+    // near the label, so the count is ambiguous — unknown, never a
+    // guessed neighbour.
+    let flat = "<body><div>Attendance</div><div>81</div><div>Assignments</div>\
+                <div>0</div><div>Notices</div><div>5</div></body>";
+    assert_eq!(parse(flat).expect("flat page parses").count, None);
+}
+
+#[test]
+fn real_duplicate_widgets_agree_or_read_unknown() {
+    let card = |count: u32| {
+        format!(
+            "<div class=\"col\"><div class=\"card\"><div class=\"card-body\">\
+             <h5>Assignments</h5><span>{count}</span></div></div></div>"
+        )
+    };
+    // Responsive duplicates printing the same count are one count.
+    let agreeing = format!("<div class=\"row\">{}{}</div>", card(3), card(3));
+    assert_eq!(
+        parse(&agreeing).expect("agreeing widgets parse").count,
+        Some(3)
+    );
+    // Disagreeing duplicates are ambiguous: unknown, never first-wins.
+    let conflicting = format!("<div class=\"row\">{}{}</div>", card(3), card(5));
+    assert_eq!(
+        parse(&conflicting)
+            .expect("conflicting widgets parse")
+            .count,
+        None
+    );
+
+    // A bare nav label beside the real widget does not veto it.
+    let with_nav = format!(
+        "<nav><ul><li><a href=\"#\">Assignments</a></li></ul></nav>\
+         <div class=\"row\">{}</div>",
+        card(0)
+    );
+    assert_eq!(
+        parse(&with_nav).expect("nav plus widget parses").count,
+        Some(0)
+    );
+}
+
+#[test]
+fn real_label_without_count_is_unknown_never_zero() {
+    for html in [
+        "<div class=\"card\"><h5>Assignments</h5><p>No assignments due</p></div>",
+        "<div>Assignments: -</div>",
+        "<div>Assignments: None</div>",
+        "<div>Assignments: Pending</div>",
+        // A date/time beside the label is not a count and not drift.
+        "<div class=\"card\"><h5>Assignments</h5><span>22/12/2026</span><span>09:00</span></div>",
+    ] {
+        match parse(html) {
+            Ok(data) => assert_eq!(data.count, None, "{html}"),
+            // A status-only heading may also read as unrecognised;
+            // what it must never read as is a count.
+            Err(ErpError::UnrecognisedLayout { page, .. }) => assert_eq!(page, "assignments"),
+            Err(other) => panic!("only layout drift may fail here, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn real_malformed_printed_count_is_drift() {
+    for html in [
+        "<div>Assignments: -1</div>",
+        "<div>Assignments -1</div>",
+        "<div>Assignments: 3.0</div>",
+        "<div>Assignments (1,000)</div>",
+        "<div>Assignments: 4294967296</div>",
+        "<div class=\"card\"><h5>Assignments</h5><span class=\"badge\">-1</span></div>",
+        "<div class=\"card\"><h5>Assignments</h5><span class=\"badge\">3.5</span></div>",
+        "<div class=\"card\"><h5>Assignments</h5><span class=\"badge\">4294967296</span></div>",
+    ] {
+        assert_layout(html);
+    }
+    // A malformed figure in another widget does not veto a plain
+    // printed count in this one.
+    let html = r#"<div class="row">
+        <div class="col"><div class="card"><div class="card-body">
+          <h5>Attendance</h5><span>81.11</span>
+        </div></div></div>
+        <div class="col"><div class="card"><div class="card-body">
+          <h5>Assignments</h5><span>0</span>
+        </div></div></div>
+      </div>"#;
+    assert_eq!(parse(html).expect("widget parses").count, Some(0));
+}
+
+#[test]
+fn real_body_without_widget_label_is_drift() {
+    for html in [
+        "",
+        "<html><body><form>Username Password Captcha Login</form></body></html>",
+        // Prose mentioning assignments is not the widget; the date
+        // in it must never become a count.
+        "<div><p>Assignments submitted by 15 December</p></div>",
+        // A year heading is not a count.
+        "<div><h2>Assignments 2026</h2></div>",
+        "\0\0\0",
+    ] {
+        assert_layout(html);
+    }
+}
+
+#[test]
+fn real_count_is_never_invented_from_hidden_or_non_text() {
+    // Fake widgets in script/comment/template/hidden markup and in
+    // attributes must not replace or veto the visible printed 0.
+    let html = r#"<html><head><title>Assignments: 9</title>
+      <script>var x = "Assignments: 9";</script>
+      <style>.a::after { content: "Assignments: 9"; }</style></head>
+      <body>
+      <!-- <div>Assignments: 9</div> -->
+      <template><div>Assignments: 9</div></template>
+      <div style="display:none"><h5>Assignments</h5><span>9</span></div>
+      <div hidden><h5>Assignments</h5><span>9</span></div>
+      <div class="card" title="Assignments: 9" data-count="9">
+        <h5>Assignments</h5><span>0</span>
+      </div>
+      </body></html>"#;
+    assert_eq!(parse(html).expect("visible widget parses").count, Some(0));
+
+    // With no visible widget at all, hidden/script copies do not
+    // make the page recognised.
+    for html in [
+        "<script>\"Assignments: 9\"</script>",
+        "<div style=\"display: none\"><h5>Assignments</h5><span>9</span></div>",
+        "<!-- Assignments: 9 -->",
+        "<div title=\"Assignments: 9\"></div>",
+    ] {
+        assert_layout(html);
+    }
+}
+
+#[test]
+fn real_oversized_deep_and_truncated_bodies_fail_safe() {
+    // Oversized real body: drift, not an empty page.
+    let mut html = String::from("<div><h5>Assignments</h5><span>0</span></div>");
+    html.push_str(&"x".repeat(4 * 1024 * 1024));
+    assert_layout(&html);
+
+    // Hostile nesting past the depth cap: drift, not a stack blow-up.
+    let deep = format!(
+        "{}<h5>Assignments</h5><span>0</span>{}",
+        "<div>".repeat(300),
+        "</div>".repeat(300)
+    );
+    assert_layout(&deep);
+
+    // Every char-boundary prefix of a real widget page: drift, or
+    // unknown, or the printed 0 — never an invented count or panic.
+    let page_html = "<html><body><div class=\"card\"><h5>Assignments</h5>\
+                     <span class=\"badge\">0</span></div></body></html>";
+    for (index, _) in page_html.char_indices() {
+        let prefix = page_html.get(..index).expect("char boundary");
+        match parse(prefix) {
+            Ok(data) => assert!(
+                matches!(data.count, None | Some(0)),
+                "prefix {index} invented {:?}",
+                data.count
+            ),
+            Err(ErpError::UnrecognisedLayout { page, .. }) => {
+                assert_eq!(page, "assignments");
+            }
+            Err(other) => panic!("prefix {index}: only layout drift may fail, got {other:?}"),
+        }
     }
 }

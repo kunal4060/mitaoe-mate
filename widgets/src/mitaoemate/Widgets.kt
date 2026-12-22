@@ -68,6 +68,7 @@ import mitaoemate.core.ThemeMode
 import mitaoemate.data.AppCore
 import mitaoemate.data.AppStore
 import mitaoemate.data.Settings
+import mitaoemate.data.demo
 import mitaoemate.data.offMain
 import mitaoemate.data.coreFlow
 import mitaoemate.observability.Log
@@ -81,7 +82,7 @@ object Widgets {
     const val BADGE_DP = 170
 
     /** Set once the pickers' previews are published; renamed when a widget's look changes, so they publish again. */
-    private const val PREVIEW_SET = "preview_set_widgets_redacted_v2"
+    private const val PREVIEW_SET = "preview_set_widgets_redacted_v3"
 
     /** Serializes refreshes so an older load cannot land after a newer theme/data snapshot. */
     private val refreshLock = Mutex()
@@ -175,6 +176,22 @@ object Widgets {
 
     /** Cache-read budget once settings are in: a cold core boot plus one cached read. */
     private const val CACHE_TIMEOUT_MS = 10_000L
+
+    /**
+     * Whether the cached data behind this snapshot is the demo bundle's, so
+     * the face can label it (docs/WIDGETS-REAL-DATA.md): screens carry a
+     * DemoDataLabel, widgets showed the same fictional figures bare. The
+     * signed-in username is read inside the load because a cold widget
+     * process renders before the shell's first push lands in [AppStore]
+     * (its placeholder account is SignedOut); the shell standing is the
+     * second signal once warm, as the account screen checks both. A failed
+     * username read degrades to the shell signal alone, never sinks the load.
+     * Demo-preview over a real account is not covered: no FFI getter exposes
+     * it and no UI enters it today (checklist in the doc).
+     */
+    fun demoData(core: Core, flow: String): Boolean =
+        AppStore.view.account.demo ||
+            isDemoUsername(widgetAttempt { core.signedInUser(flow) }.getOrNull())
 
     /**
      * Redraws [widget] just after its "Now"/"Next" flips ([inMs] from now; null cancels).
@@ -331,6 +348,23 @@ internal fun redactWidget(hostCategory: Int): Boolean =
 /** Only a positively identified home-screen preview shows demo data; keyguard and unknown previews redact. */
 internal fun previewRedacted(widgetCategory: Int): Boolean =
     widgetCategory != AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN
+
+/** The demo account's username (vmate-core/src/demo.rs); core's copy is module-internal, so widgets carry their own like the login/account features do. */
+internal const val WIDGET_DEMO_USERNAME = "DEMO2026"
+
+internal fun isDemoUsername(username: String?): Boolean =
+    username?.equals(WIDGET_DEMO_USERNAME, ignoreCase = true) == true
+
+/**
+ * [text] with the demo-honesty prefix when [demo]: the label leads, so the
+ * ellipsising label/heading lines drop their tail before the warning. An
+ * empty heading still says "Demo data" instead of showing nothing.
+ */
+internal fun widgetDemoLabel(demo: Boolean, text: String): String = when {
+    !demo -> text
+    text.isEmpty() -> "Demo data"
+    else -> "Demo · $text"
+}
 
 /**
  * Whether a failed preview publish may retry: at most hourly, but a stamp in

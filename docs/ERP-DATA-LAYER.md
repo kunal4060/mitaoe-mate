@@ -12,7 +12,7 @@ or an explicit write-action note — **except payment** (below).
 which does not do payments; PLAN §4d).** Do not copy/build the payment
 part: no Online Payment / Online Payment Hostel flows, no HDFC gateway,
 no Pay Now / pay button, no payment WebView, in app or MCP. Fees
-**read-only display stays** (total/paid/balance/due/instalments/fine as
+**read-only display stays** (applied/paid/excess/outstanding/instalments/fine as
 printed on read-only fee pages). The ERP payment pages exist (recon
 fact) but are **OUT OF SCOPE — not parsed, not navigated to**: no page
 spec resolves, fetches or captures them.
@@ -75,9 +75,11 @@ Verified columns: Attendance Details (Code clickable, Name, Type
 Theory/Lab, Total, Present, Absent, OD, %; summary boxes
 Total/Present/Absent/OD/%; semester/session toggle; course-code click =
 date-wise popup Date, Slot+type, Status PRESENT/ABSENT/OD) · Internal
-Marks (course table + component popup: Assessment Type, Obtained, Max) ·
-Fees Details (Year, Semester, Category, Total, Paid, Balance,
-Concession, Refund, Total Due) · Course Registered (Code, Name, Credits,
+Marks (course table with obtained marks and NO printed maximum;
+component popup: Assessment Type, Obtained, Max) ·
+Fees Details (Applied, Paid, Excess, Outstanding Amount — real
+check 22 Dec 2026, docs/ERP-REAL-CHECK-2026-12-22.md; no
+Total/Paid/Balance summary) · Course Registered (Code, Name, Credits,
 Audit/Honor/Backlog flags, Type, Session, Semester + Registration Slip).
 Tabs whose columns recon did not verify (Student Info/Personal/Address/
 Qualification, Disciplinary, Revaluation Details, Marks Details,
@@ -86,7 +88,7 @@ column invented. Result Details and Marks Details were empty.
 
 Key facts: **timetable is slot + course code only — no faculty, no room**
 anywhere in the ERP. **No attendance threshold in the ERP** — the app
-applies 75% itself. Fee figures (total/paid/balance/due, and
+applies 75% itself. Fee figures (applied/paid/excess/outstanding, and
 instalments/fine where a read page prints them) are **read-only display
 only**; the Online Payment pages that recon saw are OUT OF SCOPE — not
 parsed, not navigated to (no-payment decision, PLAN §4d). Whether
@@ -161,7 +163,7 @@ signal is not masked by legacy-crate failures (docs/CI.md).
 | `marks_details` | tab Marks Details | — (semester) | `marks_details.json` | 24 h | `MarksDetailsData` (generic rows; empty at recon, schema unverified) |
 | `results` | tab Result Details | — (semester) | `results.json` | 24 h | `ResultData` (provisional; empty at recon, SGPA unverified) |
 | `fees` | tab Fees Details | — | `fees.json` | 24 h | `FeeStatus` academic, read-only (exact fee columns; instalments/fine only if this tab prints them — to verify). No gateway field: payment is out of scope |
-| `hostel_fees` | ~~Academic → Online Payment Hostel~~ **OUT OF SCOPE — not parsed, not navigated to** | — | — | — | **Suspended as routed.** Re-route only to a verified non-payment read page that prints hostel total/paid/balance/due (then `FeeStatus` hostel, separate ledger, `hostel_fees.json` / 24 h); until then no fetch, no cache, honest empty state in UI |
+| `hostel_fees` | ~~Academic → Online Payment Hostel~~ **OUT OF SCOPE — not parsed, not navigated to** | — | — | — | **Suspended as routed.** Re-route only to a verified non-payment read page that prints hostel applied/paid/excess/outstanding (then `FeeStatus` hostel, separate ledger, `hostel_fees.json` / 24 h); until then no fetch, no cache, honest empty state in UI |
 | `notices` | widget Notice/News | — | `notices.json` | 6 h | `NoticesData` / `Notice` (+ View Attachment) |
 | `exam_schedule` | widget Exam Time Table | — (semester) | `exam_schedule.json` | 24 h | `ExamScheduleData` / `ExamSlot` (Date, Slot, CCode, Course, Semester, Regular/Backlog) |
 | `exam_registration` | Examination → EXAM REGISTRATION | — (semester) | `exam_registration.json` | 24 h | `ExamRegistrationData` (`REGISTERED` status rows) |
@@ -193,7 +195,7 @@ text); slot labels are kept verbatim with start/end minutes derived only
 when the label is a time range; dates are ISO strings when parseable, else
 raw ERP text; `Option` = "ERP didn't show it (yet)", never zero (an
 unposted component is `obtained: None`, not 0). ERP-printed values
-(attendance %, fee balance) are kept next to computed ones and preferred
+(attendance %, fee outstanding) are kept next to computed ones and preferred
 for display, so the app never disagrees with the portal on rounding — or
 on whether OD counts toward the percentage, which is unverified.
 
@@ -204,10 +206,10 @@ on whether OD counts toward the percentage, which is unverified.
 | Menu / navigation | Sections + exact labels; session-encrypted URL paths; no library/mess/transport | Request mechanics per page (form fields, popup endpoints, toggle posts); label→href discovery implementation |
 | Dashboard | All widgets listed above + their columns | Whether widgets refresh independently or only with the dashboard fetch |
 | Attendance | Columns, summary boxes, Theory/Lab, OD count, semester/session toggle, date-wise popup PRESENT/ABSENT/OD, no ERP threshold | Whether ERP % counts OD as present; detention/condonation rules; toggle request shape |
-| Timetable | Mon–Sat grid + Today widget, slot+code only, no faculty/room | Slot label format range (time range vs named slot) across semesters |
-| Internal Marks | Course table + component popup (Assessment Type, Obtained, Max) | Assessment-type vocabulary/scheme per course type; popup endpoint |
+| Timetable | Dashboard widgets only (no Time Table menu); headers-only/empty at the 22 Dec 2026 real check; slot+code only, no faculty/room | Slot label format range (time range vs named slot) across semesters |
+| Internal Marks | Course table (obtained only, no maximum printed — 22 Dec 2026) + component popup (Assessment Type, Obtained, Max) | Assessment-type vocabulary/scheme per course type; popup endpoint |
 | Marks/Result Details | Tabs exist; both empty this session | **SGPA/grade/credit schema entirely** — `ResultData` is provisional until a non-empty result is seen |
-| Fees | Exact Fees Details columns; hostel ledger separate in ERP | Whether instalment due date/fine/payable and hostel figures print on the Fees Details tab or only on the OUT OF SCOPE payment pages; receipt shape on the read page; concession/refund semantics in Total Due. (Gateway/payment mechanics: out of scope, not captured) |
+| Fees | Exact Fees Details columns; hostel ledger separate in ERP | Whether instalment due date/fine/payable and hostel figures print on the Fees Details tab or only on the OUT OF SCOPE payment pages; receipt shape on the read page; (Gateway/payment mechanics: out of scope, not captured) |
 | Course Registered | Columns + Audit/Honor/Backlog flags + Registration Slip | Slip document format (host download) |
 | Exam | Exam Time Table columns; EXAM REGISTRATION grid with `REGISTERED`; Admit Card table with Seat No (empty) | Admit-card remaining columns + download shape once issued |
 | OD / Feedback / Grievance | OD form + record table with status; feedback form table; grievance form+history | Exact columns beyond status; all submit mechanics (writes) |

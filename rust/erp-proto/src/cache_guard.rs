@@ -35,11 +35,13 @@ use crate::term::TermKey;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EmptyPolicy {
     /// Empty is a legitimate current state (results/marks/admit-card/
-    /// disciplinary were empty at recon; OD/grievance/placement lists
-    /// can genuinely be empty). First-fetch empty stores cleanly.
+    /// disciplinary were empty at recon; the dashboard timetable
+    /// widgets were headers-only at the 22 Dec 2026 real check;
+    /// OD/grievance/placement lists can genuinely be empty).
+    /// First-fetch empty stores cleanly.
     LegitimatelyEmpty,
     /// The page should carry data for a provisioned student
-    /// (attendance, timetable, profile, …). First-fetch empty stores
+    /// (attendance, profile, …). First-fetch empty stores
     /// as suspect: possibly unprovisioned, wrong term, or drift that
     /// still matched the layout marker.
     ExpectedNonEmpty,

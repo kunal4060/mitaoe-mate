@@ -39,6 +39,28 @@ class DisplayLabelsTest {
     }
 
     @Test
+    fun erpPercentKeepsErpPrecision() {
+        // ERP prints two decimals (89.23% overall, 22 Dec 2026 check);
+        // the badge must show that figure, never a rounded 89%.
+        assertEquals("89.23%", course(89.23, 89.23).percentLabel)
+        assertEquals("71.05%", course(71.05, 71.05).reportedPercentLabel)
+        assertEquals("85.5%", course(85.5, 85.5).percentLabel)
+        // Trailing zeros ERP did not print are not invented.
+        assertEquals("85%", course(85.0, 85.0).percentLabel)
+    }
+
+    @Test
+    fun computedPercentNeverTakesTheBadge() {
+        // ERP printed a figure that disagrees with the computed one
+        // (OD counted as attended): the printed figure wins.
+        assertEquals("87.5%", course(85.0, 87.5).percentLabel)
+        // ERP printed none: no figure in the badge, even though a
+        // computed percent exists for the calculator extras.
+        assertEquals("–", course(85.0, null).percentLabel)
+        assertEquals("–", course(85.0, null).reportedPercentLabel)
+    }
+
+    @Test
     fun outOfRangePercentClampsToTheBar() {
         // Drifted figures clamp like AttendanceLine's fill and the
         // outlook max, instead of a "104%" badge over a full bar.

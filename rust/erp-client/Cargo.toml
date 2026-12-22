@@ -1,0 +1,37 @@
+[package]
+name = "erp-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "MITAOE MasterSoft ERP transport client: login dance (manual captcha, one permit = one POST), host-pinned cookie jar, menu-label navigation, PageSpec fetch, expiry detection. Mechanics discovered from the served form/menu, never invented; payment pages never navigated."
+
+# The transport is a seam: the phone brings OkHttp through the FFI layer,
+# desktop/MCP/tests bring reqwest (feature `reqwest`, rustls+ring+webpki
+# roots like vtop-client). Default features pull no HTTP stack at all, so
+# the app library does not grow a second one.
+[features]
+default = []
+reqwest = ["dep:reqwest", "dep:rustls", "dep:webpki-roots"]
+# Scripted in-memory transport for tests (this crate's and downstream
+# crates'). Never enable in a shipped build: it records requests.
+test-util = []
+
+[dependencies]
+erp-proto = { path = "../erp-proto" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+httpdate = { workspace = true }
+reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Self-reference so integration tests get the reqwest transport and the
+# scripted mock without making either a default feature.
+erp-client = { path = ".", features = ["reqwest", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

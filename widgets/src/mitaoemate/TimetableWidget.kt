@@ -30,8 +30,8 @@ import mitaoemate.ui.clock
 import mitaoemate.ui.dayLabel
 
 object TimetableWidget : GlanceAppWidget() {
-    /** [day] is the IST epoch day [next]/[classes] belong to; [updatedAtMs] is when the timetable was fetched. */
-    private class Agenda(val classes: List<ClassSlot>, val next: ClassSlot?, val day: Int, val updatedAtMs: Long)
+    /** [day] is the IST epoch day [next]/[classes] belong to; [updatedAtMs] is when the timetable was fetched; [demo] labels fictional bundle/preview data. */
+    private class Agenda(val classes: List<ClassSlot>, val next: ClassSlot?, val day: Int, val updatedAtMs: Long, val demo: Boolean)
 
     override val sizeMode = SizeMode.Exact
 
@@ -61,11 +61,14 @@ object TimetableWidget : GlanceAppWidget() {
         fun slot(start: Int, name: String, room: String) = ClassSlot(0, start, start + 50, "", name, ClassKind.THEORY, room, "", "", "", null)
         val today = listOf(slot(540, "Data Structures", ""), slot(600, "Operating Systems", ""), slot(840, "Computer Networks", ""))
         val at = System.currentTimeMillis()
-        provideContent { WidgetTheme { Widget(Agenda(today, today[0], day = 0, updatedAtMs = at - 5 * 60_000), h24 = false, renderDay = 0, renderMinute = 545, renderMs = at) } }
+        provideContent { WidgetTheme { Widget(Agenda(today, today[0], day = 0, updatedAtMs = at - 5 * 60_000, demo = true), h24 = false, renderDay = 0, renderMinute = 545, renderMs = at) } }
     }
 
     private suspend fun load(context: Context): Agenda? {
+        // Real-data seam (docs/WIDGETS-REAL-DATA.md): only this load swaps
+        // to the erp_bridge record once it crosses FFI; Agenda/render stay.
         val agenda = Widgets.cached(context, "timetable") { c, f ->
+            val demo = Widgets.demoData(c, f)
             val at = clockMs()
             val now = c.now(f, at)
             // The fetch stamp is only the age label: its read failing must not
@@ -74,9 +77,9 @@ object TimetableWidget : GlanceAppWidget() {
             Log.info("widget", "timetable", f, mapOf("up" to now.classUp::class.simpleName.orEmpty()))
             when (val up = now.classUp) {
                 ClassUp.NoTimetable -> null
-                ClassUp.NoneAhead -> Agenda(emptyList(), null, now.today, updatedAtMs)
+                ClassUp.NoneAhead -> Agenda(emptyList(), null, now.today, updatedAtMs, demo)
                 // Rows and the next-class scan both assume start order; don't trust it.
-                is ClassUp.Up -> Agenda(up.classes.sortedWith(compareBy({ it.start }, { it.end })), up.slot, up.day, updatedAtMs)
+                is ClassUp.Up -> Agenda(up.classes.sortedWith(compareBy({ it.start }, { it.end })), up.slot, up.day, updatedAtMs, demo)
             }
         }
         // Retire "Now" at the class end (and flip "Next" to "Now" at its start), not
@@ -111,7 +114,7 @@ object TimetableWidget : GlanceAppWidget() {
         if (agenda == null || next == null) {
             WidgetMessage(
                 "timetable", "widget_calendar",
-                if (agenda == null) "Open MITAOE Mate to load your timetable" else "No classes coming up",
+                if (agenda == null) "Open MITAOE Mate to load your timetable" else widgetDemoLabel(agenda.demo, "No classes coming up"),
                 age,
             )
             return
@@ -127,7 +130,7 @@ object TimetableWidget : GlanceAppWidget() {
         if (!widgetTall()) {
             val (time, half) = clock(next.start, h24).split(" ").let { it[0] to it.getOrNull(1) }
             // Short-face chrome for the venue cap: root padding plus the cookie when shown.
-            WidgetShort("timetable", "$label · $range", slotLabel(next), { BadgeText(time, half) }, age = age) {
+            WidgetShort("timetable", widgetDemoLabel(agenda.demo, "$label · $range"), slotLabel(next), { BadgeText(time, half) }, age = age) {
                 Chips(next.room, ends, 11.5.sp, chromeDp = if (widgetBadge()) 86f else 28f)
             }
             return
@@ -136,7 +139,7 @@ object TimetableWidget : GlanceAppWidget() {
         val roomChars = rowTrailingChars(LocalSize.current.width.value, fixedDp = 66f, maxChars = 16, fontScale = widgetFontScale())
         // A future day's pill already names the day; repeating it as the
         // heading ("Tomorrow · Updated …") said nothing the pill had not.
-        WidgetTall("timetable", label, range, slotLabel(next), { Chips(next.room, ends, 12.sp) }, if (agenda.day > renderDay) "" else "Today", age = age) { open ->
+        WidgetTall("timetable", widgetDemoLabel(agenda.demo, label), range, slotLabel(next), { Chips(next.room, ends, 12.sp) }, widgetDemoLabel(agenda.demo, if (agenda.day > renderDay) "" else "Today"), age = age) { open ->
             val rows = widgetRows(agenda.classes)
             // By position, not equality: two identical slots must not both read as current.
             val upAt = if (agenda.day > renderDay) 0 else rows.indexOfFirst { it.end > renderMinute }
