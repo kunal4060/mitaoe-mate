@@ -32,7 +32,7 @@ dependencies:
   - //features/notices: exported
   - //features/od: exported
   - //features/profile: exported
-  - //features/vtop: exported
+  - //features/erp: exported
   - //features/wrapped: exported
   - //features/write: exported
   # Typed back stack and predictive back for the shell (Compose Multiplatform build).

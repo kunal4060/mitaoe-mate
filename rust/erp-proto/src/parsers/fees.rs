@@ -12,7 +12,7 @@
 //!   Amount columns (bare or `… Amount` prints), no receipt columns.
 //!
 //! Kunal's decision: fees are READ-ONLY DISPLAY. No payment in the
-//! app (like Vitap Mate) — payment pages are never navigated or
+//! app (like MITAOE Mate) — payment pages are never navigated or
 //! parsed, and no gateway or pay action exists here.
 //!
 //! Extraction is anchored on EXACT normalised header names, never

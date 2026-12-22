@@ -23,7 +23,7 @@ modules:
   - features/pyq
   - features/settings
   - features/timetable
-  - features/vtop
+  - features/erp
   - features/wrapped
   - features/write
   - shell

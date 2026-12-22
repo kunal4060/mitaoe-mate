@@ -1,14 +1,14 @@
 # ERP data layer — MITAOE Mate
 
 How MITAOE Mate gets a student's own data out of the MasterSoft ERP
-(`mitaoe.mastersofterp.in`) and into the app: same technique as Vitap Mate
+(`mitaoe.mastersofterp.in`) and into the app: same technique as MITAOE Mate
 (authenticated session + page parsing, sans-I/O proto crate, `PageSpec`
 registry, cache-first offline, background sync + change inbox), own
 branding, MIT licence credit retained. Kunal's order: **all** ERP data
 into the app — every menu item, dashboard widget and tab below has a page
 or an explicit write-action note — **except payment** (below).
 
-**No payment in app (decision: Kunal, 21 Dec 2026 — like Vitap Mate,
+**No payment in app (decision: Kunal, 21 Dec 2026 — like MITAOE Mate,
 which does not do payments; PLAN §4d).** Do not copy/build the payment
 part: no Online Payment / Online Payment Hostel flows, no HDFC gateway,
 no Pay Now / pay button, no payment WebView, in app or MCP. Fees
@@ -101,7 +101,7 @@ the tab's fields rather than fetching them.
 
 MasterSoft URLs carry **session-encrypted path segments**: there is no
 fixed URL per page, and a path from one session is meaningless in the
-next. Navigation is by visible label, like Vitap Mate's page specs, never
+next. Navigation is by visible label, like MITAOE Mate's page specs, never
 by guessed URL:
 
 1. After login, the session layer reads the ERP menu and builds a
@@ -228,7 +228,7 @@ on whether OD counts toward the percentage, which is unverified.
 2. **Authenticated session.** Login POST → session cookies into a cookie
    jar owned by the host/transport layer. Transports never follow
    redirects: each 3xx and `Set-Cookie` surfaces to the session machine,
-   exactly like `vtop-proto::http`, so the login dance is explicit and
+   exactly like `page-proto::http`, so the login dance is explicit and
    testable. Menu label → encrypted-href discovery runs per session
    (above) and is rebuilt after every re-login.
 3. **Cookie jar at rest.** Jar is sealed with an Android Keystore key (same
@@ -302,7 +302,7 @@ read page, none runs in background sync, and each future action spec
 needs explicit user confirmation on the exact payload before sending
 (same rule as mail/PRs). The read sides above exist so the app can show
 status before/after. **Payment is not a write action here at all**: no
-payment in app or MCP (Kunal, 21 Dec 2026, like Vitap Mate; PLAN §4d) —
+payment in app or MCP (Kunal, 21 Dec 2026, like MITAOE Mate; PLAN §4d) —
 no gateway hand-off, no pay button, no payment WebView; the Online
 Payment pages are not parsed, captured or navigated to, and fees are
 read-only display.
@@ -355,7 +355,7 @@ Does the page's data arrive as JSON (XHR/API) in the portal?
 │    → treat as HTML: parse the rendered page instead; note the endpoint
 │      in capture notes for later.
 └─ No, server-rendered HTML only
-     → HTML table/DOM parsing (the vtop-proto way); fixture = redacted HTML.
+     → HTML table/DOM parsing (the page-proto way); fixture = redacted HTML.
 
 Either way: same PageSpec, same typed output, same cache. The transport
 never cares; only the parser body and fixture format differ.
@@ -410,7 +410,7 @@ Payment/gateway mechanics are not a capture question: out of scope.
 Recon structure was verified live outside this repo (21 Dec 2026); the
 crate itself was written in a VM with **no cargo**: it has **not been
 compiled or tested** here. Code is written to compile plausibly (no
-`unwrap`/`panic`/indexing outside tests, mirroring `vtop-proto` lints),
+`unwrap`/`panic`/indexing outside tests, mirroring `page-proto` lints),
 and CI is the compiler — first CI run of `cargo test` in
 `rust/erp-proto/` is the real check. Fixture tests pin the typed contract
 against invented values; they prove nothing about real ERP HTML.

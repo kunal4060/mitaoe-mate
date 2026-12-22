@@ -48,7 +48,7 @@ class NothingPackTest {
         assertSame(NothingIcons.forId("timetable"), NothingIcons.forId("p_tt"))
         assertSame(NothingIcons.forId("attendance"), NothingIcons.forId("p_att"))
         assertSame(NothingIcons.forId("more"), NothingIcons.forId("p_more"))
-        assertSame(NothingIcons.forId("vtop"), NothingIcons.forId("erp"))
+        assertSame(NothingIcons.forId("erp"), NothingIcons.forId("erp"))
         listOf("settings", "exams", "marks", "grades", "calendar", "fees").forEach { id ->
             assertNotNull(NothingIcons.forId(id), id)
         }

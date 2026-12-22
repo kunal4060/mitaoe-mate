@@ -22,6 +22,7 @@ import mitaoemate.core.CalendarDay
 import mitaoemate.data.AppStore
 import mitaoemate.data.Settings
 import mitaoemate.data.rememberPage
+import mitaoemate.data.username
 import mitaoemate.observability.Log
 import mitaoemate.observability.StateRegistry
 import mitaoemate.observability.flow

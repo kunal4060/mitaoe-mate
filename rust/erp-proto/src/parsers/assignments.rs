@@ -25,12 +25,17 @@
 //! scripts/styles, or hidden/template markup — visible text only.
 //!
 //! Bodies carrying the mock marker still parse through the mock
-//! fixture format (fallback for the fixture suite; the dashboard
-//! widget reads the same mock attribute through the same helper, so
-//! the two payloads cannot disagree there).
+//! fixture format (fallback for the fixture suite). The mock count
+//! is read from the attribute's raw value, strictly: an
+//! entity-encoded count (`&#51;`) is not a plain printed count —
+//! decoding it would invent a number the page never printed,
+//! exactly as the real label path refuses to. The shared mock
+//! helper validates typed scalars on the raw value too (decoding
+//! is for text/identity fields only), so this agrees with the
+//! dashboard widget, which reads the same attribute through it.
 
 use crate::error::{ErpError, ErpResult};
-use crate::parsers::mock_html::{MAX_BODY_BYTES, mock_page_u32, require_mock_marker, short};
+use crate::parsers::mock_html::{MAX_BODY_BYTES, require_mock_marker, short};
 use crate::types::AssignmentsData;
 
 pub const PAGE: &str = "assignments";
@@ -66,7 +71,7 @@ pub fn parse_assignments(html: &str, fetched_at_unix: u64) -> ErpResult<Assignme
     if html.contains("MOCK FIXTURE") {
         require_mock_marker(PAGE, html)?;
         return Ok(AssignmentsData {
-            count: mock_page_u32(PAGE, html, "assignments-count")?,
+            count: mock_assignments_count(html)?,
             fetched_at_unix,
         });
     }
@@ -74,6 +79,190 @@ pub fn parse_assignments(html: &str, fetched_at_unix: u64) -> ErpResult<Assignme
         count: parse_real_count(html)?,
         fetched_at_unix,
     })
+}
+
+/// The mock fixture count: `data-mock-assignments-count="…"` in its
+/// exact `name="value"` form, read raw — never entity-decoded (see
+/// module docs). Semantics otherwise mirror the shared mock page
+/// attribute the dashboard reads: the attribute may sit on any
+/// element, its name is case-insensitive, blank values are absent,
+/// agreeing duplicates are one count, conflicting duplicates read
+/// unknown, and an over-cap or unterminated value reads unknown
+/// rather than partial truth. A non-blank value that is not a plain
+/// decimal count is layout drift, however count-shaped an entity
+/// decoding of it would look. The needle as text — comment, script,
+/// another attribute's quoted value, closing-tag junk — is not an
+/// attribute and neither supplies nor vetoes a count.
+fn mock_assignments_count(html: &str) -> ErpResult<Option<u32>> {
+    /// Mirror of the shared mock helper's attribute-value cap.
+    const MAX_VALUE_BYTES: usize = 64 * 1024;
+
+    let bytes = html.as_bytes();
+    let mut values: Vec<&str> = Vec::new();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        if bytes.get(pos) != Some(&b'<') || !starts_markup(bytes, pos) {
+            pos += 1;
+            continue;
+        }
+        if starts_with_ci(bytes, pos, "<!--") {
+            pos = comment_end(bytes, pos);
+            continue;
+        }
+        if starts_with_ci(bytes, pos, "<![CDATA[") {
+            pos = find_subslice(bytes, pos + 9, b"]]>").map_or(bytes.len(), |end| end + 3);
+            continue;
+        }
+        // Declarations, processing instructions and closing tags
+        // carry no attributes.
+        if matches!(bytes.get(pos + 1), Some(b'!' | b'?' | b'/')) {
+            pos = tag_end(bytes, pos).map_or(bytes.len(), |end| end + 1);
+            continue;
+        }
+        let end = tag_end(bytes, pos).map_or(bytes.len(), |end| end + 1);
+        let inner_end = end.saturating_sub(usize::from(bytes.get(end - 1) == Some(&b'>')));
+        let inner = html.get(pos + 1..inner_end).unwrap_or("");
+        let name = tag_name(inner);
+        if !collect_mock_count_values(inner, name.len(), MAX_VALUE_BYTES, &mut values) {
+            // Over-cap or unterminated exact-form value: unknown,
+            // exactly as the shared helper reads it.
+            return Ok(None);
+        }
+        if name.eq_ignore_ascii_case("plaintext") {
+            break;
+        }
+        pos = if is_mock_raw_text_element(name) {
+            raw_text_end(bytes, end, name)
+        } else {
+            end
+        };
+    }
+
+    let mut agreed: Option<u32> = None;
+    let mut conflict = false;
+    for raw in values {
+        let text = raw.trim();
+        if text.is_empty() {
+            continue;
+        }
+        // The value itself is never echoed: layout errors are
+        // displayed/logged, and a drifted cell may be huge or carry
+        // raw control characters.
+        let value = parse_plain_count(text)
+            .ok_or_else(|| layout("data-mock-assignments-count is not a count"))?;
+        match agreed {
+            None => agreed = Some(value),
+            Some(previous) if previous != value => conflict = true,
+            Some(_) => {}
+        }
+    }
+    Ok(if conflict { None } else { agreed })
+}
+
+/// Raw-text elements for the mock scan: the shared mock helper's
+/// list, so the two payloads see the same attributes. (The real
+/// scan additionally hides `template`/`noscript` content, which is
+/// not visible widget text; the mock format has no such notion.)
+fn is_mock_raw_text_element(name: &str) -> bool {
+    [
+        "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes",
+    ]
+    .iter()
+    .any(|raw| name.eq_ignore_ascii_case(raw))
+}
+
+/// Collect the raw values of exact-form
+/// `data-mock-assignments-count="…"` attributes in one opening tag's
+/// inner text (starting after the tag name at `index`). Attributes
+/// are tokenised, never substring-searched, so the needle inside
+/// another attribute's value is text; non-exact forms of the
+/// attribute itself (single-quoted, unquoted, spaces around `=`)
+/// are not the mock format and are ignored, as the shared helper
+/// ignores them. Returns `false` when an exact-form value is
+/// over-cap or unterminated — the caller reads the count unknown.
+fn collect_mock_count_values<'a>(
+    inner: &'a str,
+    mut index: usize,
+    max_value_bytes: usize,
+    values: &mut Vec<&'a str>,
+) -> bool {
+    const ATTR: &str = "data-mock-assignments-count";
+    let bytes = inner.as_bytes();
+    let is_ws = |byte: u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c);
+    while index < bytes.len() {
+        while bytes
+            .get(index)
+            .is_some_and(|byte| is_ws(*byte) || *byte == b'/')
+        {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        if bytes.get(index) == Some(&b'=') {
+            // Stray '=' with no attribute name: skip it, keep scanning.
+            index += 1;
+            continue;
+        }
+        let name_start = index;
+        while bytes
+            .get(index)
+            .is_some_and(|byte| !is_ws(*byte) && *byte != b'=' && *byte != b'/')
+        {
+            index += 1;
+        }
+        let name = inner.get(name_start..index).unwrap_or_default();
+        let name_end = index;
+        while bytes.get(index).is_some_and(|byte| is_ws(*byte)) {
+            index += 1;
+        }
+        if bytes.get(index) != Some(&b'=') {
+            continue; // valueless attribute: absent, like a blank one
+        }
+        let eq_pos = index;
+        index += 1;
+        while bytes.get(index).is_some_and(|byte| is_ws(*byte)) {
+            index += 1;
+        }
+        match bytes.get(index).copied() {
+            Some(quote @ (b'"' | b'\'')) => {
+                let value_start = index + 1;
+                let tail = inner.get(value_start..).unwrap_or_default();
+                let Some(value_len) = tail.find(quote as char) else {
+                    // Unterminated quote swallows the rest of the
+                    // tag. In exact form that is the shared
+                    // helper's unknown; otherwise it is just junk
+                    // after which no attribute can follow.
+                    return !(name.eq_ignore_ascii_case(ATTR)
+                        && eq_pos == name_end
+                        && quote == b'"'
+                        && value_start == eq_pos + 2);
+                };
+                let value = tail.get(..value_len).unwrap_or_default();
+                index = value_start + value_len + 1;
+                let exact = name.eq_ignore_ascii_case(ATTR)
+                    && eq_pos == name_end
+                    && quote == b'"'
+                    && value_start == eq_pos + 2;
+                if exact {
+                    if value.len() > max_value_bytes {
+                        return false;
+                    }
+                    values.push(value);
+                }
+            }
+            Some(_) => {
+                // Unquoted value runs to whitespace; the needle
+                // inside one is this attribute's value, not an
+                // attribute of its own.
+                while bytes.get(index).is_some_and(|byte| !is_ws(*byte)) {
+                    index += 1;
+                }
+            }
+            None => {}
+        }
+    }
+    true
 }
 
 /// What one visible text node can be, for widget purposes.

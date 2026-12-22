@@ -32,7 +32,7 @@ their demo honesty is unverified here (flag for a follow-up pass).
 
 Two completely different bindings:
 
-**Legacy VTOP shape via Rust FFI (attendance, timetable, marks, exams).**
+**Legacy ERP shape via Rust FFI (attendance, timetable, marks, exams).**
 Each screen calls `rememberPage<T>(PageId.…)` — attendance
 `features/attendance/src/mitaoemate/features/attendance/AttendanceScreen.kt:40`,
 timetable `features/timetable/src/mitaoemate/features/timetable/TimetableScreen.kt:51`,
@@ -40,15 +40,15 @@ marks `features/marks/src/mitaoemate/features/marks/MarksScreen.kt:49`,
 exams `features/exams/src/mitaoemate/features/exams/ExamsScreen.kt:41`.
 `core/src/mitaoemate/data/Page.kt:232-244` (`PageContent.payload()`) unwraps
 the Rust page watch; the types are `mitaoemate.core.*`, i.e. the
-`vtop-analytics` records re-exported over BoltFFI
-(`rust/vmate-ffi/Cargo.toml:28`), **not** `erp-proto` types. In this
+`erp-analytics` records re-exported over BoltFFI
+(`rust/mmate-ffi/Cargo.toml:28`), **not** `erp-proto` types. In this
 demo-only build the only account is the demo account
 (`core/src/mitaoemate/data/DemoGate.kt:9`), whose pages come from the
-embedded fictional bundle `rust/vmate-core/assets/demo.json`
-(`rust/vmate-core/src/demo.rs:1-11,34-36`) in the legacy page shapes
+embedded fictional bundle `rust/mmate-core/assets/demo.json`
+(`rust/mmate-core/src/demo.rs:1-11,34-36`) in the legacy page shapes
 (`attendance@…`, `timetable@…`, `marks@…`, `exam_schedule@…`,
 `full_attendance@…`). So these four screens render fictional data through a
-real binding path, but the shape is VTOP's, not MasterSoft ERP's.
+real binding path, but the shape is ERP's, not MasterSoft ERP's.
 
 **Kotlin-local mock, no binding at all (fees, notices).**
 `FeesScreen(data: FeesData = mockFees)`
@@ -64,7 +64,7 @@ The feature registrations call them with no argument
 `features/notices/src/mitaoemate/features/notices/NoticesFeature.kt:11-12`),
 so the mock default is the only data source that exists. The demo bundle
 even carries ERP-shaped `fees`/`notices` pages, but nothing reads them
-outside a bundle test (`rust/vmate-core/src/demo/tests.rs:176-186`).
+outside a bundle test (`rust/mmate-core/src/demo/tests.rs:176-186`).
 
 ## 2. Demo/mock honesty per surface (verified)
 
@@ -108,13 +108,13 @@ demo-only build no real account can sign in anyway (`DemoGate.kt:22-27`).
 ## 3. Cross-cutting binding gaps
 
 - **B1 — No erp-proto → screen adapter exists.** `erp-proto` is a
-  `vmate-core` dependency (`rust/vmate-core/Cargo.toml:28`) but its only
+  `mmate-core` dependency (`rust/mmate-core/Cargo.toml:28`) but its only
   non-test use in the app core is the excluded-menu-label check
-  (`rust/vmate-core/src/vtop_recent.rs:19`); the FFI surface is
-  `vtop-analytics` legacy records. Every gap below is adapter work (or a
+  (`rust/mmate-core/src/erp_recent.rs:19`); the FFI surface is
+  `erp-analytics` legacy records. Every gap below is adapter work (or a
   screen-model change — decision flagged, §6), not parser work.
 - **B2 — Fees/notices have no page binding.** `PageId`/`PageContent` have no
-  fees or notices variant (`rust/vmate-domain/src/policy/page_state.rs:18-44,138-154`),
+  fees or notices variant (`rust/mmate-domain/src/policy/page_state.rs:18-44,138-154`),
   and `PageContent.payload()` errors on anything unlisted
   (`core/src/mitaoemate/data/Page.kt:242-243`). They cannot use
   `rememberPage` until the Rust page registry grows two pages; until then
@@ -123,9 +123,9 @@ demo-only build no real account can sign in anyway (`DemoGate.kt:22-27`).
   weight until then.
 - **B3 — Semester/session identity mismatch.** Legacy models key everything
   by a required `semester_id: String` (e.g.
-  `rust/vtop-analytics/src/records.rs:102-106,295-303`,
-  `rust/vtop-analytics/src/marks.rs:37-42`, `rust/vtop-analytics/src/exams.rs:13-24`)
-  and the marks/exams screens offer a semester picker over VTOP-style
+  `rust/erp-analytics/src/records.rs:102-106,295-303`,
+  `rust/erp-analytics/src/marks.rs:37-42`, `rust/erp-analytics/src/exams.rs:13-24`)
+  and the marks/exams screens offer a semester picker over ERP-style
   semester ids (`MarksScreen.kt:48-65`, `ExamsScreen.kt:40-54`). ERP types
   carry optional semester **and session** labels as printed
   (`rust/erp-proto/src/types.rs:559-567,665-671,727-732,1023-1027`) with a
@@ -148,7 +148,7 @@ demo-only build no real account can sign in anyway (`DemoGate.kt:22-27`).
 
 - **A1 — Fields with no ERP source.** Legacy course requires `course_id`,
   `course_type`, `category`, `faculty`, debar state
-  (`rust/vtop-analytics/src/records.rs:114-154`); the ERP attendance table
+  (`rust/erp-analytics/src/records.rs:114-154`); the ERP attendance table
   has no faculty column and no debar column
   (`rust/erp-proto/src/types.rs:209-235`). The card renders debar/advice
   prominently (`features/attendance/src/mitaoemate/features/attendance/CourseCard.kt:56-81,148`),
@@ -161,7 +161,7 @@ demo-only build no real account can sign in anyway (`DemoGate.kt:22-27`).
   `attended`/`total` (`records.rs:126-127`); OD survives only inside the
   detail tally (`records.rs:181-183`). The summary boxes and per-course
   absent/OD counts would be silently dropped by a naive adapter.
-- **A3 — Counted/unposted/session maths assumes VTOP posting.** Legacy
+- **A3 — Counted/unposted/session maths assumes ERP posting.** Legacy
   `counted`, `sessions_*` (labs halved) and the outlook `AttendancePlan`
   (`records.rs:131-136,206-231`) assume held-but-unposted classes and a
   timetable+calendar future. ERP history entries are date + slot/type +
@@ -226,7 +226,7 @@ demo-only build no real account can sign in anyway (`DemoGate.kt:22-27`).
 
 - **M1 — Faculty/slot/type/project have no ERP source.** Legacy course
   carries `kind`, `is_project`, `course_type`, `faculty`, `slot`
-  (`rust/vtop-analytics/src/marks.rs:47-75`); ERP internal-marks course is
+  (`rust/erp-analytics/src/marks.rs:47-75`); ERP internal-marks course is
   code + optional name + components (`types.rs:694-699`). The card shows a
   kind/project chip and a faculty·slot row when present
   (`features/marks/src/mitaoemate/features/marks/MarksCard.kt:79,171`) —
@@ -238,7 +238,7 @@ demo-only build no real account can sign in anyway (`DemoGate.kt:22-27`).
   `reevaluation`, `posted_at`, and the course `weighted`/`max_weighted`/
   `latest` (`marks.rs:47-98`). ERP component is only assessment type +
   obtained? + max? (`types.rs:682-689`). The screen's display maths
-  already ignores the VTOP fields and sums obtained/max
+  already ignores the ERP fields and sums obtained/max
   (`features/marks/src/mitaoemate/features/marks/Score.kt:24-30,162-217`),
   but three encodings still leak: absent is signalled via
   `band == ABSENT` (`Score.kt:162-164`), an omitted max is the `0.0`
@@ -319,7 +319,7 @@ demo-only build no real account can sign in anyway (`DemoGate.kt:22-27`).
 
 - **E1 — Grouping by exam name has no ERP field.** Legacy screen is a pager
   of named groups (CAT-I/FAT…) with an `opens` index
-  (`rust/vtop-analytics/src/exams.rs:13-35`, `ExamsScreen.kt:63-84`). ERP
+  (`rust/erp-analytics/src/exams.rs:13-35`, `ExamsScreen.kt:63-84`). ERP
   exam schedule is a flat `ExamSlot` list with **no exam-name field**
   (`types.rs:1008-1027`). Grouping real ERP rows would require inventing
   the exam name — decision flagged (§6): single flat list, group by
@@ -327,7 +327,7 @@ demo-only build no real account can sign in anyway (`DemoGate.kt:22-27`).
 - **E2 — Venue/seat/reporting/session/type vs registration kind.** Legacy
   paper carries `kind`, `course_type`, `slot`, `reporting`, `session`
   (FN/AN), `venue`, `seat`, `seat_no`
-  (`rust/vtop-analytics/src/exams.rs:37-58`), rendered in the expanded card
+  (`rust/erp-analytics/src/exams.rs:37-58`), rendered in the expanded card
   (`features/exams/src/mitaoemate/features/exams/ExamCard.kt:125-138`).
   ERP slot has date, slot label, start/end?, code, name?, semester?,
   **registration_kind Regular/Backlog** (`types.rs:990-1020`) — no venue or
@@ -396,7 +396,7 @@ is CI's job (no local Android SDK, per task). Not pushed.
 ## 6. Decisions flagged (not taken)
 
 - Adapter direction per screen: adapt ERP shapes into legacy records
-  (screens untouched, dead VTOP fields blanked) vs reshape screen models
+  (screens untouched, dead ERP fields blanked) vs reshape screen models
   to ERP shapes (fees/notices already ERP-leaning; marks display maths
   already ERP-shaped). B1/A1/T1/M1/E2 are where this bites.
 - Exams grouping without an exam-name field (E1) and whether to surface

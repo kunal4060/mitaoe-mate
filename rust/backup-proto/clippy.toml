@@ -1,0 +1,42 @@
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-types = [
+    { path = "std::fs::File", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::OpenOptions", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::net::TcpStream", reason = "backup-proto has no network I/O" },
+    { path = "std::net::TcpListener", reason = "backup-proto has no network I/O" },
+    { path = "std::net::UdpSocket", reason = "backup-proto has no network I/O" },
+    { path = "std::process::Command", reason = "backup-proto spawns no processes" },
+    { path = "std::thread::Builder", reason = "backup-proto spawns no threads" },
+]
+
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "backup-proto is pure: pass timestamps in from caller" },
+    { path = "std::time::Instant::now", reason = "backup-proto is pure: pass timestamps in from caller" },
+    { path = "std::fs::read", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::read_to_string", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::write", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::remove_file", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::remove_dir", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::remove_dir_all", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::rename", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::read_dir", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::env::var", reason = "backup-proto reads no environment variables" },
+    { path = "std::env::var_os", reason = "backup-proto reads no environment variables" },
+    { path = "std::thread::spawn", reason = "backup-proto spawns no threads" },
+    { path = "std::fs::create_dir", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::create_dir_all", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::copy", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::metadata", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::symlink_metadata", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::canonicalize", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::read_link", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::hard_link", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::fs::set_permissions", reason = "backup-proto has no filesystem I/O" },
+    { path = "std::env::current_dir", reason = "backup-proto has no environment reads" },
+    { path = "std::env::temp_dir", reason = "backup-proto has no environment reads" },
+    { path = "std::env::current_exe", reason = "backup-proto has no environment reads" },
+    { path = "std::process::exit", reason = "backup-proto has no process control" },
+    { path = "std::process::abort", reason = "backup-proto has no process control" },
+]

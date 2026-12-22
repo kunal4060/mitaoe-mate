@@ -173,7 +173,7 @@ singleton flags, missing or flag-shaped values are usage errors.
 Stdout is the newline-delimited JSON-RPC channel; logs go to stderr.
 
 Workspace member (like `../erp-proto`); CI also checks it in isolation.
-The cache reader mirrors `vmate-core`'s `erp_bridge::cache_io` layout
+The cache reader mirrors `mmate-core`'s `erp_bridge::cache_io` layout
 and envelope rules as a reader only — if that format changes, this
 crate must change with it (a drifted reader reports
 `cache_unavailable`, never wrong numbers).

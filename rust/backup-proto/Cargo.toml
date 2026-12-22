@@ -1,0 +1,24 @@
+[package]
+name = "backup-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Legacy MITAOE Mate only, slated for removal (no MITAOE equivalent): Backup-AP app API without I/O, mappers into page-proto page types"
+
+[dependencies]
+page-proto = { path = "../page-proto" }
+aes = "0.9"
+base64 = { workspace = true }
+cbc = { version = "0.2", features = ["alloc"] }
+getrandom = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# Only for the tests that switching between ERP and Backup reports no changes.
+erp-analytics = { path = "../erp-analytics" }
+
+[lints]
+workspace = true

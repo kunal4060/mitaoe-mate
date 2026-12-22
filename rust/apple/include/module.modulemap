@@ -1,4 +1,4 @@
-module VmateFfi {
-    header "vmate-ffi.h"
+module MmateFfi {
+    header "mmate-ffi.h"
     export *
 }

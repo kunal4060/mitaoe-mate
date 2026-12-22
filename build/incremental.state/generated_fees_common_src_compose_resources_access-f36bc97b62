@@ -1,0 +1,17 @@
+{
+    "codeVersion": "0.13.0",
+    "inputValues": {
+        "%outputs%": "/home/hatch/workspace/mitaoe-mate/build/generated/fees/common/src/compose/resources/accessors",
+        "makeAccessorsPublic": "false",
+        "packageName": "\"fees.generated.resources\"",
+        "packagingDir": "\"composeResources/fees.generated.resources/\"",
+        "resClassName": "\"Res\""
+    },
+    "inputFiles": [],
+    "inputFilesState": {},
+    "outputValues": {},
+    "outputFiles": [],
+    "outputFilesState": {},
+    "excludedOutputFiles": [],
+    "dynamicInputs": {}
+}

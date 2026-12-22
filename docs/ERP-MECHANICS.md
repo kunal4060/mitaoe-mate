@@ -11,7 +11,7 @@ below invents them: every builder in `erp-proto` still returns
 `ErpError::ReconPending`, and all 26 fixtures are invented MOCK values
 encoding verified columns, not real pages.
 
-**No payment in app (decision: Kunal, 21 Dec 2026 — like Vitap Mate;
+**No payment in app (decision: Kunal, 21 Dec 2026 — like MITAOE Mate;
 PLAN §4d).** The Online Payment / Online Payment Hostel pages exist in
 the ERP [V] but are **OUT OF SCOPE — not parsed, not navigated to, not
 captured**: no HDFC gateway, no pay button, no payment WebView, in app
@@ -27,7 +27,7 @@ verified.
 - **[V] verified** — seen in the 21 Dec 2026 read-only recon, or present in
   repo code/docs as recon output.
 - **[I] inferred** — design consequence or assumption drawn from [V] facts
-  (e.g. the Vitap Mate technique applied to this ERP); not observed.
+  (e.g. the MITAOE Mate technique applied to this ERP); not observed.
 - **[O] open** — unknown until Phase 2 capture (§8); must not be coded as fact.
 
 ## 1. Login and session: verified vs assumed
@@ -43,7 +43,7 @@ verified.
 | 1.7 | Session lifetime, idle-vs-absolute expiry, concurrent-session behaviour (does app login kick the portal session, or vice versa), and the expiry signal (login-page bounce vs 401/403 vs error text). | [O] |
 | 1.8 | Lockout policy: attempts allowed, lock duration, unlock route. To be sourced by asking the student/college or published policy — **never by probing with failed logins**. | [O] |
 | 1.9 | Server-side session exists (encrypted paths imply it); the app will hold it as a cookie jar owned by the transport/host layer, sealed at rest with an Android Keystore AES-GCM key, never logged, never in `Debug` output, wiped on sign-out. | [I] |
-| 1.10 | Transport never follows redirects silently; each 3xx and `Set-Cookie` surfaces to the session machine (the `vtop-proto::http` shape), so the login dance is explicit and fixture-testable. | [I] |
+| 1.10 | Transport never follows redirects silently; each 3xx and `Set-Cookie` surfaces to the session machine (the `page-proto::http` shape), so the login dance is explicit and fixture-testable. | [I] |
 | 1.11 | Password, if saved at all, is opt-in, Keystore-sealed, plaintext only transiently in memory during the login POST, backup-excluded, never leaves the phone. Default: not saved. | [I] |
 
 ## 2. Navigation model: page-spec registry, not URLs
@@ -55,7 +55,7 @@ verified.
   1 Administration) and `STUDENT_COMPLETE_DETAIL_TABS` (13 tabs, §3).
 - [V] Because paths are session-encrypted (1.3), no page has a hard-codable
   URL. [I] Therefore a `PageSpec` names a page by **where it lives**, like
-  Vitap Mate: `NavSpec` = menu section+label, or Complete Detail tab, or
+  MITAOE Mate: `NavSpec` = menu section+label, or Complete Detail tab, or
   dashboard widget, or row popup on a parent page (keyed by `course_code`).
   The registry is `pagespec::each()` — **26 pages listed, 1 out of
   scope as routed** (`hostel_fees` via Online Payment Hostel; payment
@@ -179,7 +179,7 @@ submit, Course/Backlog/Re-Medial Registration, Revaluation Form, Feedback
 submit and Grievance filing change ERP state. None runs in background
 sync; each needs explicit user confirmation on the exact payload
 (two-step confirm + read-back). **Payment is not a write action here**:
-no payment in app or MCP (Kunal, 21 Dec 2026, like Vitap Mate; PLAN
+no payment in app or MCP (Kunal, 21 Dec 2026, like MITAOE Mate; PLAN
 §4d) — no gateway hand-off, pay button or payment WebView; the Online
 Payment pages are not parsed, captured or navigated to.
 
@@ -225,7 +225,7 @@ trade-off, it does not pick one:
 | Option | How it would work | Costs / risks |
 |---|---|---|
 | **A. Manual entry (student solves)** [I] | App fetches login page, shows the captcha image, student types the answer, one user-initiated POST. `ErpError::CaptchaRequired` already models it. Cookie jar + Remember Me [O effect] make this rare if sessions are long. | Friction every fresh login; background sync impossible while expired; but simplest, most defensible posture (student's own login, solved by the student), no ToS/Play circumvention question. |
-| **B. On-device model (Vitap Mate style)** [I] | A small OCR/classifier model in the app reads the captcha image locally and fills the answer; student confirms. Vitap Mate does this for VTOP. | [V, repo] Upstream's solver (767 LOC + model + 40 sample JPEGs) is trained on **VTOP's** captcha and does not transfer; a MasterSoft model needs a labelled sample set that can only be gathered in Phase 2 with consent, plus training/maintenance as the captcha changes. [O] Accuracy on this captcha unknown. Circumvents a deliberate control — ToS/Play deceptive-behaviour risk must be read before adopting; prior docs (PLAN F6, ARCHITECTURE §5) ruled automated solving **out**, so adopting B needs Kunal's explicit reversal with that reading in hand. |
+| **B. On-device model (MITAOE Mate style)** [I] | A small OCR/classifier model in the app reads the captcha image locally and fills the answer; student confirms. MITAOE Mate does this for ERP. | [V, repo] Upstream's solver (767 LOC + model + 40 sample JPEGs) is trained on **ERP's** captcha and does not transfer; a MasterSoft model needs a labelled sample set that can only be gathered in Phase 2 with consent, plus training/maintenance as the captcha changes. [O] Accuracy on this captcha unknown. Circumvents a deliberate control — ToS/Play deceptive-behaviour risk must be read before adopting; prior docs (PLAN F6, ARCHITECTURE §5) ruled automated solving **out**, so adopting B needs Kunal's explicit reversal with that reading in hand. |
 | **C. WebView login fallback** [I] | Student logs in inside the "Open ERP" WebView; app adopts the resulting session cookies for sync. | Escape hatch if login gains unmodelable steps; typing credentials into a WebView must never be the presented normal flow. Always available regardless of A/B. |
 | **D. Captcha-solving service** | Send image to a third-party solver. | **Not planned** [I]: credential-adjacent data leaves the device; ruled out in repo docs. |
 

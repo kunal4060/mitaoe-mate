@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds rust/apple/VmateFfi.xcframework (static libvmate_ffi.a, vmate-ffi.h, module VmateFfi)
+# Builds rust/apple/MmateFfi.xcframework (static libmmate_ffi.a, mmate-ffi.h, module MmateFfi)
 # for the Apple-silicon simulator.
 #   --device         also build the iPhone slice (aarch64-apple-ios)
 #   --device-only    build only the iPhone slice (aarch64-apple-ios)
@@ -48,7 +48,7 @@ cd "$(dirname "$0")/../rust"
 lock=apple/.build-rust-ios.lock
 [ -d apple ] || { echo "no rust/apple directory: incomplete checkout" >&2; exit 1; }
 mkdir "$lock" 2>/dev/null || { echo "another build-rust-ios.sh is running (or a killed run left $lock: remove it if no build is running)" >&2; exit 1; }
-headers="" tmp_out="" backup="" out=apple/VmateFfi.xcframework
+headers="" tmp_out="" backup="" out=apple/MmateFfi.xcframework
 cleanup() {
   # Interrupted between moving the old framework aside and installing
   # the new one: put the old one back instead of leaving none (the
@@ -67,9 +67,9 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 # Local-only, as the mise rust-ios tasks promise and rust-android enforces
-# with `env -u`: a VMATE_SERVER_URL exported in the caller's shell must not
-# be baked into the xcframework (option_env! in vmate-core).
-unset VMATE_SERVER_URL
+# with `env -u`: a MMATE_SERVER_URL exported in the caller's shell must not
+# be baked into the xcframework (option_env! in mmate-core).
+unset MMATE_SERVER_URL
 # Generic rustflags outrank the per-target ones set below, so a caller's
 # RUSTFLAGS/CARGO_ENCODED_RUSTFLAGS would silently drop -Zfmt-debug=shallow
 # (derived Debug fields back in the logs). Panic stays unwind, as the
@@ -81,7 +81,7 @@ if $sim; then targets+=(aarch64-apple-ios-sim); fi
 if $device; then targets+=(aarch64-apple-ios); fi
 
 if $bindings; then boltffi generate kotlin --deny-skipped; fi
-header=target/boltffi/kotlin/jni/vmate-ffi.h
+header=target/boltffi/kotlin/jni/mmate-ffi.h
 [ -f "$header" ] || { echo "no rust/$header: run without --skip-bindings" >&2; exit 1; }
 
 # As on Android: derived Debug fields stay out of the logs. Append rather
@@ -105,17 +105,17 @@ for target in "${targets[@]}"; do
   # already configured CARGO_PROFILE_RELEASE_LTO, keeping the device slice fully size-optimized.
   if [ "$target" = "aarch64-apple-ios-sim" ] && [ -z "${CARGO_PROFILE_RELEASE_LTO+x}" ]; then
     CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-      cargo build --locked -p vmate-ffi --release --target "$target"
+      cargo build --locked -p mmate-ffi --release --target "$target"
   else
-    cargo build --locked -p vmate-ffi --release --target "$target"
+    cargo build --locked -p mmate-ffi --release --target "$target"
   fi
-  args+=(-library "target/$target/release/libvmate_ffi.a" -headers "$headers")
+  args+=(-library "target/$target/release/libmmate_ffi.a" -headers "$headers")
 done
 
 # Build beside the old framework and swap only on success: deleting first
 # meant a failed xcodebuild left no xcframework at all, breaking the next
 # Kotlin build with a missing-binary-target error far from the cause.
-tmp_out="apple/.VmateFfi.xcframework.tmp.$$"
+tmp_out="apple/.MmateFfi.xcframework.tmp.$$"
 rm -rf "$tmp_out"
 xcodebuild -create-xcframework "${args[@]}" -output "$tmp_out"
 # Every requested slice must actually be inside: a simulator-only framework
@@ -126,15 +126,15 @@ for target in "${targets[@]}"; do
     aarch64-apple-ios) slice="ios-arm64" ;;
     *) slice="" ;;
   esac
-  [ -f "$tmp_out/$slice/libvmate_ffi.a" ] || { echo "$tmp_out is missing the $slice slice for $target" >&2; exit 1; }
+  [ -f "$tmp_out/$slice/libmmate_ffi.a" ] || { echo "$tmp_out is missing the $slice slice for $target" >&2; exit 1; }
   # The library alone is not usable: cinterop needs the header + modulemap.
-  [ -n "$(find "$tmp_out/$slice" -name vmate-ffi.h -print -quit)" ] \
+  [ -n "$(find "$tmp_out/$slice" -name mmate-ffi.h -print -quit)" ] \
     && [ -n "$(find "$tmp_out/$slice" -name module.modulemap -print -quit)" ] \
-    || { echo "$tmp_out/$slice is missing vmate-ffi.h/module.modulemap" >&2; exit 1; }
+    || { echo "$tmp_out/$slice is missing mmate-ffi.h/module.modulemap" >&2; exit 1; }
 done
 # Move the old framework aside first and restore it if the swap fails:
 # rm-then-mv left no framework at all when mv failed.
-backup="apple/.VmateFfi.xcframework.old.$$"
+backup="apple/.MmateFfi.xcframework.old.$$"
 rm -rf "$backup"
 if [ -e "$out" ]; then mv "$out" "$backup"; fi
 if ! mv "$tmp_out" "$out"; then

@@ -1,4 +1,4 @@
-# Android libraries only (measured on libvmate_ffi.so arm64, 2,610,592 B):
+# Android libraries only (measured on libmmate_ffi.so arm64, 2,610,592 B):
 # packed relocations (Android APS2, API 23+; the app's minSdk is 28)
 # −293 KB, identical code folding −19 KB.
 # SYNC: Cargo joins these cfg rustflags with the per-target
@@ -9,7 +9,7 @@
 # CARGO_ENCODED_RUSTFLAGS outrank both target forms, so the Android/iOS
 # build tasks unset both. boltffi.toml's [targets.android.link]
 # extra_args repeats them again for boltffi's own .so link step
-# (vmate-ffi is a staticlib, so cargo's link-args may never reach it).
+# (mmate-ffi is a staticlib, so cargo's link-args may never reach it).
 # Change all copies together. This file is only discovered from the
 # working directory's ancestors: build from inside rust/ (the mise
 # tasks do), a repo-root --manifest-path build never sees it.

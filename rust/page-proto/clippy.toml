@@ -1,0 +1,42 @@
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-types = [
+    { path = "std::fs::File", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::OpenOptions", reason = "page-proto has no filesystem I/O" },
+    { path = "std::net::TcpStream", reason = "page-proto has no network I/O" },
+    { path = "std::net::TcpListener", reason = "page-proto has no network I/O" },
+    { path = "std::net::UdpSocket", reason = "page-proto has no network I/O" },
+    { path = "std::process::Command", reason = "page-proto spawns no processes" },
+    { path = "std::thread::Builder", reason = "page-proto spawns no threads" },
+]
+
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "page-proto is pure: pass timestamps in from caller" },
+    { path = "std::time::Instant::now", reason = "page-proto is pure: pass timestamps in from caller" },
+    { path = "std::fs::read", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::read_to_string", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::write", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::remove_file", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::remove_dir", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::remove_dir_all", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::rename", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::read_dir", reason = "page-proto has no filesystem I/O" },
+    { path = "std::env::var", reason = "page-proto reads no environment variables" },
+    { path = "std::env::var_os", reason = "page-proto reads no environment variables" },
+    { path = "std::thread::spawn", reason = "page-proto spawns no threads" },
+    { path = "std::fs::create_dir", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::create_dir_all", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::copy", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::metadata", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::symlink_metadata", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::canonicalize", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::read_link", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::hard_link", reason = "page-proto has no filesystem I/O" },
+    { path = "std::fs::set_permissions", reason = "page-proto has no filesystem I/O" },
+    { path = "std::env::current_dir", reason = "page-proto has no environment reads" },
+    { path = "std::env::temp_dir", reason = "page-proto has no environment reads" },
+    { path = "std::env::current_exe", reason = "page-proto has no environment reads" },
+    { path = "std::process::exit", reason = "page-proto has no process control" },
+    { path = "std::process::abort", reason = "page-proto has no process control" },
+]

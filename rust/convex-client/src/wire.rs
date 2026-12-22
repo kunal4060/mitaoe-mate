@@ -1594,7 +1594,7 @@ mod tests {
                 "_system/frontend/list",
             ),
             ("account:view", "account.js:view", "account:view"),
-            ("vtop:fetch", "vtop.js:fetch", "vtop:fetch"),
+            ("erp:fetch", "erp.js:fetch", "erp:fetch"),
         ];
         for (raw, canonical, stripped) in valid {
             let local: UdfPath = raw.parse().unwrap();
@@ -1778,11 +1778,11 @@ mod tests {
                 "Action",
                 ClientMessage::Action {
                     request_id: 9,
-                    udf_path: "vtop:fetch".parse().unwrap(),
+                    udf_path: "erp:fetch".parse().unwrap(),
                     args: SerializedArgs::from_args(vec![json!({"spec": "marks"})]).unwrap(),
                     component_path: Some("c1".into()),
                 },
-                r#"{"type":"Action","requestId":9,"udfPath":"vtop:fetch","args":[{"spec":"marks"}],"componentPath":"c1"}"#,
+                r#"{"type":"Action","requestId":9,"udfPath":"erp:fetch","args":[{"spec":"marks"}],"componentPath":"c1"}"#,
             ),
             (
                 "Authenticate User",

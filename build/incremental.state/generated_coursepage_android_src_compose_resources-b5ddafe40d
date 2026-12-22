@@ -1,0 +1,18 @@
+{
+    "codeVersion": "0.13.0",
+    "inputValues": {
+        "%outputs%": "/home/hatch/workspace/mitaoe-mate/build/generated/coursepage/android/src/compose/resources/collectors",
+        "makeAccessorsPublic": "false",
+        "packageName": "\"coursepage.generated.resources\"",
+        "resClassName": "\"Res\"",
+        "shouldGenerateCode": "false",
+        "useActualModifier": "true"
+    },
+    "inputFiles": [],
+    "inputFilesState": {},
+    "outputValues": {},
+    "outputFiles": [],
+    "outputFilesState": {},
+    "excludedOutputFiles": [],
+    "dynamicInputs": {}
+}

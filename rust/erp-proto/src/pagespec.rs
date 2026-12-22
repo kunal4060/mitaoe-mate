@@ -2,7 +2,7 @@
 //! sends them to the fetch engine), where it lives in the ERP
 //! ([`NavSpec`]), the app's cache file, how fresh the cache may be, how to
 //! build its request, how to parse the response, and how to tell an empty
-//! result. Same registry contract as `vtop-proto::spec`: a new read page
+//! result. Same registry contract as `page-proto::spec`: a new read page
 //! is one [`PageSpec`] here, listed in [`each`], plus its parser. Names
 //! and cache files are stable once shipped (old caches and the change
 //! inbox key off them); never rename one.
@@ -12,7 +12,7 @@
 //! Recon-verified (21 Dec 2026): MasterSoft ERP URLs carry
 //! **session-encrypted path segments**, so there is no fixed URL per page
 //! to hard-code — a path captured in one session is meaningless in the
-//! next. Navigation therefore works like Vitap Mate's page specs, by
+//! next. Navigation therefore works like MITAOE Mate's page specs, by
 //! *label*, never by guessed URL:
 //!
 //! 1. After login, the session layer reads the ERP menu and builds a
@@ -63,7 +63,7 @@
 //! balances) are; submitting anything is a separate, explicitly
 //! user-confirmed action spec, never a background sync step. Payment is
 //! excluded entirely, not deferred: by Kunal's decision there is no
-//! payment in the app (like Vitap Mate) — fees are read-only display,
+//! payment in the app (like MITAOE Mate) — fees are read-only display,
 //! the ERP's payment menu items are known-but-excluded
 //! ([`EXCLUDED_MENU_LABELS`]) and never navigated, and there is no
 //! gateway hand-off.
@@ -163,7 +163,7 @@ pub const REAL_MENU_STRUCTURE: &[(&str, &str, &[&str])] = &[
 /// item labels)`, verbatim, in menu order. This is the discovery
 /// vocabulary for label → encrypted-href mapping:
 /// [`REAL_MENU_STRUCTURE`] with the payment items removed (Kunal's
-/// decision: no payment in the app, like Vitap Mate); they live in
+/// decision: no payment in the app, like MITAOE Mate); they live in
 /// [`EXCLUDED_MENU_LABELS`] for drift detection only and must never
 /// resolve. Section/subsection headings themselves are not items —
 /// in the portal a section click jumps to its first child
@@ -218,7 +218,7 @@ pub const MENU_SECTIONS: &[(&str, &str, &[&str])] = &[
 /// known so menu drift detection can recognise them as
 /// expected-and-excluded rather than new/unknown, and so the session
 /// layer can refuse them explicitly. Kunal's decision: no payment in
-/// the app (like Vitap Mate); fees are read-only display only, with
+/// the app (like MITAOE Mate); fees are read-only display only, with
 /// no gateway or hand-off. `Apply for Exam Fees` carries no
 /// "payment"/"pay" word, so it is listed here and matched by its own
 /// needle in [`is_excluded_menu_label`] — it must fail closed exactly
@@ -346,7 +346,7 @@ pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
         .collect();
     // A standalone (or camel-case) "pay"/"payments" word is the same
     // action with words added — "Proceed to Pay", "Pay Hostel",
-    // "PayHostel", "Pay Dues" — mirroring Kotlin's isBlockedVtopTitle,
+    // "PayHostel", "Pay Dues" — mirroring Kotlin's isBlockedErpTitle,
     // which this list had drifted from. "Payroll"/"Payable" are
     // information, not an action, and stay navigable. Word boundaries
     // also fall at acronym-to-word transitions ("PAYHostel" is
@@ -1094,7 +1094,7 @@ pub const FEES: PageSpec<FeeStatus> = PageSpec {
     // read-only ledger (Applied/Paid/Excess/Outstanding). Instalments are
     // read-only due-date/balance info only when a read-only source shows
     // them; payment pages are excluded and never navigated (Kunal's
-    // decision: no payment in the app, like Vitap Mate).
+    // decision: no payment in the app, like MITAOE Mate).
     nav: NavSpec::tab("Fees Details"),
     cache_file: "fees.json",
     freshness_ttl_secs: DAY,
@@ -1134,7 +1134,7 @@ pub const FEES: PageSpec<FeeStatus> = PageSpec {
 /// Disabled / out-of-scope. The real menu has no hostel-fees item
 /// (`Hostel Leave Apply` is a leave form, not a ledger; there is no
 /// `Online Payment Hostel` item either), and Kunal's decision is
-/// no payment in the app (like Vitap Mate): hostel fees stay a read-only
+/// no payment in the app (like MITAOE Mate): hostel fees stay a read-only
 /// display type/parser, but this spec must not route through a payment
 /// page. It is not repointed at the Fees Details tab either — that tab
 /// is the academic ledger (`FEES`) and there is no evidence it carries

@@ -1,0 +1,39 @@
+Kotlin Toolchain version 0.13.0 (abc7a5f, 2026-10-01)
+running on Linux 7.0.0-58-generic jvm arch amd64
+
+00:21.107 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/app/module.yaml
+00:21.926 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/core/module.yaml
+00:22.010 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/kmp-lib.module-template.yaml
+00:22.115 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/design/module.yaml
+00:22.225 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/account/module.yaml
+00:22.322 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/admitcard/module.yaml
+00:22.421 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/attendance/module.yaml
+00:22.507 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/calendar/module.yaml
+00:22.538 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/coursepage/module.yaml
+00:22.644 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/developer/module.yaml
+00:22.742 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/docs/module.yaml
+00:22.922 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/exams/module.yaml
+00:23.105 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/fees/module.yaml
+00:23.199 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/grades/module.yaml
+00:23.229 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/login/module.yaml
+00:23.309 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/marks/module.yaml
+00:23.331 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/notices/module.yaml
+00:23.411 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/od/module.yaml
+00:23.429 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/profile/module.yaml
+00:23.442 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/settings/module.yaml
+00:23.505 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/timetable/module.yaml
+00:23.524 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/erp/module.yaml
+00:23.542 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/features/wrapped/module.yaml
+00:23.621 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/shell/module.yaml
+00:23.825 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/themes/cyberpunk/module.yaml
+00:24.001 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/themes/holiday/module.yaml
+00:24.130 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/themes/liquidglass/module.yaml
+00:24.260 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/themes/notebook/module.yaml
+00:24.341 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/themes/nothing/module.yaml
+00:24.442 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/themes/retropixel/module.yaml
+00:24.533 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/widgets/module.yaml
+00:24.548 DEBUG                           MockProjectInitializer$DebugLogger Loaded text for file /home/hatch/workspace/mitaoe-mate/android-lib.module-template.yaml
+00:27.907 WARN                            LoggingProblemReporter    /home/hatch/workspace/mitaoe-mate/app/module.yaml:15:14: Android signing enabled, but `/home/hatch/workspace/mitaoe-mate/app/keystore.properties` does not exist
+00:28.215 ERROR                           MainKt                    Unable to resolve module by name 'features/erp'.
+
+Available modules: account admitcard app attendance calendar core coursepage cyberpunk design developer docs exams fees grades holiday liquidglass login marks notebook nothing notices od profile retropixel settings shell timetable erp widgets wrapped

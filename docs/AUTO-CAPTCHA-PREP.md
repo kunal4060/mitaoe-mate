@@ -58,12 +58,12 @@ Exactly three facts, and no more:
    is *our* defensive cap, not a measured property of the ERP's image —
    a real captcha is presumably far smaller, but nobody has measured it.
 
-Also relevant [V, repo]: the upstream Vitap Mate solver (767–881 LOC +
+Also relevant [V, repo]: the upstream MITAOE Mate solver (767–881 LOC +
 model + 40–50 sample JPEGs; counts differ between ERP-MECHANICS §5 and
-PLAN §5) is trained on **VTOP's** captcha and **does not transfer** to
+PLAN §5) is trained on **ERP's** captcha and **does not transfer** to
 MasterSoft. It is reference evidence that on-device solving is feasible
 in principle for *a* text captcha, and nothing more. Its assets are
-deleted with `vtop-proto` (PLAN F17); nothing from it is reused here.
+deleted with `page-proto` (PLAN F17); nothing from it is reused here.
 
 ### 1.2 Unknown [O] — not guessed anywhere in this document
 
@@ -228,7 +228,7 @@ if sessions last ~24 h+ with Remember Me, manual is nearly free
 - **How:** a small network trained on this captcha's measured style —
   per-character classification if length is fixed and glyphs segment,
   or a CRNN/CTC sequence model if they don't. Runtime: TensorFlow Lite
-  (Apache-2.0) or ONNX Runtime Mobile (MIT). This is the Vitap-Mate-style
+  (Apache-2.0) or ONNX Runtime Mobile (MIT). This is the Mitaoe-Mate-style
   option (ERP-MECHANICS §5 B), written clean for MasterSoft.
 - **Size:** smallest at runtime — a quantised small CNN is typically
   well under 1–2 MB, plus runtime roughly ~0.5–1.2 MB (TFLite
@@ -505,7 +505,7 @@ in hand.
   Hence §3.4: nothing dormant in the binary, no remote enable, honest
   listing copy. Distribution is still D2-undecided (Play vs sideload);
   sideloading does not remove the ERP-terms question.
-- **Precedent honesty:** Vitap Mate solving VTOP's captcha is not
+- **Precedent honesty:** MITAOE Mate solving ERP's captcha is not
   evidence that MasterSoft permits solving theirs. Different vendor,
   different terms, different college.
 

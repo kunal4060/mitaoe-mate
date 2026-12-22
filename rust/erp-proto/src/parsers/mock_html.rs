@@ -151,23 +151,65 @@ pub(crate) fn short(raw: &str) -> String {
     }
 }
 
+/// One `data-*` attribute of a mock row (key without the `data-`
+/// prefix), in both spellings the page can carry: the raw value as
+/// printed, and — only when it differs — its entity-decoded form.
+/// Text/identity fields read the decoded form (a code printed
+/// `MOCK&#51;01` is the same course as `MOCK301`); typed scalar
+/// fields (counts, amounts, percents, booleans) validate the raw
+/// form, because an entity-encoded count (`&#51;`) is not a plain
+/// printed count — decoding it would invent a number the page
+/// never printed, and the assignments parser already refuses it
+/// on exactly that ground. The two must agree, so the split lives
+/// here in the shared helper, not per parser.
+struct MockAttr {
+    key: String,
+    raw: String,
+    decoded: Option<String>,
+}
+
+impl MockAttr {
+    fn text(&self) -> &str {
+        self.decoded.as_deref().unwrap_or(&self.raw)
+    }
+}
+
 /// One mock row: its `data-*` attributes (without the `data-` prefix).
 pub(crate) struct MockRow {
-    attrs: Vec<(String, String)>,
+    attrs: Vec<MockAttr>,
 }
 
 impl MockRow {
+    /// A text/identity field: entity-decoded (see [`MockAttr`]).
     pub(crate) fn get(&self, key: &str) -> Option<&str> {
         self.attrs
             .iter()
-            .find(|(k, _)| k == key)
+            .find(|attr| attr.key == key)
             // Trimmed, like a query argument and a page attribute:
             // a padded course code/name must not disagree with the
             // trimmed form the cache path and popup identity key on.
             // Whitespace-only is absent, not a value: a required
             // field printed blank is drift, an optional one is `None`.
-            .map(|(_, v)| v.trim())
+            .map(|attr| attr.text().trim())
             .filter(|v| !v.is_empty())
+    }
+
+    /// A typed scalar field's value as printed, never
+    /// entity-decoded (see [`MockAttr`]). Blank is absent, exactly
+    /// as in [`MockRow::get`]; an entity-encoded blank (`&#32;`)
+    /// is not blank — it is a present value the scalar parser
+    /// then refuses, never a silently absent field.
+    fn get_raw(&self, key: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|attr| attr.key == key)
+            .map(|attr| attr.raw.trim())
+            .filter(|v| !v.is_empty())
+    }
+
+    fn require_raw(&self, page: &str, key: &str) -> ErpResult<&str> {
+        self.get_raw(key)
+            .ok_or_else(|| ErpError::layout(page, format!("mock row missing data-{key}")))
     }
 
     pub(crate) fn require(&self, page: &str, key: &str) -> ErpResult<&str> {
@@ -188,18 +230,18 @@ impl MockRow {
     }
 
     pub(crate) fn u32_field(&self, page: &str, key: &str) -> ErpResult<u32> {
-        let raw = self.require(page, key)?;
+        let raw = self.require_raw(page, key)?;
         parse_count(raw).ok_or_else(|| ErpError::layout(page, format!("data-{key} is not a count")))
     }
 
     pub(crate) fn i64_field(&self, page: &str, key: &str) -> ErpResult<i64> {
-        let raw = self.require(page, key)?;
+        let raw = self.require_raw(page, key)?;
         parse_integer(raw)
             .ok_or_else(|| ErpError::layout(page, format!("data-{key} is not an integer")))
     }
 
     pub(crate) fn opt_f32(&self, page: &str, key: &str) -> ErpResult<Option<f32>> {
-        match self.get(key) {
+        match self.get_raw(key) {
             None => Ok(None),
             Some(raw) => parse_non_negative_f32(raw)
                 .map(Some)
@@ -208,7 +250,7 @@ impl MockRow {
     }
 
     pub(crate) fn opt_i64(&self, page: &str, key: &str) -> ErpResult<Option<i64>> {
-        match self.get(key) {
+        match self.get_raw(key) {
             None => Ok(None),
             Some(raw) => parse_integer(raw)
                 .map(Some)
@@ -219,9 +261,10 @@ impl MockRow {
     /// Boolean flag attribute: absent/`false`/`no`/`0` = false,
     /// `true`/`yes`/`1` = true, anything else is a layout error.
     pub(crate) fn bool_field(&self, page: &str, key: &str) -> ErpResult<bool> {
-        match self.get(key) {
+        match self.get_raw(key) {
             None => Ok(false),
-            Some(raw) => parse_bool(page, key, raw),
+            Some(raw) => parse_bool(raw)
+                .ok_or_else(|| ErpError::layout(page, format!("data-{key} is not a boolean"))),
         }
     }
 
@@ -318,23 +361,20 @@ fn is_plain_decimal(text: &str) -> bool {
     }
 }
 
-fn parse_bool(page: &str, key: &str, raw: &str) -> ErpResult<bool> {
+fn parse_bool(raw: &str) -> Option<bool> {
     let text = raw.trim();
     if ["true", "yes", "1"]
         .iter()
         .any(|v| text.eq_ignore_ascii_case(v))
     {
-        Ok(true)
+        Some(true)
     } else if ["false", "no", "0"]
         .iter()
         .any(|v| text.eq_ignore_ascii_case(v))
     {
-        Ok(false)
+        Some(false)
     } else {
-        Err(ErpError::layout(
-            page,
-            format!("data-{key} is not a boolean"),
-        ))
+        None
     }
 }
 
@@ -848,8 +888,14 @@ pub(crate) fn mock_rows(
     Ok(rows)
 }
 
-/// A page-level mock attribute, e.g. `<body data-mock-semester="Sem 5">`.
-pub(crate) fn mock_page_attr(html: &str, key: &str) -> Option<String> {
+/// Every raw value of a page-level mock attribute
+/// (`data-mock-<key>="…"`), in document order, exactly as printed —
+/// never entity-decoded. `None` when the body or any one value is
+/// over its cap, or a value is unterminated: the attribute then
+/// reads as absent/unknown whole, never as the partial occurrences
+/// that happened to scan cleanly (the assignments parser reads its
+/// mock count the same way, so the two payloads cannot disagree).
+fn mock_page_attr_raw_values<'a>(html: &'a str, key: &str) -> Option<Vec<&'a str>> {
     // Same body cap as mock_rows: several parsers read page attributes
     // before (or without) scanning rows, and an uncapped body must not
     // be searched/copied here either. Over-cap reads as "absent", and
@@ -863,7 +909,7 @@ pub(crate) fn mock_page_attr(html: &str, key: &str) -> Option<String> {
     // absent, so a required-attribute check fails loudly instead of
     // silently filing the page under the first value. Agreeing
     // duplicates are fine. The body cap above bounds the scan.
-    let mut found: Option<String> = None;
+    let mut values = Vec::new();
     let mut scan = TagScan::default();
     let mut from = 0;
     while let Some(pos) = find_attr_needle(html, &needle, from, &mut scan) {
@@ -873,6 +919,20 @@ pub(crate) fn mock_page_attr(html: &str, key: &str) -> Option<String> {
         if value.len() > MAX_ATTR_VALUE_BYTES {
             return None;
         }
+        values.push(value);
+        // Resume after the value's closing quote: still inside the
+        // tag, outside any quoted value.
+        from = pos + needle.len() + end + 1;
+        scan.in_tag = true;
+    }
+    Some(values)
+}
+
+/// A page-level mock attribute, e.g. `<body data-mock-semester="Sem 5">`.
+/// Text/identity read: entity-decoded, like [`MockRow::get`].
+pub(crate) fn mock_page_attr(html: &str, key: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for value in mock_page_attr_raw_values(html, key)? {
         if !value.trim().is_empty() {
             // Trimmed, like a query argument: agreeing duplicates
             // that differ only in padding are the same semester /
@@ -885,12 +945,45 @@ pub(crate) fn mock_page_attr(html: &str, key: &str) -> Option<String> {
                 Some(_) => return None,
             }
         }
-        // Resume after the value's closing quote: still inside the
-        // tag, outside any quoted value.
-        from = pos + needle.len() + end + 1;
-        scan.in_tag = true;
     }
     found
+}
+
+/// A typed page-level scalar (count/number/boolean), validated on
+/// the raw printed value of every occurrence — never
+/// entity-decoded (see [`MockAttr`]): `data-mock-assignments-count=
+/// "&#51;"` is layout drift here exactly as the assignments parser
+/// already treats it, not `Some(3)` on the dashboard alone. Blank
+/// occurrences are absent; agreeing duplicates (padding and
+/// spelling aside — `03` is `3`) are one value; conflicting
+/// duplicates read unknown (`None`), never first-wins; a malformed
+/// occurrence is drift even beside a valid one. An over-cap or
+/// unterminated occurrence reads unknown whole (see
+/// [`mock_page_attr_raw_values`]), before any value is judged.
+fn mock_page_typed<T: PartialEq>(
+    page: &str,
+    html: &str,
+    key: &str,
+    parse: impl Fn(&str) -> Option<T>,
+    detail: String,
+) -> ErpResult<Option<T>> {
+    let Some(values) = mock_page_attr_raw_values(html, key) else {
+        return Ok(None);
+    };
+    let mut agreed: Option<T> = None;
+    let mut conflict = false;
+    for raw in values {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let value = parse(raw).ok_or_else(|| ErpError::layout(page, detail.clone()))?;
+        match &agreed {
+            None => agreed = Some(value),
+            Some(previous) if *previous != value => conflict = true,
+            Some(_) => {}
+        }
+    }
+    Ok(if conflict { None } else { agreed })
 }
 
 /// A page-level attribute that must be present: identity fields (the
@@ -919,28 +1012,36 @@ pub(crate) fn mock_page_u32_required(page: &str, html: &str, key: &str) -> ErpRe
 }
 
 pub(crate) fn mock_page_f32(page: &str, html: &str, key: &str) -> ErpResult<Option<f32>> {
-    match mock_page_attr(html, key) {
-        None => Ok(None),
-        Some(raw) => parse_non_negative_f32(&raw)
-            .map(Some)
-            .ok_or_else(|| ErpError::layout(page, format!("data-mock-{key} is not a number"))),
-    }
+    mock_page_typed(
+        page,
+        html,
+        key,
+        parse_non_negative_f32,
+        format!("data-mock-{key} is not a number"),
+    )
 }
 
 pub(crate) fn mock_page_u32(page: &str, html: &str, key: &str) -> ErpResult<Option<u32>> {
-    match mock_page_attr(html, key) {
-        None => Ok(None),
-        Some(raw) => parse_count(&raw)
-            .map(Some)
-            .ok_or_else(|| ErpError::layout(page, format!("data-mock-{key} is not a count"))),
-    }
+    mock_page_typed(
+        page,
+        html,
+        key,
+        parse_count,
+        format!("data-mock-{key} is not a count"),
+    )
 }
 
 pub(crate) fn mock_page_bool(page: &str, html: &str, key: &str) -> ErpResult<bool> {
-    match mock_page_attr(html, key) {
-        None => Ok(false),
-        Some(raw) => parse_bool(page, key, &raw),
-    }
+    // Absent and conflicting duplicates both read false, as they
+    // did through `mock_page_attr`; a malformed value is drift.
+    Ok(mock_page_typed(
+        page,
+        html,
+        key,
+        parse_bool,
+        format!("data-{key} is not a boolean"),
+    )?
+    .unwrap_or(false))
 }
 
 /// Validates the mock marker for pages whose data rides on page attributes
@@ -997,10 +1098,10 @@ fn tag_end(after: &str) -> Option<usize> {
 /// `code` key (and duplicates a lowercase `data-code=`). Values may
 /// be double-quoted, single-quoted or unquoted (all plain HTML); an
 /// unterminated quoted value is layout drift, not a partial row.
-fn parse_attrs(page: &str, tag: &str, budget: &mut PageBudget) -> ErpResult<Vec<(String, String)>> {
+fn parse_attrs(page: &str, tag: &str, budget: &mut PageBudget) -> ErpResult<Vec<MockAttr>> {
     let bytes = tag.as_bytes();
     let byte_at = |index: usize| bytes.get(index).copied();
-    let mut attrs: Vec<(String, String)> = Vec::new();
+    let mut attrs: Vec<MockAttr> = Vec::new();
     // Keys of valueless `data-*` attributes: absent as values, but
     // still present as attributes for the duplicate and per-row
     // caps below. Bounded by MAX_ATTRS_PER_ROW like `attrs`.
@@ -1083,7 +1184,7 @@ fn parse_attrs(page: &str, tag: &str, budget: &mut PageBudget) -> ErpResult<Vec<
         // promoted the second value to truth.
         if attrs
             .iter()
-            .any(|(existing, _)| existing.eq_ignore_ascii_case(key))
+            .any(|existing| existing.key.eq_ignore_ascii_case(key))
             || valueless_keys
                 .iter()
                 .any(|existing| existing.eq_ignore_ascii_case(key))
@@ -1116,7 +1217,17 @@ fn parse_attrs(page: &str, tag: &str, budget: &mut PageBudget) -> ErpResult<Vec<
         // the page capitalised the attribute name.
         let key = key.to_ascii_lowercase();
         match value {
-            Some(value) => attrs.push((key, decode_entities(value))),
+            Some(value) => {
+                // Raw kept for typed-scalar validation, decoded
+                // (only when it differs) for text/identity reads:
+                // see `MockAttr`.
+                let decoded = decode_entities(value);
+                attrs.push(MockAttr {
+                    key,
+                    raw: value.to_string(),
+                    decoded: (decoded != value).then_some(decoded),
+                });
+            }
             // Valueless `data-flag`: absent as a value, exactly
             // like a blank one; only its key is retained, above.
             None => valueless_keys.push(key),
@@ -1610,6 +1721,86 @@ mod tests {
         let rows = mock_rows("test", html, "x", &mut PageBudget::new()).expect("row parses");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows.first().and_then(|row| row.get("code")), Some("M1"));
+    }
+
+    #[test]
+    fn typed_scalars_validate_the_raw_value_text_fields_decode() {
+        // An entity-encoded count is not a plain printed count:
+        // the dashboard's assignments widget (this helper) and the
+        // assignments parser (raw read) must both refuse it, never
+        // disagree as `Some(3)` vs layout drift.
+        for raw in [
+            "&#51;",
+            "&#x33;",
+            "3&#48;",
+            "&#32;3",
+            "&nbsp;3",
+            "&quot;3&quot;",
+        ] {
+            let html = format!("<body data-mock-assignments-count=\"{raw}\">");
+            assert!(
+                mock_page_u32("dashboard", &html, "assignments-count").is_err(),
+                "{raw} must be drift, not a decoded count"
+            );
+        }
+        // Plain counts still parse; duplicates agree by value
+        // (padding/leading zeros aside), conflict reads unknown,
+        // and a malformed duplicate is drift beside a valid one.
+        assert_eq!(
+            mock_page_u32(
+                "dashboard",
+                "<body data-mock-assignments-count=\"03\">\
+                 <div data-mock-assignments-count=\" 3 \"></div>",
+                "assignments-count",
+            )
+            .expect("agreeing duplicates parse"),
+            Some(3)
+        );
+        assert_eq!(
+            mock_page_u32(
+                "dashboard",
+                "<body data-mock-assignments-count=\"3\">\
+                 <div data-mock-assignments-count=\"5\"></div>",
+                "assignments-count",
+            )
+            .expect("conflicting duplicates read unknown"),
+            None
+        );
+        assert!(
+            mock_page_u32(
+                "dashboard",
+                "<body data-mock-assignments-count=\"3\">\
+             <div data-mock-assignments-count=\"&#51;\"></div>",
+                "assignments-count",
+            )
+            .is_err()
+        );
+        // The other typed page scalars are raw too, while a text
+        // page attribute still decodes.
+        assert!(mock_page_f32("test", "<body data-mock-percent=\"&#56;5\">", "percent",).is_err());
+        assert!(mock_page_bool("test", "<body data-mock-flag=\"&#116;rue\">", "flag",).is_err());
+        assert_eq!(
+            mock_page_attr("<body data-mock-semester=\"Sem &#53;\">", "semester").as_deref(),
+            Some("Sem 5")
+        );
+
+        // Row fields likewise: counts/amounts/percents/booleans
+        // validate raw, identity/text fields decode.
+        let html = "<!-- MOCK FIXTURE --><tr data-mock-row=\"x\" \
+                    data-code=\"MOCK&#51;01\" data-total=\"&#52;0\" \
+                    data-percent=\"&#56;5\" data-paid-paise=\"&#49;00\" \
+                    data-audit=\"&#116;rue\">";
+        let rows = mock_rows("test", html, "x", &mut PageBudget::new()).expect("row parses");
+        let row = rows.first().expect("one row");
+        assert_eq!(
+            row.require_identity("test", "code")
+                .expect("identity decodes"),
+            "MOCK301"
+        );
+        assert!(row.u32_field("test", "total").is_err());
+        assert!(row.opt_f32("test", "percent").is_err());
+        assert!(row.opt_i64("test", "paid-paise").is_err());
+        assert!(row.bool_field("test", "audit").is_err());
     }
 
     #[test]

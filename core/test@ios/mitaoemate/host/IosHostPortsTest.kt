@@ -90,7 +90,7 @@ import mitaoemate.platform.deleteFileIfExists
 import mitaoemate.platform.fileExists
 import mitaoemate.platform.readFileBytes
 
-private const val ERP = "https://mitaoe.mastersofterp.in/vtop/content"
+private const val ERP = "https://mitaoe.mastersofterp.in/erp/content"
 
 class IosHostPortsTest {
     private val server = TestServer()
@@ -139,13 +139,13 @@ class IosHostPortsTest {
 
     @Test fun cookiesMatchReplaceExpireAndClear() {
         assertNull(IosCookiePort.cookie(ERP))
-        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=A1; Path=/vtop; Secure; HttpOnly", "wide=1; Path=/; Expires=Wed, 09 Jun 2100 10:18:14 GMT"))
+        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=A1; Path=/erp; Secure; HttpOnly", "wide=1; Path=/; Expires=Wed, 09 Jun 2100 10:18:14 GMT"))
         assertEquals("JSESSIONID=A1; wide=1", IosCookiePort.cookie(ERP))
         assertEquals("wide=1", IosCookiePort.cookie("https://mitaoe.mastersofterp.in/other"))
         assertEquals("wide=1", IosCookiePort.cookie(ERP.replace("https", "http")))
-        assertNull(IosCookiePort.cookie("https://sub.mitaoe.mastersofterp.in/vtop/"))
+        assertNull(IosCookiePort.cookie("https://sub.mitaoe.mastersofterp.in/erp/"))
         repeat(200) {
-            IosCookiePort.setCookies(ERP, listOf("JSESSIONID=R$it; Path=/vtop; Secure; HttpOnly"))
+            IosCookiePort.setCookies(ERP, listOf("JSESSIONID=R$it; Path=/erp; Secure; HttpOnly"))
             assertEquals("JSESSIONID=R$it; wide=1", IosCookiePort.cookie(ERP))
         }
         IosCookiePort.setCookies(ERP, listOf("wide=; Path=/; Max-Age=0"))
@@ -157,21 +157,21 @@ class IosHostPortsTest {
     }
 
     @Test fun aStoreFromBeforeAClearDoesNotResurrectCookies() {
-        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=OLD; Path=/vtop; Secure; HttpOnly"))
+        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=OLD; Path=/erp; Secure; HttpOnly"))
         assertEquals("JSESSIONID=OLD", IosCookiePort.cookie(ERP))
         // A store that started before the sign-out clear but lands after it is
         // dropped, in storage and (by the same generation check) the web mirror.
         val beforeClear = IosCookiePort.generation()
         IosCookiePort.clear()
-        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=STALE; Path=/vtop; Secure; HttpOnly"), beforeClear)
+        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=STALE; Path=/erp; Secure; HttpOnly"), beforeClear)
         assertNull(IosCookiePort.cookie(ERP))
         // A store in the new generation still lands.
-        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=FRESH; Path=/vtop; Secure; HttpOnly"))
+        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=FRESH; Path=/erp; Secure; HttpOnly"))
         assertEquals("JSESSIONID=FRESH", IosCookiePort.cookie(ERP))
     }
 
     @Test fun cookiesArePinnedToTheErpHost() {
-        val sibling = "https://other.mastersofterp.in/vtop/content"
+        val sibling = "https://other.mastersofterp.in/erp/content"
         // Parent-domain (the shared platform), sibling-tenant, subdomain and
         // other-host Domain attributes are all refused; only host-only and
         // Domain naming ERP's exact host are stored.
@@ -190,8 +190,8 @@ class IosHostPortsTest {
         assertEquals(setOf("host=1", "exact=1"), IosCookiePort.cookie(ERP)?.split("; ")?.toSet())
         // Never served to a sibling tenant college, the parent, or a subdomain.
         assertNull(IosCookiePort.cookie(sibling))
-        assertNull(IosCookiePort.cookie("https://mastersofterp.in/vtop/content"))
-        assertNull(IosCookiePort.cookie("https://sub.mitaoe.mastersofterp.in/vtop/content"))
+        assertNull(IosCookiePort.cookie("https://mastersofterp.in/erp/content"))
+        assertNull(IosCookiePort.cookie("https://sub.mitaoe.mastersofterp.in/erp/content"))
         val exported = IosCookiePort.exportCookieEditorJson()
         for (name in listOf("a", "b", "c", "d", "e")) {
             assertFalse(exported.contains("\"name\": \"$name\""), exported)
@@ -220,7 +220,7 @@ class IosHostPortsTest {
 
     @Test fun insecureOriginCannotSetOverwriteOrDeleteCookies() {
         val http = ERP.replace("https", "http")
-        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=real; Path=/vtop; Secure; HttpOnly"))
+        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=real; Path=/erp; Secure; HttpOnly"))
         // Plain HTTP for ERP's host (a downgrade / on-path response) must not
         // plant a Secure cookie, overwrite or shadow the live session cookie,
         // or delete it — the RFC 6265bis leave-Secure-alone rule Android's jar
@@ -228,9 +228,9 @@ class IosHostPortsTest {
         IosCookiePort.setCookies(
             http,
             listOf(
-                "JSESSIONID=evil; Path=/vtop",
-                "JSESSIONID=evil2; Path=/vtop; Secure",
-                "JSESSIONID=; Path=/vtop; Max-Age=0",
+                "JSESSIONID=evil; Path=/erp",
+                "JSESSIONID=evil2; Path=/erp; Secure",
+                "JSESSIONID=; Path=/erp; Max-Age=0",
                 "planted=evil; Path=/; Secure",
                 "theme=dark; Path=/",
             ),
@@ -243,7 +243,7 @@ class IosHostPortsTest {
         IosCookiePort.syncFromWebView(http)
         assertEquals("JSESSIONID=real", IosCookiePort.cookie(ERP))
         // HTTPS itself may still rotate the Secure cookie.
-        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=rotated; Path=/vtop; Secure; HttpOnly"))
+        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=rotated; Path=/erp; Secure; HttpOnly"))
         assertEquals("JSESSIONID=rotated", IosCookiePort.cookie(ERP))
     }
 
@@ -255,7 +255,7 @@ class IosHostPortsTest {
     }
 
     @Test fun flushedSessionCookiesComeBackAndClearedOnesDoNot() {
-        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=KEEP; Path=/vtop; Secure; HttpOnly"))
+        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=KEEP; Path=/erp; Secure; HttpOnly"))
         IosCookiePort.flush()
         relaunch()
         assertEquals("JSESSIONID=KEEP", IosCookiePort.cookie(ERP))
@@ -267,13 +267,13 @@ class IosHostPortsTest {
     }
 
     @Test fun restoreDoesNotOverwriteFresherCookieInStorage() {
-        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=OLD; Path=/vtop; Secure; HttpOnly"))
+        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=OLD; Path=/erp; Secure; HttpOnly"))
         IosCookiePort.flush()
         // As while the sealed jar could not be opened yet (key unavailable): a fresh
         // sign-in has already stored its session, and the restore is still pending.
         // Opening the jar then must not resurrect OLD over NEW, in storage or file.
         val fresh = NSHTTPCookie.cookiesWithResponseHeaderFields(
-            mapOf<Any?, Any?>("Set-Cookie" to "JSESSIONID=NEW; Path=/vtop; Secure; HttpOnly"),
+            mapOf<Any?, Any?>("Set-Cookie" to "JSESSIONID=NEW; Path=/erp; Secure; HttpOnly"),
             assertNotNull(NSURL.URLWithString(ERP)),
         ).single() as NSHTTPCookie
         NSHTTPCookieStorage.sharedHTTPCookieStorage.setCookie(fresh)
@@ -284,7 +284,7 @@ class IosHostPortsTest {
     }
 
     private fun jarFileBytes(): ByteArray =
-        assertNotNull(NSData.dataWithContentsOfFile(supportFile("vtop_cookies.v1"))).toByteArray()
+        assertNotNull(NSData.dataWithContentsOfFile(supportFile("erp_cookies.v1"))).toByteArray()
 
     private fun ByteArray.containsText(text: String): Boolean {
         val needle = text.encodeToByteArray()
@@ -292,7 +292,7 @@ class IosHostPortsTest {
     }
 
     @Test fun flushedSessionCookiesAreSealedAtRest() {
-        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=SEALED-VALUE; Path=/vtop; Secure; HttpOnly"))
+        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=SEALED-VALUE; Path=/erp; Secure; HttpOnly"))
         IosCookiePort.flush()
         val bytes = jarFileBytes()
         assertTrue(bytes.size >= 3, "jar shrank to ${bytes.size} bytes")
@@ -304,7 +304,7 @@ class IosHostPortsTest {
     }
 
     @Test fun legacyPlaintextJarIsMigratedToSealed() {
-        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=LEGACY-VALUE; Path=/vtop; Secure; HttpOnly"))
+        IosCookiePort.setCookies(ERP, listOf("JSESSIONID=LEGACY-VALUE; Path=/erp; Secure; HttpOnly"))
         val properties = NSHTTPCookieStorage.sharedHTTPCookieStorage.cookies.orEmpty()
             .map { it as NSHTTPCookie }.mapNotNull { it.properties }
         IosCookiePort.clear()
@@ -312,7 +312,7 @@ class IosHostPortsTest {
         val legacy = assertNotNull(
             NSPropertyListSerialization.dataWithPropertyList(properties, NSPropertyListBinaryFormat_v1_0, 0u, null),
         )
-        assertTrue(legacy.writeToFile(supportFile("vtop_cookies.v1"), atomically = true))
+        assertTrue(legacy.writeToFile(supportFile("erp_cookies.v1"), atomically = true))
         relaunch()
         assertEquals("JSESSIONID=LEGACY-VALUE", IosCookiePort.cookie(ERP))
         val bytes = jarFileBytes()
@@ -326,7 +326,7 @@ class IosHostPortsTest {
         try {
             var now = realClock()
             IosCookiePort.nowSeconds = { now }
-            IosCookiePort.setCookies(ERP, listOf("JSESSIONID=SHORT-LIVED; Path=/vtop; Secure; HttpOnly"))
+            IosCookiePort.setCookies(ERP, listOf("JSESSIONID=SHORT-LIVED; Path=/erp; Secure; HttpOnly"))
             IosCookiePort.flush()
             // A relaunch and a flush inside the bound must not renew it.
             now += 6.0 * 24 * 60 * 60
@@ -336,7 +336,7 @@ class IosHostPortsTest {
             now += 2.0 * 24 * 60 * 60
             relaunch()
             assertNull(IosCookiePort.cookie(ERP))
-            assertFalse(NSFileManager.defaultManager.fileExistsAtPath(supportFile("vtop_cookies.v1")))
+            assertFalse(NSFileManager.defaultManager.fileExistsAtPath(supportFile("erp_cookies.v1")))
         } finally {
             IosCookiePort.nowSeconds = realClock
         }
@@ -370,7 +370,7 @@ class IosHostPortsTest {
 
     @Test fun unreadableJarIsRetriedNotTreatedAsMissing() {
         IosCookiePort.clear()
-        val path = supportFile("vtop_cookies.v1")
+        val path = supportFile("erp_cookies.v1")
         // A directory where the jar file belongs: present, but its contents
         // cannot be read — as under file protection before first unlock.
         assertTrue(NSFileManager.defaultManager.createDirectoryAtPath(path, true, null, null))

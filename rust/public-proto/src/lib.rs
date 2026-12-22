@@ -1,6 +1,6 @@
 //! MITAOE public-web data without I/O: typed feeds and pure parsers for
 //! the no-login surfaces in PLAN.md §3b/§4b (package Q), modelled on
-//! [`erp-proto`](../erp-proto) and Vitap Mate's `vtop-proto`.
+//! [`erp-proto`](../erp-proto) and MITAOE Mate's `page-proto`.
 //!
 //! The app (Kotlin transport) and any future engine each bring their own
 //! HTTP/PDF stack; this crate only parses already-fetched text and names

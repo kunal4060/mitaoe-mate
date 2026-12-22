@@ -1,0 +1,426 @@
+//! Data-source selection policy between primary ERP and secondary Backup-AP backup.
+//!
+//! Pure with no I/O and no clock, mirroring [`crate::policy::route_plan`]: the caller passes
+//! `now` (unix seconds).
+
+use crate::policy::problem::CoreError;
+
+/// Which upstream served (or is serving) a student's page data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub enum DataSource {
+    Erp,
+    Backup,
+}
+
+impl DataSource {
+    /// Machine-readable token for structured logs.
+    pub const fn log_name(self) -> &'static str {
+        match self {
+            Self::Erp => "erp",
+            Self::Backup => "backup",
+        }
+    }
+
+    /// Student-facing label.
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Erp => "ERP",
+            Self::Backup => "Backup",
+        }
+    }
+}
+
+/// Per-call opt-out for the secondary Backup data source (e.g. Wrapped previous-semester fetches).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SecondaryPolicy {
+    #[default]
+    Allow,
+    Skip,
+}
+
+/// How long ERP is skipped as the first attempt after a ERP outage (seconds).
+pub const ERP_OUTAGE_SKIP_S: i64 = 5 * 60;
+
+/// Tracks ERP outage/session state so fetches know whether to try ERP first or go straight to
+/// the Backup backup while ERP is down or expired.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SourcePlan {
+    erp_outage_until: Option<i64>,
+    erp_session_expired: bool,
+    last_source: Option<(DataSource, i64)>,
+    last_backup_at: Option<i64>,
+}
+
+impl SourcePlan {
+    pub const fn new() -> Self {
+        Self {
+            erp_outage_until: None,
+            erp_session_expired: false,
+            last_source: None,
+            last_backup_at: None,
+        }
+    }
+
+    /// Whether ERP should be attempted before falling back to Backup at `now` (unix seconds).
+    pub fn should_try_erp_first(&self, now: i64) -> bool {
+        if self.erp_session_expired {
+            return false;
+        }
+        // An outage with more than the skip left was recorded under a clock
+        // ahead of `now` (the wall clock jumped back after it): treating it
+        // as live would skip ERP-first until that future time, however far
+        // off, and nothing would ever retry ERP to clear it. Like
+        // `route_plan`, a backwards jump ends the skip.
+        !self
+            .erp_outage_until
+            .is_some_and(|until| now < until && until.saturating_sub(now) <= ERP_OUTAGE_SKIP_S)
+    }
+
+    /// Records a successful ERP read: clears outage/session-expired state and updates last source.
+    pub fn on_erp_ok(&mut self, now: i64) {
+        self.erp_session_expired = false;
+        self.erp_outage_until = None;
+        self.note_last(DataSource::Erp, now);
+    }
+
+    /// `last_source` never moves backwards: a success noted under a clock
+    /// that jumped back (or reported late) must not make the last use look
+    /// older than a newer one already recorded.
+    fn note_last(&mut self, source: DataSource, now: i64) {
+        if self.last_source.is_none_or(|(_, at)| now >= at) {
+            self.last_source = Some((source, now));
+        }
+    }
+
+    /// Records that the ERP session expired so subsequent fetches skip ERP until a fresh ERP
+    /// sign-in/read succeeds.
+    pub fn on_erp_session_expired(&mut self) {
+        self.erp_session_expired = true;
+    }
+
+    /// Records a ERP outage at `now`, skipping ERP-first attempts for [`ERP_OUTAGE_SKIP_S`].
+    pub fn on_erp_outage(&mut self, now: i64) {
+        self.erp_outage_until = Some(now.saturating_add(ERP_OUTAGE_SKIP_S));
+    }
+
+    /// Records a successful Backup fallback read at `now`.
+    pub fn on_backup_ok(&mut self, now: i64) {
+        self.note_last(DataSource::Backup, now);
+        if self.last_backup_at.is_none_or(|at| now >= at) {
+            self.last_backup_at = Some(now);
+        }
+    }
+
+    /// Unix seconds of the last successful Backup read, if any.
+    pub const fn last_backup_at(&self) -> Option<i64> {
+        self.last_backup_at
+    }
+
+    /// Most recent successful data source and its unix timestamp, if any.
+    pub const fn last_source(&self) -> Option<(DataSource, i64)> {
+        self.last_source
+    }
+
+    /// Resets all tracked state (e.g. on sign-out or account switch).
+    pub fn forget(&mut self) {
+        *self = Self::new();
+    }
+}
+
+/// Whether `spec_name` (`page_proto::spec::PageSpec::name`) has a live-verified Backup mapper.
+pub fn is_supported_spec(spec_name: &str) -> bool {
+    matches!(
+        spec_name,
+        "semesters"
+            | "attendance"
+            | "full_attendance"
+            | "timetable"
+            | "marks"
+            | "exam_schedule"
+            | "mentor"
+    )
+}
+
+/// Whether a live ERP failure should fall back to the secondary Backup data source.
+///
+/// Exhaustively matches every [`CoreError`] variant so adding a new error forces an explicit
+/// fallback decision.
+pub fn is_fallback_eligible(error: &CoreError) -> bool {
+    match error {
+        // Network, ERP availability/timeout, server/parse/session-expired errors (ErpError maps
+        // server/parse/session-expired/invalid-response/captcha into CoreError::Other).
+        CoreError::Offline | CoreError::ErpUnavailable { .. } | CoreError::Other { .. } => true,
+
+        // Auth, OTP, account/consent/configuration, and server-side gating errors do not fall back.
+        CoreError::InvalidCredentials
+        | CoreError::OtpRequired { .. }
+        | CoreError::OtpRejected { .. }
+        | CoreError::NotSignedIn
+        | CoreError::PasswordLocked
+        | CoreError::SemesterNeeded
+        | CoreError::ConsentDenied
+        | CoreError::RegnoNotShared
+        | CoreError::NotInvited { .. }
+        | CoreError::ForwardingOff { .. }
+        | CoreError::FeaturePaused { .. } => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::problem::{ForwardingOffKind, OtpRejection};
+    use page_proto::ErpError;
+
+    const NOW: i64 = 1_700_000_000;
+
+    #[test]
+    fn data_source_names() {
+        assert_eq!(DataSource::Erp.log_name(), "erp");
+        assert_eq!(DataSource::Erp.display_name(), "ERP");
+        assert_eq!(DataSource::Backup.log_name(), "backup");
+        assert_eq!(DataSource::Backup.display_name(), "Backup");
+    }
+
+    #[test]
+    fn source_plan_initial_and_erp_ok() {
+        let mut plan = SourcePlan::default();
+        assert_eq!(plan, SourcePlan::new());
+        assert!(plan.should_try_erp_first(NOW));
+        assert_eq!(plan.last_source(), None);
+        assert_eq!(plan.last_backup_at(), None);
+
+        plan.on_erp_ok(NOW);
+        assert!(plan.should_try_erp_first(NOW));
+        assert_eq!(plan.last_source(), Some((DataSource::Erp, NOW)));
+        assert_eq!(plan.last_backup_at(), None);
+    }
+
+    #[test]
+    fn source_plan_session_expired_skips_erp_until_erp_ok() {
+        let mut plan = SourcePlan::new();
+        plan.on_erp_session_expired();
+
+        assert!(!plan.should_try_erp_first(NOW));
+        assert!(!plan.should_try_erp_first(NOW + ERP_OUTAGE_SKIP_S * 10));
+
+        // A Backup read records its timestamp without clearing session_expired.
+        plan.on_backup_ok(NOW + 5);
+        assert!(!plan.should_try_erp_first(NOW + 10));
+        assert_eq!(plan.last_source(), Some((DataSource::Backup, NOW + 5)));
+        assert_eq!(plan.last_backup_at(), Some(NOW + 5));
+
+        // A fresh ERP success restores ERP-first and preserves last_backup_at.
+        plan.on_erp_ok(NOW + 20);
+        assert!(plan.should_try_erp_first(NOW + 20));
+        assert_eq!(plan.last_source(), Some((DataSource::Erp, NOW + 20)));
+        assert_eq!(plan.last_backup_at(), Some(NOW + 5));
+    }
+
+    #[test]
+    fn source_plan_outage_skips_for_five_minutes_then_resumes() {
+        let mut plan = SourcePlan::new();
+        plan.on_erp_outage(NOW);
+
+        assert!(!plan.should_try_erp_first(NOW));
+        assert!(!plan.should_try_erp_first(NOW + ERP_OUTAGE_SKIP_S - 1));
+        assert!(plan.should_try_erp_first(NOW + ERP_OUTAGE_SKIP_S));
+        assert!(plan.should_try_erp_first(NOW + ERP_OUTAGE_SKIP_S + 1));
+
+        // on_erp_ok clears an active outage immediately.
+        plan.on_erp_outage(NOW + 1_000);
+        assert!(!plan.should_try_erp_first(NOW + 1_010));
+        plan.on_erp_ok(NOW + 1_010);
+        assert!(plan.should_try_erp_first(NOW + 1_010));
+    }
+
+    #[test]
+    fn source_plan_outage_saturates_at_i64_max() {
+        let mut plan = SourcePlan::new();
+        plan.on_erp_outage(i64::MAX);
+        assert!(!plan.should_try_erp_first(i64::MAX - 1));
+        assert!(plan.should_try_erp_first(i64::MAX));
+    }
+
+    #[test]
+    fn a_backwards_clock_jump_ends_the_outage_skip_and_last_use_never_rewinds() {
+        let mut plan = SourcePlan::new();
+        // Outage recorded while the clock ran a day ahead, then corrected:
+        // ERP must not stay skipped until that future time.
+        plan.on_erp_outage(NOW + 86_400);
+        assert!(plan.should_try_erp_first(NOW));
+        // A fresh outage at the corrected time skips as usual.
+        plan.on_erp_outage(NOW);
+        assert!(!plan.should_try_erp_first(NOW));
+        assert!(plan.should_try_erp_first(NOW + ERP_OUTAGE_SKIP_S));
+
+        plan.on_backup_ok(NOW + 100);
+        plan.on_erp_ok(NOW + 50);
+        assert_eq!(plan.last_source(), Some((DataSource::Backup, NOW + 100)));
+        plan.on_backup_ok(NOW + 60);
+        assert_eq!(plan.last_backup_at(), Some(NOW + 100));
+        // The stale-clock ERP success still cleared the outage above.
+        assert!(plan.should_try_erp_first(NOW + 60));
+    }
+
+    #[test]
+    fn source_plan_forget_resets_all_fields() {
+        let mut plan = SourcePlan::new();
+        plan.on_erp_session_expired();
+        plan.on_erp_outage(NOW);
+        plan.on_backup_ok(NOW + 10);
+
+        plan.forget();
+
+        assert_eq!(plan, SourcePlan::default());
+        assert!(plan.should_try_erp_first(NOW));
+        assert_eq!(plan.last_source(), None);
+        assert_eq!(plan.last_backup_at(), None);
+    }
+
+    #[test]
+    fn is_supported_spec_matches_exact_seven_specs() {
+        const SUPPORTED: [&str; 7] = [
+            "semesters",
+            "attendance",
+            "full_attendance",
+            "timetable",
+            "marks",
+            "exam_schedule",
+            "mentor",
+        ];
+        const UNSUPPORTED: [&str; 12] = [
+            "grades",
+            "academic_calendar",
+            "grade_details",
+            "grade_history",
+            "biometric",
+            "profile",
+            "general_outing",
+            "weekend_outing",
+            "vacation_outing",
+            "course_page_courses",
+            "course_page_classes",
+            "course_page_detail",
+        ];
+
+        for name in SUPPORTED {
+            assert!(is_supported_spec(name), "{name} should be supported");
+        }
+        for name in UNSUPPORTED {
+            assert!(!is_supported_spec(name), "{name} should not be supported");
+        }
+
+        // Every spec in page-proto must be accounted for in SUPPORTED or UNSUPPORTED.
+        for name in page_proto::spec::names() {
+            assert_eq!(
+                is_supported_spec(name),
+                SUPPORTED.contains(&name),
+                "unexpected support status for page-proto spec {name}"
+            );
+            assert!(
+                SUPPORTED.contains(&name) || UNSUPPORTED.contains(&name),
+                "spec {name} missing from test coverage"
+            );
+        }
+
+        assert!(!is_supported_spec(""));
+        assert!(!is_supported_spec("unknown"));
+        assert!(!is_supported_spec("ATTENDANCE"));
+    }
+
+    #[test]
+    fn is_fallback_eligible_covers_every_core_error_variant() {
+        let cases: [(CoreError, bool); 14] = [
+            (CoreError::Offline, true),
+            (
+                CoreError::ErpUnavailable {
+                    reason: "502 Bad Gateway".into(),
+                },
+                true,
+            ),
+            (
+                CoreError::Other {
+                    reason: "parse error".into(),
+                },
+                true,
+            ),
+            (CoreError::InvalidCredentials, false),
+            (
+                CoreError::OtpRequired {
+                    reason: "OTP sent".into(),
+                    issued_at: Some(1_700_000_000),
+                },
+                false,
+            ),
+            (
+                CoreError::OtpRejected {
+                    kind: OtpRejection::Wrong,
+                    reason: "Invalid OTP".into(),
+                },
+                false,
+            ),
+            (CoreError::NotSignedIn, false),
+            (CoreError::PasswordLocked, false),
+            (CoreError::SemesterNeeded, false),
+            (CoreError::ConsentDenied, false),
+            (CoreError::RegnoNotShared, false),
+            (
+                CoreError::NotInvited {
+                    reason: "invite only".into(),
+                },
+                false,
+            ),
+            (
+                CoreError::ForwardingOff {
+                    kind: ForwardingOffKind::NotSetUp,
+                    reason: "off".into(),
+                },
+                false,
+            ),
+            (
+                CoreError::FeaturePaused {
+                    scope: "page:attendance".into(),
+                    title: "Attendance refresh paused".into(),
+                    reason: "Update MITAOE Mate.".into(),
+                },
+                false,
+            ),
+        ];
+
+        for (error, expected) in cases {
+            assert_eq!(
+                is_fallback_eligible(&error),
+                expected,
+                "unexpected fallback eligibility for {error:?}"
+            );
+        }
+
+        // Verify live ErpError conversions map to the expected fallback decision.
+        assert!(is_fallback_eligible(&CoreError::from(
+            ErpError::NetworkError
+        )));
+        assert!(is_fallback_eligible(&CoreError::from(
+            ErpError::ErpUnavailable("timeout".into())
+        )));
+        assert!(is_fallback_eligible(&CoreError::from(
+            ErpError::ErpServerError("500".into())
+        )));
+        assert!(is_fallback_eligible(&CoreError::from(
+            ErpError::SessionExpired
+        )));
+        assert!(is_fallback_eligible(&CoreError::from(
+            ErpError::ParseError("unexpected html".into())
+        )));
+        assert!(!is_fallback_eligible(&CoreError::from(
+            ErpError::InvalidCredentials
+        )));
+        assert!(!is_fallback_eligible(&CoreError::from(
+            ErpError::OTPRequired("sent".into(), 1_700_000_000)
+        )));
+        assert!(!is_fallback_eligible(&CoreError::from(
+            ErpError::OtpExpired("expired".into())
+        )));
+    }
+}

@@ -4,7 +4,7 @@
 # The targets we build for: phones (64-bit and 32-bit Android, iPhone and
 # the Apple-silicon iOS simulator via scripts/build-rust-ios.sh), the
 # servers and CI (x86_64 Linux) and macOS laptops. Windows-only crates stay
-# out of the checks. wasm32 is deliberately absent: vmate-shared declares a
+# out of the checks. wasm32 is deliberately absent: mmate-shared declares a
 # wasm_js getrandom dep, but nothing builds wasm today, so checking it
 # would gate on a dead code path; add "wasm32-unknown-unknown" with the
 # first real wasm build.
@@ -30,10 +30,10 @@ yanked = "deny"
 unmaintained = "workspace"
 unsound = "workspace"
 ignore = [
-  # crypto-bigint 0.5 under p256 0.13 (vtop-proof), with no fixed 0.5 release (0.14 is still RC):
-  # vtop-proof uses P-256 only for a single-use ephemeral ECDHE scalar that is burned and revealed
-  # in plaintext after VTOP logout, never for any long-term secret. Drop when p256 0.14 stabilizes.
-  { id = "RUSTSEC-2026-0387", reason = "p256 0.13 in vtop-proof; single-use ephemeral scalar is intentionally revealed after logout" },
+  # crypto-bigint 0.5 under p256 0.13 (page-proof), with no fixed 0.5 release (0.14 is still RC):
+  # page-proof uses P-256 only for a single-use ephemeral ECDHE scalar that is burned and revealed
+  # in plaintext after ERP logout, never for any long-term secret. Drop when p256 0.14 stabilizes.
+  { id = "RUSTSEC-2026-0387", reason = "p256 0.13 in page-proof; single-use ephemeral scalar is intentionally revealed after logout" },
 ]
 
 [licenses]

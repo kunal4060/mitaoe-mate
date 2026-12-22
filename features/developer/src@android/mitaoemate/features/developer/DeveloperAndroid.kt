@@ -6,7 +6,7 @@ import android.content.pm.ApplicationInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
-import mitaoemate.data.VtopCookies
+import mitaoemate.data.ErpCookies
 import mitaoemate.observability.StateDump
 import mitaoemate.ui.ToastTone
 import mitaoemate.ui.showToast
@@ -41,7 +41,7 @@ private fun requestStateDump(context: Context) {
     }
 }
 
-internal actual fun clearWebViewCookies() = VtopCookies.clear()
+internal actual fun clearWebViewCookies() = ErpCookies.clear()
 
 @Composable
 internal actual fun isDebugBuild(): Boolean {

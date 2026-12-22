@@ -13,50 +13,50 @@ class DocsCookieTest {
 
     @Test
     fun `cookie is kept only for https on the ERP host`() {
-        assertEquals(cookie, erpCookieFor("https://mitaoe.mastersofterp.in/vtop/downloadPdf/1", cookie))
-        assertEquals(cookie, erpCookieFor("HTTPS://MITAOE.MASTERSOFTERP.IN:443/vtop/content", cookie))
-        assertEquals(cookie, erpCookieFor("https://mitaoe.mastersofterp.in./vtop/content", cookie))
+        assertEquals(cookie, erpCookieFor("https://mitaoe.mastersofterp.in/erp/downloadPdf/1", cookie))
+        assertEquals(cookie, erpCookieFor("HTTPS://MITAOE.MASTERSOFTERP.IN:443/erp/content", cookie))
+        assertEquals(cookie, erpCookieFor("https://mitaoe.mastersofterp.in./erp/content", cookie))
     }
 
     @Test
     fun `cookie is stripped for every other destination`() {
         val stripped = listOf(
-            "https://evil.example/vtop/downloadPdf/1",
-            // The legacy VIT-AP host must never receive the MITAOE session.
-            "https://vtop.vitap.ac.in/vtop/content",
-            "https://sub.mitaoe.mastersofterp.in/vtop/content",
-            "https://mitaoe.mastersofterp.in.evil.example/vtop/content",
-            "https://mitaoe.mastersofterp.in@evil.example/vtop/content",
-            "https://user@mitaoe.mastersofterp.in/vtop/content",
-            "https://mitaoe.mastersofterp.in:8443/vtop/content",
-            "http://mitaoe.mastersofterp.in/vtop/content",
-            "//mitaoe.mastersofterp.in/vtop/content",
-            "https:mitaoe.mastersofterp.in/vtop/content",
+            "https://evil.example/erp/downloadPdf/1",
+            // The legacy MITAOE host must never receive the MITAOE session.
+            "https://erp.mitaoe.ac.in/erp/content",
+            "https://sub.mitaoe.mastersofterp.in/erp/content",
+            "https://mitaoe.mastersofterp.in.evil.example/erp/content",
+            "https://mitaoe.mastersofterp.in@evil.example/erp/content",
+            "https://user@mitaoe.mastersofterp.in/erp/content",
+            "https://mitaoe.mastersofterp.in:8443/erp/content",
+            "http://mitaoe.mastersofterp.in/erp/content",
+            "//mitaoe.mastersofterp.in/erp/content",
+            "https:mitaoe.mastersofterp.in/erp/content",
             // Spaces/controls are stripped or trimmed by some URL parsers, not others:
             // the gate fails closed on a spelling it cannot judge exactly.
-            "https://mitaoe.mastersofterp.in/vtop/con tent",
-            "https://mitaoe.mastersofterp.in\t@evil.example/vtop/content",
-            " https://mitaoe.mastersofterp.in/vtop/content",
+            "https://mitaoe.mastersofterp.in/erp/con tent",
+            "https://mitaoe.mastersofterp.in\t@evil.example/erp/content",
+            " https://mitaoe.mastersofterp.in/erp/content",
             // A percent-encoded authority is judged by some parsers as the
             // decoded host; the gate fails closed instead of guessing.
-            "https://%6ditaoe.mastersofterp.in/vtop/content",
+            "https://%6ditaoe.mastersofterp.in/erp/content",
             "not a url",
             "",
         )
         stripped.forEach { assertNull(erpCookieFor(it, cookie), it) }
-        assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/vtop/content", ""))
+        assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/erp/content", ""))
         // A cookie value carrying a control character could split the header.
-        assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/vtop/content", "JSESSIONID=x\r\nInjected: y"))
-        assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/vtop/content", "JSESSIONID=x\u007f"))
+        assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/erp/content", "JSESSIONID=x\r\nInjected: y"))
+        assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/erp/content", "JSESSIONID=x\u007f"))
         // C1 controls are header controls too, in the cookie and in the URL.
-        assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/vtop/content", "JSESSIONID=x\u0085"))
-        assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/vtop/con\u0085tent", cookie))
+        assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/erp/content", "JSESSIONID=x\u0085"))
+        assertNull(erpCookieFor("https://mitaoe.mastersofterp.in/erp/con\u0085tent", cookie))
     }
 
     @Test
     fun `referer is latched to an ERP start and re-gated at every hop`() {
         val erp = "https://mitaoe.mastersofterp.in"
-        val referer = "$erp/vtop/content"
+        val referer = "$erp/erp/content"
         assertEquals(referer, erpRefererFor("$erp/download", "$erp/file.pdf", referer))
         // A hop off ERP — another host, a sibling, plain http — carries no referer.
         assertNull(erpRefererFor("$erp/download", "https://storage.example/file.pdf", referer))
@@ -67,13 +67,13 @@ class DocsCookieTest {
         assertNull(erpRefererFor("$erp/download", "$erp/file.pdf", null))
         // The referer itself must be ERP's: a foreign or header-splitting one never rides.
         assertNull(erpRefererFor("$erp/download", "$erp/file.pdf", "https://evil.example/page?token=1"))
-        assertNull(erpRefererFor("$erp/download", "$erp/file.pdf", "http://mitaoe.mastersofterp.in/vtop/content"))
-        assertNull(erpRefererFor("$erp/download", "$erp/file.pdf", "$erp/vtop/content\r\nInjected: y"))
+        assertNull(erpRefererFor("$erp/download", "$erp/file.pdf", "http://mitaoe.mastersofterp.in/erp/content"))
+        assertNull(erpRefererFor("$erp/download", "$erp/file.pdf", "$erp/erp/content\r\nInjected: y"))
         // The gate strips the query/fragment itself: ERP tokens live there, and
         // a caller that forgot to strip must not send them as a header.
         assertEquals(referer, erpRefererFor("$erp/download", "$erp/file.pdf", "$referer?token=1#frag"))
         // Userinfo in the referer is not ERP's spelling either.
-        assertNull(erpRefererFor("$erp/download", "$erp/file.pdf", "https://user@mitaoe.mastersofterp.in/vtop/content"))
+        assertNull(erpRefererFor("$erp/download", "$erp/file.pdf", "https://user@mitaoe.mastersofterp.in/erp/content"))
     }
 
     @Test
@@ -122,12 +122,12 @@ class DocsCookieTest {
     @Test
     fun `cookie does not survive a cross-host redirect`() {
         val (status, sent) = fetch(
-            "https://mitaoe.mastersofterp.in/vtop/downloadPdf/1",
-            mapOf("https://mitaoe.mastersofterp.in/vtop/downloadPdf/1" to DocHop(302, "https://storage.example/file.pdf")),
+            "https://mitaoe.mastersofterp.in/erp/downloadPdf/1",
+            mapOf("https://mitaoe.mastersofterp.in/erp/downloadPdf/1" to DocHop(302, "https://storage.example/file.pdf")),
         )
         assertEquals(200, status)
         assertEquals(
-            listOf("https://mitaoe.mastersofterp.in/vtop/downloadPdf/1" to cookie, "https://storage.example/file.pdf" to null),
+            listOf("https://mitaoe.mastersofterp.in/erp/downloadPdf/1" to cookie, "https://storage.example/file.pdf" to null),
             sent,
         )
     }
@@ -166,9 +166,9 @@ class DocsCookieTest {
     fun `a download starting off ERP never gains the cookie by redirecting onto it`() {
         val (_, sent) = fetch(
             "https://evil.example/start",
-            mapOf("https://evil.example/start" to DocHop(302, "https://mitaoe.mastersofterp.in/vtop/content")),
+            mapOf("https://evil.example/start" to DocHop(302, "https://mitaoe.mastersofterp.in/erp/content")),
         )
-        assertEquals(listOf("https://evil.example/start" to null, "https://mitaoe.mastersofterp.in/vtop/content" to null), sent)
+        assertEquals(listOf("https://evil.example/start" to null, "https://mitaoe.mastersofterp.in/erp/content" to null), sent)
     }
 
     @Test

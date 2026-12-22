@@ -365,10 +365,27 @@ fn labelled_term(visible: &str, key: &str) -> Option<String> {
             continue;
         }
         let rest = visible.get(after..).unwrap_or_default();
-        let trimmed = rest.trim_start();
+        // `|` is the tag boundary `text_only` leaves behind; an
+        // inline tag between label and colon (`Session</span> :`)
+        // is print furniture, exactly as the space it replaced was.
+        let trimmed = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '|');
         if let Some(value) = trimmed.strip_prefix([':', '=']) {
-            let end = value.find('|').unwrap_or(value.len());
-            let mut text = cell_text(value.get(..end).unwrap_or_default());
+            // The capture is the label's own text segment: it stops
+            // at the next tag boundary, so the following element's
+            // text (the course table's `Course Code` header after
+            // `<div>Session : DECEMBER 2026</div>`) can never pour
+            // into the term identity. Only blank segments are
+            // crossed, and only a few, for a value printed in a
+            // child element (`Session : <span>DECEMBER 2026</span>`);
+            // the first non-blank segment is the whole capture,
+            // digit or not.
+            let mut text = String::new();
+            for segment in value.split('|').take(4) {
+                text = cell_text(segment);
+                if !text.is_empty() {
+                    break;
+                }
+            }
             // `Session : 2025-26 Semester : Sem 5` in one text node:
             // the next label ends this value.
             let text_lower = text.to_ascii_lowercase();
@@ -431,8 +448,11 @@ fn slip_available(visible: &str) -> bool {
 }
 
 /// Printed text only: tags (and therefore every attribute value,
-/// session hrefs included) replaced by a space, quote-aware so a
-/// `>` inside an attribute cannot leak its tail as text.
+/// session hrefs included) replaced by a `|` boundary, quote-aware
+/// so a `>` inside an attribute cannot leak its tail as text. The
+/// boundary (not a space) is what lets `labelled_term` stop its
+/// capture at the next tag as documented; `slip_available`
+/// normalises it back to a space with all other punctuation.
 fn text_only(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut i = 0;
@@ -440,7 +460,7 @@ fn text_only(html: &str) -> String {
         match html.get(i..).and_then(|tail| tail.find('<')) {
             Some(rel) => {
                 out.push_str(html.get(i..i + rel).unwrap_or_default());
-                out.push(' ');
+                out.push('|');
                 i = tag_end(html, i + rel).map_or(html.len(), |end| end + 1);
             }
             None => {

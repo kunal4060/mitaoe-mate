@@ -10,7 +10,7 @@ class CalendarMarksTest {
     @Test
     fun everyMarkHasAPlainLabelWithNoLegacyExamNaming() {
         assertEquals("Exam", markLabel(CalendarMark.EXAM))
-        // The enum name is legacy VIT-AP terminology; the UI must not leak it.
+        // The enum name is legacy MITAOE terminology; the UI must not leak it.
         assertEquals("Lab exam", markLabel(CalendarMark.LAB_FAT))
         assertEquals("Holiday", markLabel(CalendarMark.HOLIDAY))
         assertEquals("Event", markLabel(CalendarMark.SPECIAL))

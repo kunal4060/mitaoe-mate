@@ -10,7 +10,7 @@ description = "Runtime-agnostic Convex WebSocket sync client over a caller-suppl
 base64 = { workspace = true }
 # Only channel::oneshot + FutureExt are used; default features would also
 # pull the executor (futures-executor + thread pool) into every build that
-# enables vmate-core/remote-server. Same shape as vmate-core's futures.
+# enables mmate-core/remote-server. Same shape as mmate-core's futures.
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

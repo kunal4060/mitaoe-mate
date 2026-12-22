@@ -107,17 +107,17 @@ jobs:
           boltffi --version 2>/dev/null | grep -Eq '(^|[^0-9.])0\.32\.1([^0-9.]|$)' \
             || cargo install boltffi_cli --version 0.32.1 --locked --force
       # Simulator + device slices, no full LTO (compile proof, not a
-      # release artefact); local-only, no VMATE_SERVER_URL baked in
+      # release artefact); local-only, no MMATE_SERVER_URL baked in
       # (build-rust-ios.sh unsets it).
       - name: Build Rust xcframework
         run: bash scripts/ci-annotate.sh rust-ios mise run rust-ios-dev -- --device
       - name: Verify xcframework slices
         run: |
           for slice in ios-arm64-simulator ios-arm64; do
-            test -f "rust/apple/VmateFfi.xcframework/$slice/libvmate_ffi.a" \
-              || { echo "VmateFfi.xcframework is missing the $slice slice" >&2; exit 1; }
+            test -f "rust/apple/MmateFfi.xcframework/$slice/libmmate_ffi.a" \
+              || { echo "MmateFfi.xcframework is missing the $slice slice" >&2; exit 1; }
           done
-          ls rust/apple/VmateFfi.xcframework
+          ls rust/apple/MmateFfi.xcframework
       # Same discovery guard as App Build: ./kotlin test silently runs
       # fewer tests when a test@ios file leaves the layout, and a manual
       # dispatch of this workflow alone must not go green on that.

@@ -43,8 +43,8 @@ Anyone claiming otherwise is guessing the captcha's shape. What can be
 prepared is the interface, the safety policy, the preprocessing
 pipeline, and the measurement protocol — all below.
 
-Vitap Mate auto-solves VTOP's captcha with an on-device model trained
-on VTOP samples. That model does not transfer: different generator,
+MITAOE Mate auto-solves ERP's captcha with an on-device model trained
+on ERP samples. That model does not transfer: different generator,
 different charset/noise. Only the *technique* (on-device, offline,
 student confirms) carries over.
 

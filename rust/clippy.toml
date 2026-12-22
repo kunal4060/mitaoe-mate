@@ -1,7 +1,7 @@
 # Clippy settings for the workspace's crates. Clippy reads only the nearest
 # clippy.toml, so the nine crates with their own file (erp-proto, public-proto,
-# vitian-proto, vmate-core, vmate-domain, vmate-shared, vtop-analytics,
-# vtop-proto, mmate-mcp — disallowed-types/methods lists) duplicate these two
+# backup-proto, mmate-core, mmate-domain, mmate-shared, erp-analytics,
+# page-proto, mmate-mcp — disallowed-types/methods lists) duplicate these two
 # lines there; keep all copies in sync. The other eight crates inherit this
 # file. The disallowed_* lints themselves are denied in Cargo.toml's
 # [workspace.lints.clippy].

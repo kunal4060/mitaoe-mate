@@ -41,7 +41,7 @@ internal fun UpdatePreviewDialog(
             listOf(
                 "Off (real server config)" to ConfigPreviewKind.OFF,
                 "Login paused" to ConfigPreviewKind.LOGIN_PAUSED,
-                "ERP notice banner" to ConfigPreviewKind.VTOP_NOTICE,
+                "ERP notice banner" to ConfigPreviewKind.ERP_NOTICE,
                 "Attendance parser paused" to ConfigPreviewKind.ATTENDANCE_PAUSED,
                 "Update available pill" to ConfigPreviewKind.UPDATE_PILL,
                 "Force update gate" to ConfigPreviewKind.FORCE_UPDATE,

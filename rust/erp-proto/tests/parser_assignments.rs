@@ -138,6 +138,10 @@ fn non_count_shapes_are_layout_drift_not_numbers() {
         "\u{ff13}",      // fullwidth digit three
         "\u{661}",       // Arabic-Indic digit one
         "&#51;",         // entity-encoded three is not decoded into a count
+        "&#x33;",        // hex entity-encoded three, same
+        "3&#48;",        // entity tail must not invent thirty
+        "&#32;3",        // entity-encoded padding is not padding
+        "&nbsp;3",       // ditto: only printed whitespace pads a count
         "&quot;3&quot;", // quoted three is not a count
         "3\u{7}",        // embedded control character
         "\u{1}3",        // leading control character

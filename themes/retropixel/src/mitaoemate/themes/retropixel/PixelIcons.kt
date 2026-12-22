@@ -19,7 +19,7 @@ internal object PixelIcons {
         "p_tt" to "timetable",
         "p_att" to "attendance",
         "p_more" to "more",
-        "erp" to "vtop",
+        "erp" to "erp",
     )
 
     private val cache = mutableMapOf<String, ImageVector>()
@@ -242,7 +242,7 @@ private val Glyphs: Map<String, String> = mapOf(
         .##############.
         ................
     """,
-    "vtop" to """
+    "erp" to """
         ................
         .....######.....
         ...##..##..##...

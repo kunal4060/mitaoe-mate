@@ -17,7 +17,7 @@ import mitaoemate.features.notices.noticesFeature
 import mitaoemate.features.od.odFeature
 import mitaoemate.features.profile.profileFeature
 import mitaoemate.features.timetable.timetableFeature
-import mitaoemate.features.vtop.vtopFeature
+import mitaoemate.features.erp.erpFeature
 import mitaoemate.features.wrapped.wrappedFeature
 import mitaoemate.features.write.writeFeature
 import mitaoemate.ui.DEVELOPER
@@ -44,12 +44,12 @@ val featureGroups: List<Pair<String, List<Feature>>> = listOf(
 // with no screen/Feature yet (and linking permission unconfirmed), so it
 // deliberately has no route or group here until a screen exists.
 
-// vtopFeature (in-app ERP browser) is deliberately in NO group: it must not
+// erpFeature (in-app ERP browser) is deliberately in NO group: it must not
 // appear in More or in tabChoices (fullScreen already excludes it there)
 // until real ERP login lands. It stays registered so its route resolves
 // through the available() gate below (hidden for the demo account) instead
 // of falling through to an ungated screen.
-val features: List<Feature> = featureGroups.flatMap { it.second } + wrappedFeature + vtopFeature
+val features: List<Feature> = featureGroups.flatMap { it.second } + wrappedFeature + erpFeature
 
 /** Developer-only built-ins: internal navigation only, never a tab or an external open (below). */
 val developerBuiltIns: List<Feature> = listOf(
@@ -70,7 +70,7 @@ val builtIns: List<Feature> = listOf(
 val developerFeatureIds: Set<String> = developerBuiltIns.mapTo(mutableSetOf()) { it.id } + DEVELOPER
 
 /** Needs a real ERP session: hidden for the demo account. */
-val notInDemo = setOf(vtopFeature.id)
+val notInDemo = setOf(erpFeature.id)
 
 /**
  * Fail closed in this demo-only build: no legitimate non-demo session exists here (App
@@ -115,7 +115,7 @@ private val externallyOpenableIds = setOf(
  * [externallyOpenableIds] may be opened that way; developer screens such as the Inspector
  * are reached by internal navigation in a debuggable build, never from outside. The
  * developer/[notInDemo]/full-screen refusals stay as a second gate, so an id added to the
- * set above still cannot open the hidden in-app ERP browser ([vtopFeature], in no group and
+ * set above still cannot open the hidden in-app ERP browser ([erpFeature], in no group and
  * in [notInDemo] until real ERP login lands) or Wrapped if either is ever listed there by
  * mistake; revisit when ERP login makes the browser a listed feature.
  */

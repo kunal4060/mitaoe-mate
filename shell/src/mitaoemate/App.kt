@@ -133,7 +133,7 @@ fun App() {
     }
     // A refused open (no browser) must say so: the sheet that offered this
     // has already closed, so a silent false reads as a dead tap.
-    val openVtop = {
+    val openErp = {
         if (!Platform.actions.openUrl("https://mitaoe.mastersofterp.in")) {
             showToast("Couldn't open the ERP site", "No browser could open it. Try again.", tone = ToastTone.Error)
         }
@@ -296,9 +296,9 @@ fun App() {
                         openNotice = null
                         host.openUpdateUrl(url)
                     },
-                    onOpenVtop = {
+                    onOpenErp = {
                         openNotice = null
-                        openVtop()
+                        openErp()
                     },
                     onDismissNotice = if (notice.dismissible) {
                         {
@@ -323,10 +323,10 @@ fun App() {
                         openPaused = null
                         host.openUpdateUrl(url)
                     },
-                    onOpenVtop = if (paused.isVtopScope) {
+                    onOpenErp = if (paused.isErpScope) {
                         {
                             openPaused = null
-                            openVtop()
+                            openErp()
                         }
                     } else {
                         null

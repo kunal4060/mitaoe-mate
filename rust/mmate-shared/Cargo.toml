@@ -1,0 +1,31 @@
+[package]
+name = "mmate-shared"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Formats shared by the app and the legacy engine (edge Worker keeps a TypeScript copy): no I/O, builds for native and wasm; backend use pending MITAOE decision"
+
+[dependencies]
+aes-gcm = { workspace = true }
+base64 = { workspace = true }
+ed25519-dalek = "3"
+hex = { workspace = true }
+getrandom = { workspace = true }
+hkdf = "0.13"
+serde = { workspace = true }
+sha2 = { workspace = true }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+# wasm_js is only for wasm32-unknown-unknown (the web): enabling it for
+# every wasm32 target breaks the WASI/Emscripten builds, which have their
+# own getrandom backends (getrandom's README warns libraries off exactly
+# the unqualified form).
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+
+[lints]
+workspace = true

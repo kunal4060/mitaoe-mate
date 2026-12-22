@@ -539,7 +539,7 @@ pub fn check_identifier(raw: &str) -> IdentifierCheck {
 }
 
 /// The only normalisation ever applied to an identifier: trim.
-/// Case is preserved verbatim — upper-casing (as the copied VTOP code
+/// Case is preserved verbatim — upper-casing (as the copied ERP code
 /// does) breaks case-sensitive IDs.
 pub fn normalise_identifier(raw: &str) -> &str {
     raw.trim()
@@ -862,7 +862,7 @@ mod tests {
             check_identifier("MOCK\u{200b}0001"),
             IdentifierCheck::ContainsWhitespace
         );
-        // Case preserved: never upper-cased like the copied VTOP code.
+        // Case preserved: never upper-cased like the copied ERP code.
         assert_eq!(normalise_identifier("  MockId42 "), "MockId42");
     }
 }

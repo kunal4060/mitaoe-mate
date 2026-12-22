@@ -1,0 +1,40 @@
+[package]
+name = "mmate-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "BoltFFI shell for mitaoe-mate over mmate-core, mmate-domain and erp-analytics"
+
+[lib]
+name = "mmate_ffi"
+crate-type = ["staticlib"]
+
+[features]
+# Local-only by default: the legacy ERP account proof is NOT linked into the
+# app build. It compiles only when explicitly requested (`proof`, or via
+# `remote-server` below), pending Kunal's D1 delete-vs-freeze decision.
+default = []
+# Legacy MITAOE Mate account proof via Burn-After-Proving TLS 1.2 against the
+# MITAOE ERP host. Off by default; never enable for MITAOE builds.
+proof = ["mmate-core/proof"]
+# Frozen server credential-custody surface (handover/consent/keys/server vault):
+# off by default (local-only, RED-TEAM-2 P0-2), pending D1 delete-vs-freeze.
+remote-server = ["mmate-core/remote-server", "mmate-domain/remote-server"]
+
+[dependencies]
+mmate-core = { path = "../mmate-core", default-features = false }
+mmate-domain = { path = "../mmate-domain", features = ["ffi"] }
+erp-analytics = { path = "../erp-analytics", features = ["ffi"] }
+# No tokio: async exports run on the futures Kotlin polls.
+boltffi = { workspace = true }
+# BoltFFI's foreign async traits (NetPort) need it.
+async-trait = { workspace = true }
+# For FutureExt::catch_unwind on async FFI exports.
+futures = { version = "0.3", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_log-sys = "0.3"
+
+[lints]
+workspace = true

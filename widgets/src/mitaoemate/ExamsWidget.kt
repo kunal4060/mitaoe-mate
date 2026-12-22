@@ -186,8 +186,8 @@ object ExamsWidget : GlanceAppWidget() {
     private fun Widget(schedule: Schedule?, renderDay: Int, renderMinute: Int, renderMs: Long) {
         val age = schedule?.let { dataAge(it.updatedAtMs, renderMs) }
         // Drop papers already finished at render time; the countdown is from the render day.
-        val papers = schedule?.let { papersAheadAt(it.papers, renderDay, renderMinute) }
-        val next = papers?.firstOrNull()
+        val papers = schedule?.let { papersAheadAt(it.papers, renderDay, renderMinute) }.orEmpty()
+        val next = papers.firstOrNull()
         if (next == null) {
             WidgetMessage("exams", "widget_calendar", if (schedule == null) "Open MITAOE Mate to load your exams" else widgetDemoLabel(schedule?.demo == true, "No exams coming up"), age)
             return

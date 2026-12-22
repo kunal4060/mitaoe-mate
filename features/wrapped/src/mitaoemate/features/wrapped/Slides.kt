@@ -477,11 +477,11 @@ internal fun genericExamLabel(text: String): String = text
     .replace(Regex("""\bFATs\b"""), "final exams")
     .replace(Regex("""\bFAT\b"""), "final exam")
     // Case-insensitive where the term cannot be an ordinary word: a drifted
-    // lowercase "s-grade"/"vtop" repeated the upstream vocabulary as MITAOE's.
+    // lowercase "s-grade"/"erp" repeated the upstream vocabulary as MITAOE's.
     .replace(Regex("""(?i)\bFFCS\b"""), "timetable")
     .replace(Regex("""(?i)\bS[- ]grades\b"""), "top grades")
     .replace(Regex("""(?i)\bS[- ]grade\b"""), "top grade")
-    .replace(Regex("""(?i)\bVTOP\b"""), "ERP")
+    .replace(Regex("""(?i)\bERP\b"""), "ERP")
     // Early means starting before 9:00 (classes.rs EARLY_BEFORE), not at 8:00 sharp.
     .replace("8 AM classes", "before-9 classes")
     .replace("8 AM timetable-Regret", "Early-start timetable-regret")

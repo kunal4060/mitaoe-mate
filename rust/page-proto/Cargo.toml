@@ -1,0 +1,21 @@
+[package]
+name = "page-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Legacy MITAOE Mate reference, to be replaced by erp-proto for MITAOE: ERP without I/O: parsers, types, inputs and request/response shapes"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+urlencoding = "2"
+httpdate = { workspace = true }
+# Only for the CAPTCHA decoder's pixel-parity test against today's decoder.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+[lints]
+workspace = true

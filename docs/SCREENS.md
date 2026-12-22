@@ -9,7 +9,7 @@
 > with no payment surface; the app is phone-only with no server.
 >
 
-Audit of the copied Vitap Mate shell + feature screens, mapped to the
+Audit of the copied MITAOE Mate shell + feature screens, mapped to the
 **recon-verified MasterSoft ERP** (21 Dec 2026; no credentials/login/real
 data in this doc). Real menu (labels verbatim — discovery matches these
 strings, so abbreviations here would resolve to nothing) — Academic:
@@ -35,7 +35,7 @@ post-v1 package Q; library OPAC is IP-only HTTP and is **not embedded**.
 Scope
 (Kunal): all ERP data into the app — except payment. Writes read-first,
 write-later with two-step confirm. **No payment in app (21 Dec 2026,
-like Vitap Mate): no Online Payment flows, no HDFC gateway, no pay
+like MITAOE Mate): no Online Payment flows, no HDFC gateway, no pay
 button, no payment WebView; fees are read-only display + due-date
 reminders only** (PLAN §4d). Fields
 still marked **UNVERIFIED** are genuinely unknown (SGPA/scale, IA/MSE/ESE
@@ -47,7 +47,7 @@ scheme, identifier name, assignment detail, feedback form).
 |---|---|---|
 | `shell/src/mitaoemate/` | 19 Kotlin files, ~4.6k lines (round-4 recount; parallel work lands hourly) | Registries, nav, More hub, inbox, onboarding, updates |
 | `features/` | 19 modules (17 copied at audit; outing/biometric dropped, fees/notices/od/admitcard added), ~254 Kotlin files incl. tests (189 in `src`) at round-4 recount | See decision table |
-| Registered `Feature`s | 15 | `shell/.../Features.kt`: 13 in More groups (incl. `admit-card` as its own tile) + `wrapped` and `vtop`/ERP (both full-screen, in no group; `vtop` unavailable in the demo-only build) |
+| Registered `Feature`s | 15 | `shell/.../Features.kt`: 13 in More groups (incl. `admit-card` as its own tile) + `wrapped` and `erp`/ERP (both full-screen, in no group; `erp` unavailable in the demo-only build) |
 | Non-registry modules | 4 | `account`, `developer`, `login`, `settings` (reached via shell routes, not More tiles) |
 | Theme packs | 8 registered in `Themes.kt` | Expressive + 6 copied packs (liquidglass, retropixel, holiday, notebook, nothing, cyberpunk) + BuiltInExtras |
 
@@ -163,7 +163,7 @@ Drop Wrapped card + Connected apps row. Pinnable tabs add only the
 not-yet-registered ones: placement, hostel-fees, assignments, holidays,
 mentor, grievance, feedback (+ public six post-v1) — od, fees and
 notices are already pinnable today (above). The ERP tile joins Tools
-only once real ERP login lands; in the demo-only build `vtop` stays in
+only once real ERP login lands; in the demo-only build `erp` stays in
 no group and unavailable, as `Features.kt` deliberately has it. No library
 tile (OPAC not embedded, PLAN P11); mess/transport tiles are the public
 #30/#33 only, never ERP tiles.
@@ -174,8 +174,8 @@ Actual today: `more`, `settings` (+ settings pages incl. insights, Tabs,
 Theme Studio), `inbox`, `updates`, `account`,
 `developer`/`inspector`/`activity`/`activity_history`/`sync_history`
 (debuggable-gated dev), feature screens + details, `ComingSoon` fallback.
-Already gone: `vitian_backup`, `connected_apps`, `connection`. Rename later (ids are routes/settings keys/log src, so rename
-in one deliberate pass with the Rust core, not piecemeal): `vtop` → `erp`.
+Already gone: `backup_backup`, `connected_apps`, `connection`. Rename later (ids are routes/settings keys/log src, so rename
+in one deliberate pass with the Rust core, not piecemeal): `erp` → `erp`.
 
 ## Feature decisions
 
@@ -192,7 +192,7 @@ in one deliberate pass with the Rust core, not piecemeal): `vtop` → `erp`.
 | 9 | biometric | `biometric` / Biometric | **Drop (permanent)** | No punch feed in ERP |
 | 10 | docs | `docs` / Docs (+ `mess`) | **Adapt** (upstream mess: drop permanent) | Notice attachments, admit card, registration slip; public mess menu is new #30, not this module |
 | 11 | profile | `profile` / Profile | **Adapt** | Complete Detail tabs incl. Disciplinary; identifier UNVERIFIED |
-| 12 | vtop | `vtop` / ERP | **Adapt** | WebView escape hatch, **non-payment only** — never navigates to Online Payment pages (PLAN §4d) |
+| 12 | erp | `erp` / ERP | **Adapt** | WebView escape hatch, **non-payment only** — never navigates to Online Payment pages (PLAN §4d) |
 | 13 | wrapped | `wrapped` / Wrapped | **Drop** (defer) | Revisit after a real semester of data |
 | 14 | account | — (route `account`) | **Drop (target)** | Today: demo-only explainer + sign-out, no credential fields; module removed in Phase 1, sign-out/saved-login editing in Settings (PLAN §2b, ARCHITECTURE §8.2) |
 | 15 | login | — (signed-out flow) | **Adapt (done, demo-only)** | Today: demo entry + Open-ERP link only, ERP login hard-disabled; captcha UX lands with erp-client |
@@ -318,16 +318,16 @@ pass). No public faculty directory or class timetable exists
 (**verified**) — profile/timetable data is ERP-only. Mentor is its own
 screen (#24), not a profile tab; no mentor messaging assumed.
 
-**vtop — adapt to ERP.** Full-screen webview, session-shared, page-spec
+**erp — adapt to ERP.** Full-screen webview, session-shared, page-spec
 navigation (session-encrypted paths resolved in-session, never stored).
 Escape hatch for anything unparsed **except payment**: it is not a
 payment surface, no screen deep-links it to the Online Payment /
 Online Payment Hostel pages, and there is no pay button anywhere to
-route here (Kunal, 21 Dec 2026, like Vitap Mate; PLAN §4d). It also
+route here (Kunal, 21 Dec 2026, like MITAOE Mate; PLAN §4d). It also
 **actively blocks** manual navigation to payment pages/actions
-(`VtopPaymentGuard.kt` — answered in code, see Open questions); the
+(`ErpPaymentGuard.kt` — answered in code, see Open questions); the
 app itself never navigates there. Rename id
-`vtop` → `erp` in the coordinated pass; hidden in demo (`notInDemo`).
+`erp` → `erp` in the coordinated pass; hidden in demo (`notInDemo`).
 
 **wrapped — drop for v1, defer.** Full-screen semester story (~3.8k lines)
 built on CAT/FAT/OD/mess/biometric slides. Remove More card + route from
@@ -337,7 +337,7 @@ revived then; do not ship it on mock data.
 
 **account — drop (target); demo-only today.** Today it is a demo-only
 explainer + sign-out (clears offline data); there is no saved-login
-editing, password-manager handover or `RegnoSheet`. VITian backup /
+editing, password-manager handover or `RegnoSheet`. Backup backup /
 connected apps / connection routes are gone. The module is removed in
 Phase 1 (PLAN §2b); sign-out and any saved-login editing live in
 Settings, identifier label still **verify**.
@@ -346,13 +346,13 @@ Settings, identifier label still **verify**.
 Open-ERP link and demo-only disclaimer; **no username/password form**
 (ERP login hard-disabled until the clean erp-client with manual captcha
 lands). OTP/Gmail/invite machinery is not in this screen. Error copy
-names ERP/MasterSoft, never VTOP.
+names ERP/MasterSoft, never ERP.
 
 **settings — adapt.** Keep appearance, tabs editor, insights toggle,
 download folder, profile header. Theme Studio/theme packs are post-v1
 (PLAN §2a) and background sync + live/promoted updates stay gated on
 measured session lifetime (PLAN E23) — their rows must not promise
-background behaviour before that gate passes. Drop rows: VITian backup, OTP autofill (unless login recon revives
+background behaviour before that gate passes. Drop rows: Backup backup, OTP autofill (unless login recon revives
 it), mess-related tab options. Semester setting stays if ERP is
 semester-scoped (**verify**).
 
@@ -368,14 +368,14 @@ ids are refused at the external-open boundary.
 |---|---|---|
 | `Shell.kt` pager + overlay nav | Keep | Remove `MessOrExams` refresh loop |
 | `NavBar.kt` / floating pill | Keep | Scrub, hide-on-push unchanged |
-| `Page.kt` / `TabBar.kt` header | Keep | Avatar dot logic loses VITian-expired state |
+| `Page.kt` / `TabBar.kt` header | Keep | Avatar dot logic loses Backup-expired state |
 | `MoreScreen.kt` | Adapt | Actual groups above; Wrapped card still present today, Connected-apps row gone |
 | `Inbox.kt` (Changes) | Adapt | Change kinds below |
 | `Onboarding.kt` | Adapt | Drop OTP-autofill + backup-session groups unless revived |
 | `FetchAll.kt` | Keep, guarded | "Refresh all" is user-initiated, serialised, cache-TTL-aware and bound by the auth-safety hard rules (PLAN §5: no retry on invalid-credentials/captcha failure, backoff + circuit breaker) — never a background or pull-to-refresh login storm; OTP status line only if OTP exists |
-| `UpdatesScreen.kt` (About) | Adapt | Credits keep Vitap Mate attribution (MIT); links to MITAOE repo |
+| `UpdatesScreen.kt` (About) | Adapt | Credits keep MITAOE Mate attribution (MIT); links to MITAOE repo |
 | `UpdatePill/UpdateRequired` | Keep | Generic |
-| `VitianExpiredPrompt.kt` | Drop — already gone | With VITian backup |
+| `BackupExpiredPrompt.kt` | Drop — already gone | With Backup backup |
 | `WrappedCard.kt` | Drop for v1 — still present today | With wrapped |
 | `MessOrExams.kt` | Drop — already gone | With mess |
 | `ComingSoon.kt` | Keep | Fallback for unbuilt routes during rollout |
@@ -399,8 +399,8 @@ enumerates `ChangeKind` values, or the `else`s removed first.
 
 ## Terminology mapping (VIT → MITAOE)
 
-Rule: user-visible strings use MITAOE terms; internal ids (`vtop`, `regno`,
-`vitian_*` routes/log tags) rename in one coordinated pass with core/Rust so
+Rule: user-visible strings use MITAOE terms; internal ids (`erp`, `regno`,
+`backup_*` routes/log tags) rename in one coordinated pass with core/Rust so
 settings keys and saved routes migrate deliberately, not by find-replace.
 
 | VIT term | Where it lives today | MITAOE term / action |
@@ -414,8 +414,8 @@ settings keys and saved routes migrate deliberately, not by find-replace.
 | Mess / library / transport | docs mess, `MessOrExams` | **Drop permanent as ERP features — no ERP module.** Public: Mess Menu #30 (currency-checked), Transport #33 (PMPML); library OPAC not embedded (IP-only HTTP) |
 | Biometric (gate punches) | biometric feature | Drop |
 | Wrapped | wrapped feature, More card | Drop v1; "Semester wrapped" if revived |
-| VTOP | vtop feature (label already "ERP"), login/account copy, `vtop.vitap.ac.in` link | **ERP** / MasterSoft ERP; host `mitaoe.mastersofterp.in` |
-| VITian backup session | account, settings, onboarding, shell prompt | Drop (local-only build) |
+| ERP | erp feature (label already "ERP"), login/account copy, `erp.mitaoe.ac.in` link | **ERP** / MasterSoft ERP; host `mitaoe.mastersofterp.in` |
+| Backup backup session | account, settings, onboarding, shell prompt | Drop (local-only build) |
 | Mentor + cabin + messages | profile mentor tab | Mentor-Mentee tab → Mentor screen #24, read as printed; no cabin/messages assumed |
 | Slot / section / venue | timetable, exams | Slot + CCode (timetable code-only, no faculty/room); Exam TT Slot/CCode/Course/Sem/Reg-Backlog |
 | Credits, GPA/CGPA | grades, planner | Credits from Course Registered; SGPA/scale UNVERIFIED (Result empty) |
@@ -426,9 +426,9 @@ settings keys and saved routes migrate deliberately, not by find-replace.
 | Invite gate / demo | login | Demo stays (mock data, labelled); invite gate never carried over (PLAN §7/F23) |
 
 Term sweep scale (word-boundary hits, `shell/src` + `features/*/src`,
-round-4 recount): vtop 59, wrapped 80, mentor 31, OD/od 97, FAT 24,
-mess 8, outing 9, biometric 3, vitian 2, regno 3, CAT 15. (Audit-time
-figures were outing 97, vitian 81, mess 63, regno 27.) `Debarred`
+round-4 recount): erp 59, wrapped 80, mentor 31, OD/od 97, FAT 24,
+mess 8, outing 9, biometric 3, backup 2, regno 3, CAT 15. (Audit-time
+figures were outing 97, backup 81, mess 63, regno 27.) `Debarred`
 standing/copy also still exists in attendance despite the no-debarred-copy
 rule above — remove or source it. Most residue dies with dropped
 features; the rest is copy edits inside adapted screens.
@@ -447,7 +447,7 @@ where listed) with skeleton-then-cache loading like existing screens.
 
 Purpose: what is due, what is paid — **read-only display + due-date
 reminders only**. No pay button, no "pay on ERP" link, no payment
-WebView (Kunal, 21 Dec 2026, like Vitap Mate; PLAN §4d). Source is the
+WebView (Kunal, 21 Dec 2026, like MITAOE Mate; PLAN §4d). Source is the
 Fees Details tab; the Online Payment page is OUT OF SCOPE — not
 parsed, not navigated to.
 
@@ -742,8 +742,8 @@ calculator and weight-bar bugs hide in inconsistent fixtures.
    feedback → registrations, each two-step confirm + read-back (PLAN §4d).
    Payment is not a phase: no payment in app, ever, unless Kunal
    explicitly reverses the 21 Dec 2026 decision.
-5. **Coordinated rename pass** with core/Rust: `vtop`→`erp`, identifier
-   label once sourced, drop `vitian_*`/`outing`/`mess` ids, inbox kinds
+5. **Coordinated rename pass** with core/Rust: `erp`→`erp`, identifier
+   label once sourced, drop `backup_*`/`outing`/`mess` ids, inbox kinds
    finalised (add NOTICES, FEES, OD, PLACEMENT, GRIEVANCE — HOSTEL_FEES
    only once its read source is verified; drop OUTING/FILES, relabel
    GRADES→Results).
@@ -774,15 +774,15 @@ calculator and weight-bar bugs hide in inconsistent fixtures.
   the fees screen carry even a generic "open ERP portal" link — not a
   pay link — or nothing at all? Built today: nothing. (3) **Answered in
   code:** the Open ERP WebView actively blocks manual navigation to
-  payment pages/actions (`VtopPaymentGuard.kt`), beyond merely never
+  payment pages/actions (`ErpPaymentGuard.kt`), beyond merely never
   navigating there itself.
 
 ## Changed in this audit
 
 - `docs/SCREENS.md` (this file).
 - `shell/src/mitaoemate/App.kt`: notice/paused sheet "open ERP" link pointed
-  at `https://vtop.vitap.ac.in`; now `https://mitaoe.mastersofterp.in`
-  (host from README). Variable names (`openVtop`, `onOpenVtop`) untouched —
+  at `https://erp.mitaoe.ac.in`; now `https://mitaoe.mastersofterp.in`
+  (host from README). Variable names (`openErp`, `onOpenErp`) untouched —
   they rename in the coordinated pass.
 
 - Loop 2 (ERP recon, 21 Dec 2026): this file mapped to the real MasterSoft
@@ -810,7 +810,7 @@ calculator and weight-bar bugs hide in inconsistent fixtures.
   link, no guessed YourDost URL; hostel reference 4 blocks/386 seats;
   Electronics & Computer branch (2026 intake 120) in branch lists.
 - No-payment decision (Kunal, 21 Dec 2026): **no payment in app (like
-  Vitap Mate); fees read-only only.** Fees/Hostel Fees screens are
+  MITAOE Mate); fees read-only only.** Fees/Hostel Fees screens are
   display + due-date reminders with no pay button and no pay/portal
   link; the ERP WebView is a non-payment escape hatch; Online Payment /
   Online Payment Hostel pages are OUT OF SCOPE (not parsed, not

@@ -29,13 +29,13 @@ import mitaoemate.ui.nums
  *
  * Exact FFI gap (22 Dec 2026): the bridge record exists in Rust —
  * `ErpAttendance` / `ErpAttendanceCourse` in
- * `rust/vmate-core/src/erp_bridge.rs`, carrying the ERP summary
+ * `rust/mmate-core/src/erp_bridge.rs`, carrying the ERP summary
  * boxes verbatim (`summary_total` / `summary_present` /
  * `summary_absent` / `summary_od` / `summary_percent`,
  * `summary_matches_courses`) and per-course `classes_absent` /
  * `classes_od: Option<u32>` — but it stops there. Unlike
  * `ErpFees` / `ErpNotices` it has not moved to
- * `rust/vmate-domain/src/erp_pages.rs`, has no
+ * `rust/mmate-domain/src/erp_pages.rs`, has no
  * `#[cfg_attr(feature = "ffi", boltffi::data)]`, no
  * `PageId` / `PageContent` variant, no watch row, and therefore no
  * generated Kotlin type. What Kotlin has today is the legacy
@@ -58,7 +58,7 @@ import mitaoemate.ui.nums
  * across subjects), while Shape B prints `Total OD` per subject,
  * where a printed 0 is a real zero and reads "0".
  *
- * When the FFI increment lands (record moved to vmate-domain,
+ * When the FFI increment lands (record moved to mmate-domain,
  * boltffi data, PageId/PageContent variant, watch row reading
  * bridge cache envelopes, bindings regen), only the seam's source
  * changes: the generated record feeds [AttendanceBridgeRecord]

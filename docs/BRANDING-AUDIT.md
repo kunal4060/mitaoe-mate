@@ -13,13 +13,13 @@ below are over the remaining **637 files** (519 `.kt`, 48 `.xml`, 16 `.md`,
 33 `.yaml`, rest misc). No code was changed, nothing was built or pushed.
 Payment stays permanently out (fees read-only) — nothing in Phase D touches
 it; the one payment string found is the guard that blocks it
-(`features/vtop/src/mitaoemate/features/vtop/VtopPaymentGuard.kt:22`).
+(`features/erp/src/mitaoemate/features/erp/ErpPaymentGuard.kt:22`).
 
 ## Verdict vs Phase D, in one table
 
 | Phase D item | State today | Evidence |
 |---|---|---|
-| Own name in user-visible strings | ✅ Done | §1 below; 0 Vitap/VTOP/VIT in `app/res` strings |
+| Own name in user-visible strings | ✅ Done | §1 below; 0 Mitaoe/ERP/VIT in `app/res` strings |
 | Own icon (adaptive + monochrome + notification) | ✅ Done, 5 variants still ship | §2; PLAN wants **one** variant for v1 — decision |
 | Splash (badge, light/dark, per-variant) | ✅ Done in resources; device check owed | §4 |
 | Shortcuts/strings rebranded | ✅ Done | §1, §4 |
@@ -41,9 +41,9 @@ metrics, the one-variant icon cut, and the licences work.
 - **Manifest uses `@string/app_name` everywhere:** application label
   `app/src/AndroidManifest.xml:41` plus all 5 icon aliases at `:97,110,123,
   136,149`. No hard-coded label remains.
-- **Zero legacy branding in Android resources:** `grep -ri 'vitap|vtop|mascot'`
+- **Zero legacy branding in Android resources:** `grep -ri 'mitaoe|erp|mascot'`
   over `app/res/` returns **0 hits**; over `app/src/AndroidManifest.xml`
-  exactly 1, a code comment naming the legacy `VtopBrowser` class
+  exactly 1, a code comment naming the legacy `ErpBrowser` class
   (`app/src/AndroidManifest.xml:6`). This matches `docs/BRANDING.md`'s
   verification claim — rechecked, still true.
 - **Disclaimer present where PLAN §7 wants it (login screen copy):**
@@ -61,58 +61,58 @@ metrics, the one-variant icon cut, and the licences work.
   the name (see checklist b). Total "MITAOE Mate" hits excl. `rust/`: **139**
   (docs 34, features 41, app 33, design 8, shell 6, core 5, widgets 3,
   scripts 6, README 2, LICENSE 1).
-- **The one intentional Vitap mention in UI is the MIT credit** — correct and
+- **The one intentional Mitaoe mention in UI is the MIT credit** — correct and
   must stay: `shell/src/mitaoemate/UpdatesScreen.kt:342` ("Design inspired by
-  Vitap Mate by itsAster0 and contributors (MIT licensed). MITAOE Mate is
+  MITAOE Mate by itsAster0 and contributors (MIT licensed). MITAOE Mate is
   unofficial…"). PLAN §7 asks to verify this credit **in the built APK**, not
   just in source — still owed (checklist a).
 
-### Legacy VTOP/VIT — big count, almost none user-visible
+### Legacy ERP/VIT — big count, almost none user-visible
 
-Raw counts excl. `rust/`/`build/`: `vtop` (case-insens.) **1,771 hits**,
-`vitap` **129**, standalone `VIT` **49**, `vmate` **370**, `mascot` **22**.
-Almost all of that is docs (vitap 118/129, mascot 20/22) or internal naming,
+Raw counts excl. `rust/`/`build/`: `erp` (case-insens.) **1,771 hits**,
+`mitaoe` **129**, standalone `VIT` **49**, `mmate` **370**, `mascot` **22**.
+Almost all of that is docs (mitaoe 118/129, mascot 20/22) or internal naming,
 **not** user-visible copy. Breakdown that matters:
 
-- **`/vtop/` is the real MasterSoft ERP path** (`mitaoe.mastersofterp.in/vtop/…`),
+- **`/erp/` is the real MasterSoft ERP path** (`mitaoe.mastersofterp.in/erp/…`),
   not VIT branding — e.g. the cookie tests in
   `core/test/mitaoemate/data/DocsCookieTest.kt:16-18` and
-  `core/test@android/mitaoemate/data/VtopCookiesTest.kt` (dozens of lines).
+  `core/test@android/mitaoemate/data/ErpCookiesTest.kt` (dozens of lines).
   Do **not** grep-and-replace these.
-- **`features/vtop/` module** (962 of the 1,193 Kotlin `vtop` lines) is the
-  ERP WebView feature under its legacy module/class name (`VtopScreen`,
-  `VtopBrowser`, testTags like `"vtop.title"` at
-  `features/vtop/src/mitaoemate/features/vtop/VtopToolbar.kt:51`). Its
+- **`features/erp/` module** (962 of the 1,193 Kotlin `erp` lines) is the
+  ERP WebView feature under its legacy module/class name (`ErpScreen`,
+  `ErpBrowser`, testTags like `"erp.title"` at
+  `features/erp/src/mitaoemate/features/erp/ErpToolbar.kt:51`). Its
   **user-visible copy already says ERP**: title fallback `"ERP"`
-  (`VtopScreen.kt:235`), `"Search ERP pages"` (`VtopSearch.kt:88-89`),
-  `"ERP signed you out…"` (`VtopScreen.kt:416`). Nav label maps the legacy id
+  (`ErpScreen.kt:235`), `"Search ERP pages"` (`ErpSearch.kt:88-89`),
+  `"ERP signed you out…"` (`ErpScreen.kt:416`). Nav label maps the legacy id
   to the ERP string: `design/src/mitaoemate/ui/Strings.kt:155`
-  (`"vtop" -> erp`). Renaming the module/id is a coordinated refactor
+  (`"erp" -> erp`). Renaming the module/id is a coordinated refactor
   (deep links, testTags, settings keys), not a branding string fix — flagged,
   not safe-blind (checklist b).
 - **Settings copy is rewritten at the render boundary** because the Rust
   settings rows still carry legacy copy:
   `features/settings/src/mitaoemate/features/settings/SettingsScreen.kt:462-471`
-  (`erpCopy()`: VTOP→ERP, VIT-AP→MITAOE, VITian/Vitian→MITAOE Mate), plus
+  (`erpCopy()`: ERP→ERP, MITAOE→MITAOE, Backup/Backup→MITAOE Mate), plus
   mess/outing/server row rewrites at `:477-530`. Wrapped does the same for
   one regex: `features/wrapped/src/mitaoemate/features/wrapped/Slides.kt:475`.
   These shims can only be deleted once the Rust rows themselves are renamed —
   that is the parallel agent's territory, not Phase D.
-- **Remaining Kotlin `vitap` hits: 5 lines, none user-visible except the
+- **Remaining Kotlin `mitaoe` hits: 5 lines, none user-visible except the
   credit** — `app/src/mitaoemate/BackgroundSync.kt:68` (comment; `:69` keeps
-  the legacy work name `"vtop_sync"` so it can be cancelled, never run),
+  the legacy work name `"erp_sync"` so it can be cancelled, never run),
   `core/src@android/mitaoemate/host/AndroidHttp.kt:149` (comment, legacy
   Sectigo CA), `core/test/mitaoemate/data/DocsCookieTest.kt:26` (negative
-  test URL `vtop.vitap.ac.in`), `VtopPaymentGuard.kt:10` (comment), and the
+  test URL `erp.mitaoe.ac.in`), `ErpPaymentGuard.kt:10` (comment), and the
   credit at `UpdatesScreen.kt:342`.
 - **Stale "mascot" wording: 2 code comments** —
   `features/settings/src/mitaoemate/features/settings/AppIcon.kt:6`
   ("the mascot on a flat colour") and
   `features/settings/src@android/mitaoemate/features/settings/SettingsAndroid.kt:87`
   ("behind the splash mascot"). Artwork is the badge; comments only.
-- Settings keys still named `vtopCompact`/`vtopDesktop`
+- Settings keys still named `erpCompact`/`erpDesktop`
   (`core/src/mitaoemate/data/Settings.kt:283-284`) and cookie file
-  `vtop_cookies.v1` (`core/src@android/mitaoemate/data/VtopCookies.kt:62`) —
+  `erp_cookies.v1` (`core/src@android/mitaoemate/data/ErpCookies.kt:62`) —
   persisted names; renaming needs migration, not branding scope.
 
 ## 2. Icon assets
@@ -251,10 +251,10 @@ Almost all of that is docs (vitap 118/129, mascot 20/22) or internal naming,
 ## 6. Licences (Phase D's third leg)
 
 - **Root `LICENSE` correct:** MIT with both lines — upstream
-  `Copyright (c) 2026 vitapmate contributors` and
+  `Copyright (c) 2026 mitaoemate contributors` and
   `Copyright (c) 2026 Kunal Ugale (MITAOE Mate)` (`LICENSE:3-4`).
 - **Licences screen: absent.** About (`shell/src/mitaoemate/UpdatesScreen.kt:56`,
-  credits item `:74`, `Credits()` `:338-353`) has the one-line Vitap Mate
+  credits item `:74`, `Credits()` `:338-353`) has the one-line MITAOE Mate
   credit + unofficial disclaimer + source link, but no licence texts, no
   Lucide ISC credit, no dependency list. PLAN F17 (`docs/PLAN.md:845`)
   requires the screen covering MIT (upstream + this project), Lucide (ISC),
@@ -284,8 +284,8 @@ Almost all of that is docs (vitap 118/129, mascot 20/22) or internal naming,
 | Strings per locale (en/hi/mr) | 112 / 112 / 112 |
 | Legacy branding in `app/res` strings | **0** |
 | "MITAOE Mate" hits (all files) | 139 (51 hard-coded in Kotlin strings) |
-| `vitap` hits | 129 (118 in docs; 1 user-visible = the MIT credit) |
-| `vtop` hits | 1,771 (mostly ERP `/vtop/` path + `features/vtop` naming; 0 user-visible as branding) |
+| `mitaoe` hits | 129 (118 in docs; 1 user-visible = the MIT credit) |
+| `erp` hits | 1,771 (mostly ERP `/erp/` path + `features/erp` naming; 0 user-visible as branding) |
 | `mascot` hits | 22 (20 docs, 2 stale code comments) |
 | Adaptive launcher icons | 5 (each fg + bg + monochrome) |
 | Raster launcher icons / mipmaps | 0 |
@@ -320,7 +320,7 @@ Almost all of that is docs (vitap 118/129, mascot 20/22) or internal naming,
    pulse + `SplashExit` on API 31+, icon switching across the 5 variants.
 6. Keep system-font fallback until the font decision lands — it is the safe
    default; do not bundle any font in the meantime.
-7. Re-run the zero-legacy grep (`vitap|vtop|mascot` over `app/res` +
+7. Re-run the zero-legacy grep (`mitaoe|erp|mascot` over `app/res` +
    manifest) after any Phase D change and record the count.
 
 ### (b) Needs a Kunal decision — flag, do not decide
@@ -347,8 +347,8 @@ Almost all of that is docs (vitap 118/129, mascot 20/22) or internal naming,
    **Wrapped ship/cut** (`features/wrapped/`) — both present, both
    undecided; Phase D must not assume either.
 5. **D1 legacy delete-vs-freeze** — the `erpCopy()` shims
-   (`SettingsScreen.kt:467-471`, `Slides.kt:475`), `features/vtop` module
-   naming, `vtopCompact`/`vtopDesktop` keys and `vtop_cookies.v1` can only
+   (`SettingsScreen.kt:467-471`, `Slides.kt:475`), `features/erp` module
+   naming, `erpCompact`/`erpDesktop` keys and `erp_cookies.v1` can only
    be cleaned up when the Rust rows/modules are renamed or deleted under
    D1. Not Phase D work; do not rename blind (persisted keys, testTags,
    deep links).

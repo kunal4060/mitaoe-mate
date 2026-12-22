@@ -37,7 +37,7 @@ fi
 '''
 
 [tasks.bindings]
-description = "Generate the Kotlin bindings (VmateFfiCommon.kt, VmateFfiNative.android.kt and VmateFfiNative.ios.kt in core, gitignored) without compiling the Rust libraries"
+description = "Generate the Kotlin bindings (MmateFfiCommon.kt, MmateFfiNative.android.kt and MmateFfiNative.ios.kt in core, gitignored) without compiling the Rust libraries"
 dir = "rust"
 run = [
   # Version, not just presence (as setup/CI check): a stale boltffi
@@ -48,7 +48,7 @@ run = [
 ]
 
 [tasks.rust-android]
-description = "Build libvmate_ffi.so (arm64: phones and Apple-silicon emulators; armeabi-v7a: phones on 32-bit Android) into app/jniLibs and generate the Kotlin bindings (local-only: no server URL baked in)"
+description = "Build libmmate_ffi.so (arm64: phones and Apple-silicon emulators; armeabi-v7a: phones on 32-bit Android) into app/jniLibs and generate the Kotlin bindings (local-only: no server URL baked in)"
 dir = "rust"
 run = [
   # API 28 = the app's minSdk (ATrace needs 23+). armeabi-v7a: budget phones with a 64-bit
@@ -83,7 +83,7 @@ run = [
   "boltffi --version 2>/dev/null | grep -Eq '(^|[^0-9.])0\\.32\\.1([^0-9.]|$)' || { echo 'boltffi 0.32.1 not found: cargo install boltffi_cli --version 0.32.1 --locked (or: mise run setup)' >&2; exit 1; }",
   "rustup target add aarch64-linux-android armv7-linux-androideabi",
   '''
-  env -u VMATE_SERVER_URL -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+  env -u MMATE_SERVER_URL -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
   CARGO_PROFILE_RELEASE_PANIC=unwind \
   CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Zfmt-debug=shallow -C link-arg=-Wl,--pack-dyn-relocs=android -C link-arg=-Wl,--icf=all" \
   CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="-Zfmt-debug=shallow -C link-arg=-Wl,--pack-dyn-relocs=android -C link-arg=-Wl,--icf=all" \
@@ -117,7 +117,7 @@ run = [
   "boltffi --version 2>/dev/null | grep -Eq '(^|[^0-9.])0\\.32\\.1([^0-9.]|$)' || { echo 'boltffi 0.32.1 not found: cargo install boltffi_cli --version 0.32.1 --locked (or: mise run setup)' >&2; exit 1; }",
   "rustup target add aarch64-linux-android",
   '''
-  env -u VMATE_SERVER_URL -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
+  env -u MMATE_SERVER_URL -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS \
   CARGO_PROFILE_RELEASE_PANIC=unwind \
   CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
   CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Zfmt-debug=shallow -C link-arg=-Wl,--pack-dyn-relocs=android -C link-arg=-Wl,--icf=all" \
@@ -128,7 +128,7 @@ run = [
 ]
 
 [tasks.rust-ios]
-description = "Build rust/apple/VmateFfi.xcframework (iOS simulator + full-LTO iPhone arm64 slice; --device-only skips the simulator slice) and generate the Kotlin bindings (local-only: no server URL baked in)"
+description = "Build rust/apple/MmateFfi.xcframework (iOS simulator + full-LTO iPhone arm64 slice; --device-only skips the simulator slice) and generate the Kotlin bindings (local-only: no server URL baked in)"
 usage = 'flag "--device-only" help="Build only the aarch64-apple-ios device slice (skip the simulator slice)"'
 run = [
   'if [ "${usage_device_only:-false}" = true ]; then scripts/build-rust-ios.sh --device-only; else scripts/build-rust-ios.sh --device; fi',
@@ -136,7 +136,7 @@ run = [
 ]
 
 [tasks.rust-ios-dev]
-description = "Build rust/apple/VmateFfi.xcframework for the Apple-silicon iOS simulator without full LTO (--device: also iPhones), and generate the Kotlin bindings (local-only: no server URL baked in)"
+description = "Build rust/apple/MmateFfi.xcframework for the Apple-silicon iOS simulator without full LTO (--device: also iPhones), and generate the Kotlin bindings (local-only: no server URL baked in)"
 usage = 'flag "--device" help="Also build the aarch64-apple-ios slice"'
 run = [
   'if [ "${usage_device:-false}" = true ]; then CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 scripts/build-rust-ios.sh --device; else CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 scripts/build-rust-ios.sh; fi',
@@ -157,27 +157,27 @@ description = "Rust as Rust Check runs it: cargo fmt --check, feature-isolation 
 dir = "rust"
 run = [
   "cargo fmt --check",
-  "cargo check --locked -p vmate-domain -p vtop-analytics",
-  "cargo check --locked -p vmate-core --no-default-features",
-  "cargo check --locked -p vtop-client --no-default-features",
-  "cargo check --locked -p vtop-proof --no-default-features",
-  "cargo check --locked -p vmate-server --no-default-features",
-  "cargo check --locked -p vmate-ffi --no-default-features",
+  "cargo check --locked -p mmate-domain -p erp-analytics",
+  "cargo check --locked -p mmate-core --no-default-features",
+  "cargo check --locked -p page-client --no-default-features",
+  "cargo check --locked -p page-proof --no-default-features",
+  "cargo check --locked -p mmate-server --no-default-features",
+  "cargo check --locked -p mmate-ffi --no-default-features",
   "cargo clippy --locked --workspace --all-targets -- -D warnings",
   "cargo test --locked --workspace",
   # The off-by-default remote-server feature gates ~20k lines that the
   # default-feature clippy/test above never compile; mirror Rust Check's
-  # isolated remote-server job (vmate-ffi/remote-server pulls in
-  # vmate-core/remote-server + vmate-domain/remote-server).
-  "cargo clippy --locked -p vmate-core -p vmate-domain -p vmate-ffi --all-targets --features vmate-ffi/remote-server -- -D warnings",
-  "cargo test --locked -p vmate-core -p vmate-domain -p vmate-ffi --features vmate-ffi/remote-server",
+  # isolated remote-server job (mmate-ffi/remote-server pulls in
+  # mmate-core/remote-server + mmate-domain/remote-server).
+  "cargo clippy --locked -p mmate-core -p mmate-domain -p mmate-ffi --all-targets --features mmate-ffi/remote-server -- -D warnings",
+  "cargo test --locked -p mmate-core -p mmate-domain -p mmate-ffi --features mmate-ffi/remote-server",
   "cargo deny check",
   "for c in erp-proto public-proto mmate-mcp; do cargo fmt --manifest-path $c/Cargo.toml --check && cargo clippy --locked --manifest-path $c/Cargo.toml --all-targets -- -D warnings && cargo test --locked --manifest-path $c/Cargo.toml || exit 1; done",
 ]
 
 [tasks.fuzz]
-description = "Fuzz the VTOP parsers for a minute (nightly, cargo-fuzz): no input may panic; a crash lands in rust/vtop-proto/fuzz/artifacts"
-dir = "rust/vtop-proto/fuzz"
+description = "Fuzz the ERP parsers for a minute (nightly, cargo-fuzz): no input may panic; a crash lands in rust/page-proto/fuzz/artifacts"
+dir = "rust/page-proto/fuzz"
 run = [
   "cargo fuzz --version >/dev/null 2>&1 || cargo install cargo-fuzz --locked",
   "./seed.sh",
@@ -191,7 +191,7 @@ description = "Kotlin as App Build runs it: generate the bindings if missing, ru
 # The generator's self-test runs here too (it was invoked nowhere).
 # The test-discovery guard runs first, as in App Build: without it a layout
 # break makes ./kotlin test run fewer tests locally and still pass.
-run = ["python3 scripts/check-kotlin-tests.py", "python3 scripts/gen-kmp-ffi.py --self-test", "[ -f core/src/mitaoemate/core/VmateFfiCommon.kt ] && [ -f 'core/src@android/mitaoemate/core/VmateFfiNative.android.kt' ] && [ -f 'core/src@ios/mitaoemate/core/VmateFfiNative.ios.kt' ] || mise run bindings", "./kotlin test", "mise run detekt"]
+run = ["python3 scripts/check-kotlin-tests.py", "python3 scripts/gen-kmp-ffi.py --self-test", "[ -f core/src/mitaoemate/core/MmateFfiCommon.kt ] && [ -f 'core/src@android/mitaoemate/core/MmateFfiNative.android.kt' ] && [ -f 'core/src@ios/mitaoemate/core/MmateFfiNative.ios.kt' ] || mise run bindings", "./kotlin test", "mise run detekt"]
 
 [tasks.signing]
 description = "Write app/keystore.properties (gitignored) from keystore/keystore.properties; prints no secrets"
@@ -268,8 +268,8 @@ apk() {
   # zip exits 0 when some patterns match and others don't, so a build
   # holding only one ABI (SKIP_RUST after rust-android-dev) produced a
   # signed, verified APK for the other ABI with no .so in it at all.
-  unzip -l "$tmp/$1.apk" | grep -Eq " lib/$2/libvmate_ffi\\.so$" \
-    || { echo "$1 APK has no lib/$2/libvmate_ffi.so (run: mise run rust-android)" >&2; exit 1; }
+  unzip -l "$tmp/$1.apk" | grep -Eq " lib/$2/libmmate_ffi\\.so$" \
+    || { echo "$1 APK has no lib/$2/libmmate_ffi.so (run: mise run rust-android)" >&2; exit 1; }
   if unzip -l "$tmp/$1.apk" | grep -Eq " lib/$3/"; then
     echo "$1 APK still carries lib/$3" >&2; exit 1
   fi
@@ -310,15 +310,15 @@ cp build/tasks/_app_bundleAndroid/gradle-project-release.aab "$tmp"
 jarsigner -verify "$tmp" | grep -q '^jar verified' || { echo "$aab is not signed" >&2; exit 1; }
 # Verify both 64-bit and 32-bit native libraries are bundled.
 for abi in arm64-v8a armeabi-v7a; do
-  unzip -l "$tmp" | grep -Eq " base/lib/$abi/libvmate_ffi\\.so$" || { echo "$aab is missing $abi libvmate_ffi.so" >&2; exit 1; }
+  unzip -l "$tmp" | grep -Eq " base/lib/$abi/libmmate_ffi\\.so$" || { echo "$aab is missing $abi libmmate_ffi.so" >&2; exit 1; }
 done
 mv "$tmp" "$aab"
 echo "$aab (local-only; upload to Play Console)"
 '''
 
 [tasks.detekt]
-description = "Lint the Kotlin with detekt 1.23.8 (CI-pinned; brew install detekt): detekt.yml on top of the defaults, as CI runs it. Inputs are the module roots, not enumerated source sets, so a new src@*/test@* set is linted without editing this list (keep CI's list identical). Excludes name the three generated binding files exactly, so a hand-written VmateFfi*.kt is still linted"
-run = "command -v detekt >/dev/null || { echo 'error: detekt not installed (brew install detekt); CI uses the pinned 1.23.8 jar' >&2; exit 1; }; detekt --version 2>/dev/null | grep -Eq '(^|[^0-9.])1\\.23\\.8([^0-9.]|$)' || echo 'warning: local detekt is not 1.23.8 (CI pin); results may differ' >&2; detekt --input app,shell,core,design,widgets,features,themes --excludes '**/VmateFfiCommon.kt,**/VmateFfiNative.*.kt' --config detekt.yml --build-upon-default-config"
+description = "Lint the Kotlin with detekt 1.23.8 (CI-pinned; brew install detekt): detekt.yml on top of the defaults, as CI runs it. Inputs are the module roots, not enumerated source sets, so a new src@*/test@* set is linted without editing this list (keep CI's list identical). Excludes name the three generated binding files exactly, so a hand-written MmateFfi*.kt is still linted"
+run = "command -v detekt >/dev/null || { echo 'error: detekt not installed (brew install detekt); CI uses the pinned 1.23.8 jar' >&2; exit 1; }; detekt --version 2>/dev/null | grep -Eq '(^|[^0-9.])1\\.23\\.8([^0-9.]|$)' || echo 'warning: local detekt is not 1.23.8 (CI pin); results may differ' >&2; detekt --input app,shell,core,design,widgets,features,themes --excludes '**/MmateFfiCommon.kt,**/MmateFfiNative.*.kt' --config detekt.yml --build-upon-default-config"
 
 # The adb tasks below use the SDK's adb ($ANDROID_HOME, else ~/Library/Android/sdk), which
 # talks to the device in $ANDROID_SERIAL when it is set.

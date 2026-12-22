@@ -2,10 +2,10 @@
 
 Status: refined cookie-M icon in place (21 Dec 2026), generated from one
 geometry by `scripts/generate_logo.py` (preview PNG + Android vectors).
-On-device check still needed before any public release (see below). Inspiration, not a patched copy, of Vitap Mate
+On-device check still needed before any public release (see below). Inspiration, not a patched copy, of MITAOE Mate
 (design/themes reused under MIT licence, credit retained in `LICENSE`/README;
 logic/screens written clean for MITAOE), and its name, icon and
-branding are its own — nothing below reuses the Vitap Mate mascot.
+branding are its own — nothing below reuses the MITAOE Mate mascot.
 
 ## Identity
 
@@ -49,7 +49,7 @@ branding are its own — nothing below reuses the Vitap Mate mascot.
 
 ## Audit (47 files under `app/res/`, plus the manifest; recount 21 Dec 2026)
 
-What still carried Vitap Mate branding before this change:
+What still carried MITAOE Mate branding before this change:
 
 | Asset | Was | Now |
 |---|---|---|
@@ -62,9 +62,9 @@ What still carried Vitap Mate branding before this change:
 | `mipmap-anydpi/launcher_icon{,_orange,_green,_blue,_white}.xml` | mascot foreground/monochrome | same wiring, new badge drawables; comments updated |
 | `values/icon_colors.xml` | 5 background colours | **values unchanged** (see below), comment warns why |
 | `values-v31/themes.xml`, `values-night-v31/themes.xml` | splash = mascot | splash = badge (same styles/colours), comments updated |
-| `values/strings.xml` (+ hi/mr) | no Vitap/VTOP wording | `app_name` plus the full UI string table (112 entries per locale: 99 mirrored with design `Strings.kt` + 13 Android-only app/shortcut/widget/tile labels; recount 21 Dec 2026) |
+| `values/strings.xml` (+ hi/mr) | no Mitaoe/ERP wording | `app_name` plus the full UI string table (112 entries per locale: 99 mirrored with design `Strings.kt` + 13 Android-only app/shortcut/widget/tile labels; recount 21 Dec 2026) |
 | `xml/shortcuts.xml` + `drawable/shortcut_*.xml` | generic Lucide icons, Timetable/Attendance/Exams labels, `com.mitaoe.mate` target | unchanged — no branding to replace |
-| `drawable/widget_*.xml`, `tile_class.xml` | generic Lucide/cookie/row shapes, tinted in code | unchanged — no mascot, no Vitap wording |
+| `drawable/widget_*.xml`, `tile_class.xml` | generic Lucide/cookie/row shapes, tinted in code | unchanged — no mascot, no Mitaoe wording |
 | `AndroidManifest.xml` | label `MITAOE Mate` hard-coded, 5 `Icon*` aliases with shortcuts | label now `@string/app_name`; aliases/shortcuts unchanged |
 
 Resource **names** `ic_launcher_foreground{,_light}`, `ic_launcher_monochrome`
@@ -122,7 +122,7 @@ yellow/white, light badge on orange/green/blue (`lightBadge` in
    window look right on a real API 31+ device (not verifiable on this VM:
    no Android SDK; CI is the compiler).
 4. Any in-app illustration/mascot the screens workstream finds — replace
-   with own artwork, do not reuse Vitap Mate's.
+   with own artwork, do not reuse MITAOE Mate's.
 
 ## Font
 
@@ -166,8 +166,8 @@ has not been read in the copy actually downloaded.
   rename (the label is a single string, `app_name`; the applicationId
   `com.mitaoe.mate` would be the painful part once users have it
   installed — another reason to settle the name before any wide release).
-- Vitap Mate credit: the code is MIT-licensed and the credit/licence
-  must stay (README + `LICENSE`), but do not use Vitap Mate's name, icon
+- MITAOE Mate credit: the code is MIT-licensed and the credit/licence
+  must stay (README + `LICENSE`), but do not use MITAOE Mate's name, icon
   or mascot in a way that suggests this is their app or endorsed by them.
 - Screenshots/marketing must not show real student data or imply official
   status; mock fixtures only until the ERP work is authorised and real.
@@ -176,9 +176,9 @@ has not been read in the copy actually downloaded.
 
 - All 47 XML files under `app/res/` plus `AndroidManifest.xml` parse with
   Python's XML parser (see commit/PR notes for the run).
-- `grep -ri 'mascot|vitap|vtop' app/res app/src/AndroidManifest.xml`
+- `grep -ri 'mascot|mitaoe|erp' app/res app/src/AndroidManifest.xml`
   returns exactly one hit, a code comment naming the legacy
-  `VtopBrowser` in the manifest (no mascot/Vitap branding; recount
+  `ErpBrowser` in the manifest (no mascot/Mitaoe branding; recount
   21 Dec 2026, round-4 shard-85 recheck).
 - Not verified: on-device rendering, adaptive-icon masking, splash
   animation/exit, themed icon — no Android SDK on this VM; needs CI build

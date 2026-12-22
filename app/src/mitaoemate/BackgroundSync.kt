@@ -65,8 +65,8 @@ private inline fun <T> contained(block: () -> T): Result<T> = try {
 object BackgroundSync {
     private const val WORK = "erp_sync"
 
-    /** The periodic schedule's name in builds copied from Vitap Mate; cancelled, never run. */
-    private const val LEGACY_WORK = "vtop_sync"
+    /** The periodic schedule's name in builds copied from MITAOE Mate; cancelled, never run. */
+    private const val LEGACY_WORK = "erp_sync"
     /** Before channels were per kind; deleted when notifying. */
     private const val OLD_CHANNEL = "changes"
     private val debugRegistered = AtomicBoolean(false)

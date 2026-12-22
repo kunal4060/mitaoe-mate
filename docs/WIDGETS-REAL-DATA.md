@@ -23,7 +23,7 @@ Decisions are flagged, not taken. Push/build is the coordinator's.
 
 ## What a widget shows today
 
-Every widget renders from the **legacy VTOP-shaped cache**, through one
+Every widget renders from the **legacy ERP-shaped cache**, through one
 seam: `Widgets.cached(context, name) { core, flow -> … }`
 (`Widgets.kt`), which boots `AppCore`, bounds the read (10 s), and
 degrades any failure — including a failed Rust `.so` load — to the
@@ -42,12 +42,12 @@ cache is the demo bundle (`DEMO2026`, gated in
 `core/.../data/DemoGate.kt`), so **what widgets show today is fictional
 demo data in legacy shape**. The `erp_bridge` records
 (`ErpAttendance`, `ErpTimetable`, `ErpExamSchedule`, `ErpNotices` in
-`rust/vmate-core/src/erp_bridge.rs`) are not reachable from Kotlin:
-only `ErpFees`/`ErpNotices` moved to `vmate-domain::erp_pages` with
+`rust/mmate-core/src/erp_bridge.rs`) are not reachable from Kotlin:
+only `ErpFees`/`ErpNotices` moved to `mmate-domain::erp_pages` with
 `boltffi::data` (docs/DATA-LAYER-BRIDGE.md, FFI increment), and even
 notices has no watch cache/fetch row (`row()` returns `None`; a watch
 refuses with `page not wired yet: notices`,
-`rust/vmate-core/src/sync/watch.rs`) and no `cached_*` Core method a
+`rust/mmate-core/src/sync/watch.rs`) and no `cached_*` Core method a
 widget could call. `erp_cache_read` exists but is `pub(crate)` with no
 caller outside teardown.
 
@@ -178,7 +178,7 @@ widget, same fail-closed redaction, demo label rule applies.
 
 1. Move `ErpAttendance`/`ErpAttendanceCourse`, `ErpTimetable`/
    `ErpTimetableSlot`, `ErpExamSchedule`/`ErpExam` to
-   `vmate-domain::erp_pages` with `#[cfg_attr(feature = "ffi",
+   `mmate-domain::erp_pages` with `#[cfg_attr(feature = "ffi",
    boltffi::data)]`, re-exported from `erp_bridge` (the fees/notices
    pattern). Serde shapes unchanged; `f32` percent and `u16`/`u32`/
    `u64` fields must survive boltffi — verify `--deny-skipped`
@@ -192,7 +192,7 @@ widget, same fail-closed redaction, demo label rule applies.
 3. Core cached reads over `erp_cache_read` + bridge conversion:
    `cached_erp_attendance(flow)`, `cached_erp_timetable(flow)`,
    `cached_erp_exams(flow)`, `cached_erp_notices(flow)` (notices
-   record already FFI-ready), exported in `vmate-ffi` beside the
+   record already FFI-ready), exported in `mmate-ffi` beside the
    legacy `cached_*` in `pages.rs`. Namespace (demo vs real) and
    signed-out refusal come from `cache_io` as built; a signed-out
    or absent cache returns `None` → existing empty-state message.

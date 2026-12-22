@@ -275,24 +275,48 @@ fn header_labels(row: &Row) -> Option<ErpResult<Vec<String>>> {
 }
 
 fn is_no_records(text: &str) -> bool {
-    let normalised = normalise_header(text);
-    [
-        "no record",
-        "no data",
-        "no marks",
-        "no result",
-        "not found",
-        "not available",
-    ]
-    .iter()
-    // Whole phrases only: "No marks will be awarded for…" is a
-    // printed message, not an empty tab.
-    .any(|phrase| {
-        normalised == *phrase
-            || normalised
-                .strip_prefix(phrase)
-                .is_some_and(|rest| matches!(rest, " found" | " to display" | " available"))
-    })
+    // Exact empty-grid phrases only, singular and plural spelled
+    // out: a prefix match on "no record" rejects the ERP's own
+    // "No records found" (the rest is "s found") while accepting
+    // shapes no grid prints, and the subject-first wording
+    // ("Marks not available") is not a prefix of anything. A
+    // longer printed message ("No marks will be awarded for…")
+    // is not an empty tab and stays drift.
+    matches!(
+        normalise_header(text).as_str(),
+        "no record"
+            | "no records"
+            | "no record found"
+            | "no records found"
+            | "no record to display"
+            | "no records to display"
+            | "no record available"
+            | "no records available"
+            | "record not found"
+            | "records not found"
+            | "no data"
+            | "no data found"
+            | "no data to display"
+            | "no data available"
+            | "data not available"
+            | "no marks"
+            | "no marks found"
+            | "no marks to display"
+            | "no marks available"
+            | "marks not available"
+            | "no result"
+            | "no results"
+            | "no result found"
+            | "no results found"
+            | "no result to display"
+            | "no results to display"
+            | "no result available"
+            | "no results available"
+            | "result not available"
+            | "results not available"
+            | "not found"
+            | "not available"
+    )
 }
 
 /// Streaming state over the body's rows: outside the marks table

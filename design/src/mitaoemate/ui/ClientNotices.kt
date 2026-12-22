@@ -59,13 +59,13 @@ val LocalOpenUpdateUrl = staticCompositionLocalOf<((String) -> Unit)?> { null }
 /** Opens a paused scope's status sheet; provided by the shell. */
 val LocalOpenPaused = staticCompositionLocalOf<((PausedScope) -> Unit)?> { null }
 
-// All pause rules, route scopes, labels and fix actions are pre-evaluated in Rust (`vmate-domain`).
+// All pause rules, route scopes, labels and fix actions are pre-evaluated in Rust (`mmate-domain`).
 fun ClientConfigView.pausedFor(scope: String): PausedScope? = when (scope) {
-    "vtop_login" -> loginPaused
-    "vtop_writes" -> writesPaused
+    "erp_login" -> loginPaused
+    "erp_writes" -> writesPaused
     else -> pausedScopes.firstOrNull { it.scope == scope }
         ?: if (scope.startsWith("page:") || scope == "background_sync") {
-            pausedScopes.firstOrNull { it.scope == "vtop_all" }
+            pausedScopes.firstOrNull { it.scope == "erp_all" }
         } else {
             null
         }
@@ -461,7 +461,7 @@ fun ClientNoticeSheet(
     config: ClientConfigView,
     onDismiss: () -> Unit,
     onUpdate: (String) -> Unit,
-    onOpenVtop: (() -> Unit)? = null,
+    onOpenErp: (() -> Unit)? = null,
     // Permanently dismisses the notice (and closes the sheet); distinct from [onDismiss],
     // which only closes the sheet. Pass only when the notice is dismissible.
     onDismissNotice: (() -> Unit)? = null,
@@ -474,7 +474,7 @@ fun ClientNoticeSheet(
     // passing it as the sheet's "Paused" list claimed a kill switch that
     // may not exist. Only scopes actually paused now belong there — the
     // linked pauses, plus any affected scope a pause currently covers
-    // (its own label, so a vtop_all pause reads as the broad pause it is).
+    // (its own label, so a erp_all pause reads as the broad pause it is).
     val pausedLabels = (
         config.pausedScopes.filter { it.noticeId == notice.id }.map { it.label } +
             notice.affectedScopes.mapNotNull { config.pausedFor(it)?.label }
@@ -497,7 +497,7 @@ fun ClientNoticeSheet(
         fixBuild = linked?.fixBuild ?: notice.belowBuild,
         config = config,
         onUpdate = onUpdate,
-        onOpenErp = onOpenVtop.takeIf { notice.isVtopScope },
+        onOpenErp = onOpenErp.takeIf { notice.isErpScope },
         onCleared = onDismiss,
         onDismissNotice = onDismissNotice,
     )
@@ -509,7 +509,7 @@ fun PausedStatusSheet(
     config: ClientConfigView,
     onDismiss: () -> Unit,
     onUpdate: (String) -> Unit,
-    onOpenVtop: (() -> Unit)? = null,
+    onOpenErp: (() -> Unit)? = null,
     onCleared: (() -> Unit)? = null,
 ) {
     val look = paused.look()
@@ -534,7 +534,7 @@ fun PausedStatusSheet(
         fixBuild = paused.fixBuild,
         config = config,
         onUpdate = onUpdate,
-        onOpenErp = onOpenVtop.takeIf { paused.isVtopScope },
+        onOpenErp = onOpenErp.takeIf { paused.isErpScope },
         onCleared = {
             onCleared?.invoke()
             onDismiss()

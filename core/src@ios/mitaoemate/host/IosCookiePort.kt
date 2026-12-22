@@ -41,7 +41,7 @@ import mitaoemate.core.SecretOpen
 import mitaoemate.data.ERP_HOST
 import mitaoemate.observability.Log
 
-private const val FILE_NAME = "vtop_cookies.v1"
+private const val FILE_NAME = "erp_cookies.v1"
 
 /** Sealing alias, as on Android: [IosSecretPort]'s Secure Enclave key for the cookie jar. */
 private const val SEAL_ALIAS = "cookies"

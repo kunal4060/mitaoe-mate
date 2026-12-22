@@ -2,7 +2,7 @@ package mitaoemate.features.fees
 
 /**
  * Kotlin-side mirror of the bridge record `ErpFees`
- * (rust/vmate-domain/src/erp_pages.rs), field for field: one ledger
+ * (rust/mmate-domain/src/erp_pages.rs), field for field: one ledger
  * ([kind] Academic/Hostel), rows and instalments as ERP prints them,
  * amounts integer paise, and the bridge-resolved verdicts
  * ([outstandingPaise] sum, [isCleared], [nextDueDate]). The screen

@@ -1,0 +1,18 @@
+{
+    "codeVersion": "0.13.0",
+    "inputValues": {
+        "%outputs%": "/home/hatch/workspace/mitaoe-mate/build/generated/retropixel/common/src/compose/resources/commonResClass",
+        "makeAccessorsPublic": "false",
+        "packageName": "\"retropixel.generated.resources\"",
+        "packagingDir": "\"composeResources/retropixel.generated.resources/\"",
+        "resClassName": "\"Res\"",
+        "shouldGenerateCode": "false"
+    },
+    "inputFiles": [],
+    "inputFilesState": {},
+    "outputValues": {},
+    "outputFiles": [],
+    "outputFilesState": {},
+    "excludedOutputFiles": [],
+    "dynamicInputs": {}
+}

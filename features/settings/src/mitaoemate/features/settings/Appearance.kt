@@ -80,6 +80,7 @@ internal fun DesignConfig.matchesPreset(preset: DesignPreset): Boolean =
 internal fun DesignConfig.matchesSaved(saved: SavedPreset): Boolean =
     withoutSaved().normalized() == saved.config.copy(presetId = saved.id).withoutSaved().normalized()
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AppearanceGroup() {
     val nav = LocalNav.current

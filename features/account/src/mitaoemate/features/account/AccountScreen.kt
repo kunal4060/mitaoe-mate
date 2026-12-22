@@ -228,6 +228,6 @@ private fun safeUsername(value: String): String {
     return out.toString().trim().replace(Regex("\\s+"), " ")
 }
 
-// The demo account's username (vmate-core/src/demo.rs), as LoginScreen and
+// The demo account's username (mmate-core/src/demo.rs), as LoginScreen and
 // the shell's demo gate name it.
 private const val DEMO_USERNAME = "DEMO2026"

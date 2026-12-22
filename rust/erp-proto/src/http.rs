@@ -1,5 +1,5 @@
 //! The request a page asks a transport to send and the response it gets
-//! back — shapes only, no I/O (same contract as `vtop-proto::http`).
+//! back — shapes only, no I/O (same contract as `page-proto::http`).
 //!
 //! Transports never follow redirects: a 3xx comes back as is, with its
 //! `Location` and every `Set-Cookie`, so the session machine sees each step

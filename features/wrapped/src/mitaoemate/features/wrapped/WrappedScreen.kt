@@ -88,14 +88,14 @@ internal fun WrappedScreen() {
     // otherwise left the previous student's report (and name) on screen,
     // shareable, because neither the load nor the effect ever reran.
     val account = AppStore.view.account.username
-    var attempt by remember { mutableIntStateOf(0) }
+    var retry by remember { mutableIntStateOf(0) }
     var loaded by remember(account, semester) { mutableStateOf<Loaded?>(null) }
     // Settings.set lands async: opening two semesters in quick succession must
     // build on the seen set just queued, not the stale snapshot, or the second
     // write drops the first semester back to unseen.
     var seenQueued by remember(account) { mutableStateOf<Set<String>?>(null) }
-    var phase by remember(account, semester, attempt) { mutableStateOf<Phase>(Phase.Loading) }
-    LaunchedEffect(account, semester, attempt) {
+    var phase by remember(account, semester, retry) { mutableStateOf<Phase>(Phase.Loading) }
+    LaunchedEffect(account, semester, retry) {
         if (semester == null) {
             phase = Phase.Done
             return@LaunchedEffect
@@ -144,7 +144,7 @@ internal fun WrappedScreen() {
             val p = phase
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 DemoDataBadge()
-                if (p is Phase.Failed) ProblemView(p.problem, { attempt++ })
+                if (p is Phase.Failed) ProblemView(p.problem, { retry++ })
                 else EmptyView(
                     Lucide.Sparkles,
                     "Nothing to wrap yet",

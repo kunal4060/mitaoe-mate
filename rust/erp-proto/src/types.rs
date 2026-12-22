@@ -11,7 +11,7 @@
 //! all data is carried, no column is invented. Result Details' real
 //! per-semester summary shape was verified 22 Dec 2026.
 //!
-//! Conventions (same as `vtop-proto::types`):
+//! Conventions (same as `page-proto::types`):
 //! - Money is integer paise, never float. Salary/package text stays a
 //!   verbatim string (the ERP prints it as text, not a plain amount).
 //! - Times of day are minutes since midnight (IST) when a slot label
@@ -878,7 +878,7 @@ pub struct ResultData {
 
 // ---------------------------------------------------------------------------
 // Fees, read-only display only (Fees Details tab). Kunal's decision: no
-// payment in the app, like Vitap Mate — the ERP's payment menu items are
+// payment in the app, like MITAOE Mate — the ERP's payment menu items are
 // known-but-excluded and never navigated (see
 // `pagespec::EXCLUDED_MENU_LABELS`), so there is no gateway, hand-off or
 // pay action anywhere in these types. Two real shapes (22 Dec 2026,
@@ -964,7 +964,7 @@ pub struct FeeInstallment {
 
 /// Fee status for one ledger (academic or hostel), read-only display.
 /// Amounts integer paise. By Kunal's decision there is no payment in the
-/// app (like Vitap Mate): no gateway field, no hand-off, no pay action.
+/// app (like MITAOE Mate): no gateway field, no hand-off, no pay action.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct FeeStatus {
     pub kind: FeeKind,

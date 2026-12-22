@@ -38,7 +38,7 @@ import mitaoemate.ui.showToast
 
 private const val MITAOE_ERP_URL = "https://mitaoe.mastersofterp.in"
 
-// The demo account's username (vmate-core/src/demo.rs), as LoginScreen names it.
+// The demo account's username (mmate-core/src/demo.rs), as LoginScreen names it.
 private const val DEMO_USERNAME = "DEMO2026"
 
 /**

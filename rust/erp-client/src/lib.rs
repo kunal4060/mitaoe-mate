@@ -1,7 +1,7 @@
 //! MITAOE MasterSoft ERP transport client: the session dance
 //! `erp-proto` describes, performed over a transport seam.
 //!
-//! Written clean for MasterSoft (PLAN §2c: `vtop-client` →
+//! Written clean for MasterSoft (PLAN §2c: `page-client` →
 //! `erp-client`, transport shape inspired, auth written for
 //! manual-captcha MasterSoft). What it does:
 //!

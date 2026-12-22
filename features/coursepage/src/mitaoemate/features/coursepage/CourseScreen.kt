@@ -173,7 +173,7 @@ private fun Plan(view: CourseView, plan: CoursePlan, onSwitch: () -> Unit) {
     }
     // An undated lecture (ERP gave no parseable date) is neither covered nor planned:
     // it gets its own group below instead of inflating "Covered". Dated groups are
-    // sorted by day (stable, so VTOP's order holds within a day) so NEXT is the
+    // sorted by day (stable, so ERP's order holds within a day) so NEXT is the
     // earliest upcoming lecture even if the plan lists a rescheduled one first.
     val upcoming = remember(lectures, today, insights) {
         if (insights) lectures.filter { (it.day ?: Int.MIN_VALUE) >= today }.sortedBy { it.day ?: Int.MAX_VALUE } else emptyList()

@@ -78,7 +78,7 @@ gen_selftest=false smoke_annotate=false regen=false
 # a hardcoded list desynced once already (erp-proto/public-proto/mmate-mcp
 # became members but were still checked as standalone crates, so their
 # Cargo.toml changes skipped cargo deny and erp-proto changes skipped the
-# vmate-core feature-isolation check that depends on it).
+# mmate-core feature-isolation check that depends on it).
 # TOML allows members=[...], leading space, and single-quoted strings;
 # a single-quoted member the grep missed was silently checked as a
 # standalone crate (the deny/isolation desync above), not an error.
@@ -130,10 +130,10 @@ for f in ${files[@]+"${files[@]}"}; do
   case "$f" in *.sh) shell_scripts+=("$f") ;; esac
   case "$f" in *.py) py_scripts+=("$f") ;; esac
   case "$f" in
-    rust/vmate-shared/vectors/*)
-      add_crate vmate-shared
-      add_crate vtop-proto
-      add_crate vmate-domain
+    rust/mmate-shared/vectors/*)
+      add_crate mmate-shared
+      add_crate page-proto
+      add_crate mmate-domain
       ;;
     # Before rust/*/* below, which would swallow it (apple/ has no Cargo.toml).
     rust/apple/*) kotlin=true ;;
@@ -196,7 +196,7 @@ for f in ${files[@]+"${files[@]}"}; do
       ;;
     # The FFI surface: signature/type changes here invalidate the generated
     # Kotlin bindings, so regenerate and compile Kotlin, not Rust only.
-    rust/vmate-ffi/* | rust/vmate-domain/* | rust/vtop-analytics/*)
+    rust/mmate-ffi/* | rust/mmate-domain/* | rust/erp-analytics/*)
       crate=${f#rust/}
       crate=${crate%%/*}
       add_crate "$crate"
@@ -713,29 +713,29 @@ if [ ${#pkgs[@]} -gt 0 ]; then
   fmt=(cargo fmt --check)
   $whole || fmt+=("${pkgs[@]}")
   run rust "${fmt[@]}"
-  touches_any vtop-proto vtop-analytics vmate-domain &&
-    run rust cargo check --locked -p vmate-domain -p vtop-analytics
-  touches_any vtop-proto vtop-analytics vtop-client vtop-proof vmate-shared convex-client vmate-domain vmate-core erp-proto vitian-proto &&
-    run rust cargo check --locked -p vmate-core --no-default-features
-  touches_any vtop-proto vmate-shared vtop-client &&
-    run rust cargo check --locked -p vtop-client --no-default-features
-  touches_any vtop-proto vtop-proof &&
-    run rust cargo check --locked -p vtop-proof --no-default-features
-  touches_any vmate-server &&
-    run rust cargo check --locked -p vmate-server --no-default-features
-  touches_any vtop-proto vtop-analytics vtop-client vtop-proof vmate-shared convex-client vmate-domain vmate-core vmate-ffi erp-proto vitian-proto &&
-    run rust cargo check --locked -p vmate-ffi --no-default-features
+  touches_any page-proto erp-analytics mmate-domain &&
+    run rust cargo check --locked -p mmate-domain -p erp-analytics
+  touches_any page-proto erp-analytics page-client page-proof mmate-shared convex-client mmate-domain mmate-core erp-proto backup-proto &&
+    run rust cargo check --locked -p mmate-core --no-default-features
+  touches_any page-proto mmate-shared page-client &&
+    run rust cargo check --locked -p page-client --no-default-features
+  touches_any page-proto page-proof &&
+    run rust cargo check --locked -p page-proof --no-default-features
+  touches_any mmate-server &&
+    run rust cargo check --locked -p mmate-server --no-default-features
+  touches_any page-proto erp-analytics page-client page-proof mmate-shared convex-client mmate-domain mmate-core mmate-ffi erp-proto backup-proto &&
+    run rust cargo check --locked -p mmate-ffi --no-default-features
   run rust cargo clippy --locked "${pkgs[@]}" --all-targets -- -D warnings
   run rust cargo test --locked "${pkgs[@]}"
   # The off-by-default remote-server feature (~20k gated lines) is invisible
   # to the default-feature clippy/test above; check it whenever a crate it
   # spans changes, as Rust Check's remote-server job does.
-  if touches_any convex-client vitian-proto vmate-domain vmate-core vmate-ffi; then
-    run rust cargo clippy --locked -p vmate-core -p vmate-domain -p vmate-ffi --all-targets --features vmate-ffi/remote-server -- -D warnings
-    run rust cargo test --locked -p vmate-core -p vmate-domain -p vmate-ffi --features vmate-ffi/remote-server
+  if touches_any convex-client backup-proto mmate-domain mmate-core mmate-ffi; then
+    run rust cargo clippy --locked -p mmate-core -p mmate-domain -p mmate-ffi --all-targets --features mmate-ffi/remote-server -- -D warnings
+    run rust cargo test --locked -p mmate-core -p mmate-domain -p mmate-ffi --features mmate-ffi/remote-server
   fi
-  if $deny || touches_any vmate-core vmate-domain vtop-analytics vtop-proto erp-proto public-proto mmate-mcp vitian-proto; then
-    run rust cargo test --locked -p vmate-domain --test arch_tests
+  if $deny || touches_any mmate-core mmate-domain erp-analytics page-proto erp-proto public-proto mmate-mcp backup-proto; then
+    run rust cargo test --locked -p mmate-domain --test arch_tests
   fi
 fi
 for c in ${standalone[@]+"${standalone[@]}"}; do
@@ -748,7 +748,7 @@ if $kotlin; then
   # Regenerate when the FFI surface/generator/config changed (stale
   # bindings would compile green against the old signature), or when
   # the generated file is missing entirely.
-  if $regen || [ ! -f core/src/mitaoemate/core/VmateFfiCommon.kt ]; then
+  if $regen || [ ! -f core/src/mitaoemate/core/MmateFfiCommon.kt ]; then
     run . mise run bindings
   fi
   # Discovery guard first: a layout break makes ./kotlin test run fewer

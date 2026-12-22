@@ -1,0 +1,17 @@
+{
+    "codeVersion": "0.13.0",
+    "inputValues": {
+        "%outputs%": "/home/hatch/workspace/mitaoe-mate/build/generated/calendar/common/src/compose/resources/accessors",
+        "makeAccessorsPublic": "false",
+        "packageName": "\"calendar.generated.resources\"",
+        "packagingDir": "\"composeResources/calendar.generated.resources/\"",
+        "resClassName": "\"Res\""
+    },
+    "inputFiles": [],
+    "inputFilesState": {},
+    "outputValues": {},
+    "outputFiles": [],
+    "outputFilesState": {},
+    "excludedOutputFiles": [],
+    "dynamicInputs": {}
+}

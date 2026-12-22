@@ -1,0 +1,24 @@
+[package]
+name = "erp-analytics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure academic calculators, view models, diffs and wrapped analytics (zero I/O, zero async); copied from MITAOE Mate, MITAOE rules to be adapted to MITAOE"
+
+[features]
+default = []
+# Enabled only by mmate-ffi (directly and via mmate-domain/ffi) so pure analytics tests compile with zero BoltFFI overhead.
+ffi = ["dep:boltffi"]
+
+[dependencies]
+page-proto = { path = "../page-proto" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+boltffi = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

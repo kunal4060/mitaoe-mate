@@ -27,7 +27,7 @@ payment in app or MCP** (PLAN §4d). Current code honours it — see §6.
 | Developer module | Yes | **Compiled into release too** | Screens debuggable-gated at runtime; Activity/Sync-history deliberately ungated |
 | Permissions | 9 held + 1 `tools:node="remove"` + 1 merged (`WAKE_LOCK`) | — | MVP needs only `INTERNET` per PLAN; 8 held permissions serve post-v1/opt-in features |
 | targetSdk | **Unset** | — | Flagged, not decided (§4) |
-| Legacy VTOP/server/remote/OTP/Gmail | **Yes, large** | Partly (see §5) | Demo-gated in Kotlin; OTP/Gmail compiled unconditionally in Rust |
+| Legacy ERP/server/remote/OTP/Gmail | **Yes, large** | Partly (see §5) | Demo-gated in Kotlin; OTP/Gmail compiled unconditionally in Rust |
 
 ---
 
@@ -40,10 +40,10 @@ payment in app or MCP** (PLAN §4d). Current code honours it — see §6.
   There is no invite-code entry UI anywhere in Kotlin.
 - But the machinery is still in the tree:
   - `AppPhase.InviteGate` is a live domain type:
-    `rust/vmate-domain/src/foundations/session_phase.rs:54` (transitions at
+    `rust/mmate-domain/src/foundations/session_phase.rs:54` (transitions at
     `:157-164`, tests at `:448-525`). It reaches Kotlin through the generated
     FFI bindings (`shell/src/mitaoemate/App.kt:16` imports `mitaoemate.core.AppPhase`).
-  - The real gate is `rust/vmate-core/src/remote/access.rs:1-14` — global
+  - The real gate is `rust/mmate-core/src/remote/access.rs:1-14` — global
     `invite_only` + per-feature `server_invite_only`, fail-closed on fresh
     installs, live unlock via Convex `access:check`; it also carries a fallback
     Discord invite URL constant (`access.rs:39`, value not reproduced here).
@@ -53,11 +53,11 @@ payment in app or MCP** (PLAN §4d). Current code honours it — see §6.
     (`core/test/mitaoemate/data/AppStoreBootFailedTest.kt:158-159`).
 - Why it is inert today: `remote/access.rs` compiles only behind the
   off-by-default `remote-server` Cargo feature
-  (`rust/vmate-core/src/remote.rs:13-38` gates every real remote module;
-  `rust/vmate-core/Cargo.toml:14-15` `default = []`). Without the feature, the
-  stub in `rust/vmate-core/src/remote/stub.rs:1-11` answers instead — no server
-  URL read, nothing sent. `VMATE_SERVER_URL` is read only inside the gated
-  module (`rust/vmate-core/src/remote/edge.rs:16`) and is explicitly unset in
+  (`rust/mmate-core/src/remote.rs:13-38` gates every real remote module;
+  `rust/mmate-core/Cargo.toml:14-15` `default = []`). Without the feature, the
+  stub in `rust/mmate-core/src/remote/stub.rs:1-11` answers instead — no server
+  URL read, nothing sent. `MMATE_SERVER_URL` is read only inside the gated
+  module (`rust/mmate-core/src/remote/edge.rs:16`) and is explicitly unset in
   builds (`mise.toml:86`, `mise.toml:120`,
   `.github/workflows/android-build.yml:96`).
 - **Verdict:** not absent — frozen + stubbed. Absence is only achieved when
@@ -66,28 +66,28 @@ payment in app or MCP** (PLAN §4d). Current code honours it — see §6.
 
 ### 1b. Consent / handover / account machinery — same shape, plus inert types in the default build
 
-- Real modules, all `remote-server`-gated (`rust/vmate-core/src/remote.rs:13-38`):
+- Real modules, all `remote-server`-gated (`rust/mmate-core/src/remote.rs:13-38`):
   `remote/consent.rs`, `remote/handover.rs`, `remote/keys.rs`,
   `remote/backend.rs`, `remote/forwarding.rs`, `remote/server.rs`,
-  `remote/vitian.rs`, `remote/account_proof.rs`, `remote/regno.rs`,
+  `remote/backup.rs`, `remote/account_proof.rs`, `remote/regno.rs`,
   `remote/route.rs`, `remote/config.rs`, `remote/edge.rs`, `remote/plugins.rs`
-  (35 files / 23,631 `.rs` lines under `rust/vmate-core/src/remote/`, stub
+  (35 files / 23,631 `.rs` lines under `rust/mmate-core/src/remote/`, stub
   included; stub alone is 1,699 lines, `remote/stub.rs`).
 - The stub is fail-closed: "consent to send anything to a server is always
-  denied" (`rust/vmate-core/src/remote/stub.rs:1-11`).
+  denied" (`rust/mmate-core/src/remote/stub.rs:1-11`).
 - FFI credential-custody exports (cookie/regno consent, session handover,
   connected-app keys, server account/vault/password) are likewise gated:
-  `rust/vmate-ffi/src/remote.rs:1-7` and the `#[cfg(feature = "remote-server")]`
+  `rust/mmate-ffi/src/remote.rs:1-7` and the `#[cfg(feature = "remote-server")]`
   imports/exports at `remote.rs:13-29,50-61,183-396`;
-  `rust/vmate-ffi/Cargo.toml:17,23` (`default = []`).
+  `rust/mmate-ffi/Cargo.toml:17,23` (`default = []`).
 - **However, the domain types are compiled unconditionally.**
-  `rust/vmate-domain/Cargo.toml:16` defines `remote-server = []` (an empty
+  `rust/mmate-domain/Cargo.toml:16` defines `remote-server = []` (an empty
   feature — by design, per its comment, "Rust types stay compiled for
-  vmate-core's inert stub; only BoltFFI export is gated"), and
-  `rust/vmate-domain/src/lib.rs:19-34` unconditionally declares `account`,
-  `biometric_job`, `client_config`, `forwarding`, `gmail`, `server`, `vitian`
+  mmate-core's inert stub; only BoltFFI export is gated"), and
+  `rust/mmate-domain/src/lib.rs:19-34` unconditionally declares `account`,
+  `biometric_job`, `client_config`, `forwarding`, `gmail`, `server`, `backup`
   among its 16 modules. Sizes: `forwarding.rs`+`forwarding/` 2,403 lines,
-  `client_config.rs` 2,688, `server.rs` 298, `gmail.rs` 258, `vitian.rs` 151,
+  `client_config.rs` 2,688, `server.rs` 298, `gmail.rs` 258, `backup.rs` 151,
   `account.rs` 75, `biometric_job.rs` 32. So consent/handover/server *types*
   ship in the default `.so` even though no behaviour does.
 - Kotlin side: no consent/handover UI exists. The only Kotlin hits for
@@ -164,7 +164,7 @@ payment in app or MCP** (PLAN §4d). Current code honours it — see §6.
   developer screens are excluded from tabs/external opens
   (`shell/src/mitaoemate/Features.kt:49-67,103-112`).
 - Defence in depth in Rust: every `dev_*` entry point calls
-  `require_debuggable` (`rust/vmate-core/src/dev.rs:49-54`; 10 call sites at
+  `require_debuggable` (`rust/mmate-core/src/dev.rs:49-54`; 10 call sites at
   `dev.rs:121,161,232,260,279,301,344,407,427,441`), and the debuggable flag
   itself comes from the platform (`core/src@android/mitaoemate/data/AppCore.android.kt:83-90,114`).
   Related debug-only surfaces: `BackgroundSync.registerDebugTrigger`
@@ -235,12 +235,12 @@ data-extraction rules only bite at targetSdk ≥ 31, and Play enforces a recent
 target API (PLAN §9 release checklist, `docs/PLAN.md:1098-1103`, package L).
 The value is a release-engineering decision for Kunal/package L.
 
-## 5. Legacy VTOP / server / remote / OTP / Gmail inventory (Phase B excision candidates)
+## 5. Legacy ERP / server / remote / OTP / Gmail inventory (Phase B excision candidates)
 
 Nothing below was deleted. D1 (delete vs freeze-as-reference for the 8 server
 crates) is **Kunal's decision** (PLAN §2c); this section is inventory +
 recommendation only. Recommendation, aligning with PLAN: **delete** — upstream
-Vitap Mate remains readable in its own repo for inspiration, and every frozen
+MITAOE Mate remains readable in its own repo for inspiration, and every frozen
 crate still costs CI time today (`.github/workflows/rust-check.yml:64,66`
 clippy/test `--workspace`, plus the dedicated `remote-server` job
 `rust-check.yml:146-186`).
@@ -251,14 +251,14 @@ clippy/test `--workspace`, plus the dedicated `remote-server` job
 
 | Crate | Files (all / `.rs`) | `.rs` lines | Path deps | In default phone build? |
 |---|---|---|---|---|
-| `convex-client` | 13 / 12 | 6,841 | — | No — optional, `remote-server` only (`vmate-core/Cargo.toml:15,20`) |
-| `vtop-mcp` | 10 / 8 | 6,941 | vtop-analytics, vtop-client, vmate-server | No |
-| `vtop-engine` | 13 / 11 | 3,588 | vtop-client, vmate-server, vmate-shared, vtop-mcp | No |
-| `vtop-proof` | 33 / 16 | 3,788 | vtop-proto | No — optional behind `proof` (`vmate-core/Cargo.toml:17,30`); dev-dep with `fake-vtop` (`:52`) |
-| `vitian-proto` | 7 / 5 | 2,957 | vtop-proto, vtop-analytics | No — optional, `remote-server` only (`vmate-core/Cargo.toml:21`) |
-| `vtop-verifier` | 8 / 7 | 2,265 | vtop-client, vmate-server, vmate-shared, vtop-proof | No |
-| `vmate-shared` | 16 / 7 | 1,482 | — | **Yes — unconditional** (`vmate-core/Cargo.toml:25`; also `vtop-client` re-exports its `mail_seal`, `rust/vtop-client/src/lib.rs:36`). Account/device-sig/mail-seal/mailbox/token formats (`rust/vmate-shared/src/lib.rs:15-22`); used by `vmate-core` device/gmail/host code even in local-only builds. Excising it requires touching those callers, not just dropping the crate. |
-| `vmate-server` | 3 / 2 | 595 | — | No (but checked in CI: `rust-check.yml:61`) |
+| `convex-client` | 13 / 12 | 6,841 | — | No — optional, `remote-server` only (`mmate-core/Cargo.toml:15,20`) |
+| `erp-mcp` | 10 / 8 | 6,941 | erp-analytics, page-client, mmate-server | No |
+| `erp-engine` | 13 / 11 | 3,588 | page-client, mmate-server, mmate-shared, erp-mcp | No |
+| `page-proof` | 33 / 16 | 3,788 | page-proto | No — optional behind `proof` (`mmate-core/Cargo.toml:17,30`); dev-dep with `fake-erp` (`:52`) |
+| `backup-proto` | 7 / 5 | 2,957 | page-proto, erp-analytics | No — optional, `remote-server` only (`mmate-core/Cargo.toml:21`) |
+| `erp-verifier` | 8 / 7 | 2,265 | page-client, mmate-server, mmate-shared, page-proof | No |
+| `mmate-shared` | 16 / 7 | 1,482 | — | **Yes — unconditional** (`mmate-core/Cargo.toml:25`; also `page-client` re-exports its `mail_seal`, `rust/page-client/src/lib.rs:36`). Account/device-sig/mail-seal/mailbox/token formats (`rust/mmate-shared/src/lib.rs:15-22`); used by `mmate-core` device/gmail/host code even in local-only builds. Excising it requires touching those callers, not just dropping the crate. |
+| `mmate-server` | 3 / 2 | 595 | — | No (but checked in CI: `rust-check.yml:61`) |
 
 **6 legacy app crates (replace-clean per PLAN §2c, not simple deletion)** —
 286 `.rs` files, 151,933 `.rs` lines. These *are* the current app core;
@@ -267,12 +267,12 @@ only as their replacements land:
 
 | Crate | Files (all / `.rs`) | `.rs` lines | Path deps | Notes |
 |---|---|---|---|---|
-| `vmate-core` | 145 / 142 | 71,513 | vmate-domain, vtop-analytics, vtop-client, vmate-shared, erp-proto (+ optional convex-client, vitian-proto, vtop-proof) | Biggest excision surface; sub-inventory in 5b. Only MITAOE dependency is `erp-proto` for excluded-payment labels (`vmate-core/Cargo.toml:26-28`) — payment stays out (§6). |
-| `vmate-domain` | 56 / 53 | 26,735 | vtop-analytics, vtop-proto | Types compiled unconditionally incl. server/forwarding/gmail/vitian (§1b). `policy/` alone is 24 files / 14,913 lines. |
-| `vtop-analytics` | 38 / 35 | 23,882 | vtop-proto | VIT rules (75% threshold etc.) — write-clean `erp-analytics` after rules sourced. |
-| `vtop-proto` | 120 / 32 | 19,343 | — | 88 non-`.rs` files (fixtures/assets incl. captcha model + CA pem per PLAN F17) — delete wholesale once `erp-proto` is wired. |
-| `vtop-client` | 18 / 17 | 7,855 | vmate-shared, vtop-proto | VTOP transport + Gmail API client used by `vmate-core/src/gmail.rs:22-23`. |
-| `vmate-ffi` | 8 / 7 | 2,605 | vmate-core, vmate-domain, vtop-analytics | `remote.rs` (436 lines) is the gated consent/handover surface (§1b); `account.rs` (103) exports OTP submit/resend/cancel/await unconditionally (`account.rs:54-67`). |
+| `mmate-core` | 145 / 142 | 71,513 | mmate-domain, erp-analytics, page-client, mmate-shared, erp-proto (+ optional convex-client, backup-proto, page-proof) | Biggest excision surface; sub-inventory in 5b. Only MITAOE dependency is `erp-proto` for excluded-payment labels (`mmate-core/Cargo.toml:26-28`) — payment stays out (§6). |
+| `mmate-domain` | 56 / 53 | 26,735 | erp-analytics, page-proto | Types compiled unconditionally incl. server/forwarding/gmail/backup (§1b). `policy/` alone is 24 files / 14,913 lines. |
+| `erp-analytics` | 38 / 35 | 23,882 | page-proto | VIT rules (75% threshold etc.) — write-clean `erp-analytics` after rules sourced. |
+| `page-proto` | 120 / 32 | 19,343 | — | 88 non-`.rs` files (fixtures/assets incl. captcha model + CA pem per PLAN F17) — delete wholesale once `erp-proto` is wired. |
+| `page-client` | 18 / 17 | 7,855 | mmate-shared, page-proto | ERP transport + Gmail API client used by `mmate-core/src/gmail.rs:22-23`. |
+| `mmate-ffi` | 8 / 7 | 2,605 | mmate-core, mmate-domain, erp-analytics | `remote.rs` (436 lines) is the gated consent/handover surface (§1b); `account.rs` (103) exports OTP submit/resend/cancel/await unconditionally (`account.rs:54-67`). |
 
 **3 new MITAOE crates (keep)** — 64 `.rs` files, 21,375 `.rs` lines:
 `erp-proto` (69 files / 40 `.rs` / 11,683 lines, no path deps),
@@ -280,26 +280,26 @@ only as their replacements land:
 `mmate-mcp` (13 / 10 / 3,059, no path deps). None depends on any legacy crate —
 the clean side of the tree is already severable.
 
-Dependency shape that matters for excision order: `vmate-ffi → vmate-core →
-{vmate-domain, vtop-analytics, vtop-client, vmate-shared, erp-proto}`;
-`vmate-domain → {vtop-analytics, vtop-proto}`; `vtop-analytics → vtop-proto`;
-`vtop-client → {vmate-shared, vtop-proto}`. The 8 D1 crates hang off this
-graph only through optional features — except `vmate-shared` (above) and the
-server crates' own deps on `vtop-client`/`vtop-proto`/`vtop-analytics`,
+Dependency shape that matters for excision order: `mmate-ffi → mmate-core →
+{mmate-domain, erp-analytics, page-client, mmate-shared, erp-proto}`;
+`mmate-domain → {erp-analytics, page-proto}`; `erp-analytics → page-proto`;
+`page-client → {mmate-shared, page-proto}`. The 8 D1 crates hang off this
+graph only through optional features — except `mmate-shared` (above) and the
+server crates' own deps on `page-client`/`page-proto`/`erp-analytics`,
 which die with them.
 
-### 5b. Legacy submodules inside `vmate-core` / `vmate-domain`
+### 5b. Legacy submodules inside `mmate-core` / `mmate-domain`
 
 | Submodule | Size | Compiled by default? | Excision note |
 |---|---|---|---|
-| `vmate-core/src/remote/` + `remote.rs` | 36 files, 23,682 lines (incl. 1,699-line stub) | Real modules **no** (`remote.rs:13-38`); stub yes | Invite/consent/handover/keys/backend/forwarding/vitian/account-proof (§1). Deletes with D1=delete; stub deletes with it once callers are rewritten. |
-| `vmate-core/src/otp/` | 6 files, 2,906 lines | **Yes** — `mod otp;` unconditional (`lib.rs:94`), board constructed in core (`lib.rs:246,278`) | VTOP emailed-OTP prompt/autofill. MITAOE login is captcha-based; OTP sheet never carried over (PLAN §2b). FFI exports at `vmate-ffi/src/account.rs:54-67`. |
-| `vmate-core/src/gmail.rs` + `gmail/` | 2 files, 1,752 lines | **Yes** — `mod gmail;` unconditional (`lib.rs:87`) | Gmail BYOK OAuth + OTP reading (`gmail.rs:1-7`), sealed under `"gmail"` secret name; delegates to `vtop_client::gmail`. Never-carry-over (PLAN §7). |
-| `vmate-core/src/mess_menu.rs` + `mess_menu/` | 2 files, 615 lines | Yes (`lib.rs:91`) | VIT mess-menu JSON; no MITAOE ERP mess module exists (public menu is post-v1 P9, currency-checked). |
-| `vmate-core/src/vtop_recent.rs` + `vtop_recent/` | 2 files, 945 lines | Yes (`lib.rs:110`) | VTOP recents; also carries the payment-page purge (§6) — the *guard behaviour* must be re-homed in clean code before this deletes. |
-| `vmate-core/src/session.rs` + `session/`, `sync/` | 1,634 + 9,111 lines | Yes | VTOP session/sync orchestration — replaced by clean captcha-session machine (package F), not deleted ahead of it. |
-| `vmate-domain` legacy modules | forwarding 2,403; client_config 2,688; server 298; gmail 258; vitian 151; account 75; biometric_job 32 | Yes, types only (§1b) | Delete with the clean domain rewrite; `client_config` also drives the remote forced-update (§2). |
-| `vmate-ffi/src/remote.rs`, `account.rs` (OTP part) | 436 + part of 103 lines | Gated / unconditional resp. | Clean FFI exposes MITAOE types only (PLAN §2c). |
+| `mmate-core/src/remote/` + `remote.rs` | 36 files, 23,682 lines (incl. 1,699-line stub) | Real modules **no** (`remote.rs:13-38`); stub yes | Invite/consent/handover/keys/backend/forwarding/backup/account-proof (§1). Deletes with D1=delete; stub deletes with it once callers are rewritten. |
+| `mmate-core/src/otp/` | 6 files, 2,906 lines | **Yes** — `mod otp;` unconditional (`lib.rs:94`), board constructed in core (`lib.rs:246,278`) | ERP emailed-OTP prompt/autofill. MITAOE login is captcha-based; OTP sheet never carried over (PLAN §2b). FFI exports at `mmate-ffi/src/account.rs:54-67`. |
+| `mmate-core/src/gmail.rs` + `gmail/` | 2 files, 1,752 lines | **Yes** — `mod gmail;` unconditional (`lib.rs:87`) | Gmail BYOK OAuth + OTP reading (`gmail.rs:1-7`), sealed under `"gmail"` secret name; delegates to `page_client::gmail`. Never-carry-over (PLAN §7). |
+| `mmate-core/src/mess_menu.rs` + `mess_menu/` | 2 files, 615 lines | Yes (`lib.rs:91`) | VIT mess-menu JSON; no MITAOE ERP mess module exists (public menu is post-v1 P9, currency-checked). |
+| `mmate-core/src/erp_recent.rs` + `erp_recent/` | 2 files, 945 lines | Yes (`lib.rs:110`) | ERP recents; also carries the payment-page purge (§6) — the *guard behaviour* must be re-homed in clean code before this deletes. |
+| `mmate-core/src/session.rs` + `session/`, `sync/` | 1,634 + 9,111 lines | Yes | ERP session/sync orchestration — replaced by clean captcha-session machine (package F), not deleted ahead of it. |
+| `mmate-domain` legacy modules | forwarding 2,403; client_config 2,688; server 298; gmail 258; backup 151; account 75; biometric_job 32 | Yes, types only (§1b) | Delete with the clean domain rewrite; `client_config` also drives the remote forced-update (§2). |
+| `mmate-ffi/src/remote.rs`, `account.rs` (OTP part) | 436 + part of 103 lines | Gated / unconditional resp. | Clean FFI exposes MITAOE types only (PLAN §2c). |
 
 ### 5c. Kotlin modules
 
@@ -310,11 +310,11 @@ which die with them.
 | `features/account` | 2 / 1 / 184 | Drop | Demo-only placeholder, still wired (`project.yaml:7`, `shell/module.yaml:18`) — §1b |
 | `features/wrapped` | 24 / 23 / 3,974 | Post-v1, write clean if revived | Still in build (`project.yaml:25`, `shell/module.yaml:36`) |
 | `features/developer` | 19 / 18 / 2,844 | Debug/internal only | Compiled into release, runtime-gated — §3 |
-| `features/vtop` | 19 / 18 / 6,769 | Write clean, small ("Open ERP" WebView) | Still VTOP-named/branded WebView incl. payment guard (§6); `project.yaml:24`, `shell/module.yaml:35` |
+| `features/erp` | 19 / 18 / 6,769 | Write clean, small ("Open ERP" WebView) | Still ERP-named/branded WebView incl. payment guard (§6); `project.yaml:24`, `shell/module.yaml:35` |
 | `widgets` | 11 / 10 / 2,125 | Post-v1 (E22 gated) | 3 widgets in build today on demo data; manifest receivers `:186-205` |
 | `themes/*` (6 packs) | 40 / 34 / 16,499 | Copy approved, cut from v1 | All in build, exported via `shell/module.yaml:12-17` |
 | `features/login` | 4 / 3 / 647 | Write clean + captcha UX; drop OTP/invite | Demo-only; `SignIn.NeedsOtp` still handled (`LoginScreen.kt:163`) |
-| `core` | 74 / 73 / 16,856 | Write clean, narrow | Carries legacy state: `otp`/`gmail`/`forwarding`/`vitian`/`inviteMessage` shell fields (`AppStore.kt:398-405`), Gmail OAuth opener (`AndroidSystemPort.kt:26`), `"gmail"` secret alias (`AndroidSecretPort.kt:33`), OTP-autofill settings residue (`SettingsScreen.kt:179-183,499-503` — already rendered "Not available in MITAOE Mate") |
+| `core` | 74 / 73 / 16,856 | Write clean, narrow | Carries legacy state: `otp`/`gmail`/`forwarding`/`backup`/`inviteMessage` shell fields (`AppStore.kt:398-405`), Gmail OAuth opener (`AndroidSystemPort.kt:26`), `"gmail"` secret alias (`AndroidSecretPort.kt:33`), OTP-autofill settings residue (`SettingsScreen.kt:179-183,499-503` — already rendered "Not available in MITAOE Mate") |
 | `app` | 62 / 11 / 3,562 | Write clean | Carries LiveUpdates/ClassMode/CalendarSync/BackgroundSync (1,875 lines across the 4 files) behind §4's permissions; PlayUpdate (§2) |
 | `shell` | 27 / 26 / 5,208 | Write clean | Inbox (post-v1 E21) + remote forced-update (§2) still present |
 
@@ -323,8 +323,8 @@ exist (19 feature modules on disk, none named outing/biometric) — PLAN's
 permanent drops are already effective at module level; only Rust residue
 (`biometric_job.rs`, OD-as-outing strings) remains. Kotlin "convex" hits are
 2 false positives (iOS net port comment, a shader); there is no Convex client
-in Kotlin. Kotlin files mentioning `vtop` in `src`: 43 — rename residue for
-the §2d grep-done audit, concentrated in `core`, `features/vtop`, `shell`.
+in Kotlin. Kotlin files mentioning `erp` in `src`: 43 — rename residue for
+the §2d grep-done audit, concentrated in `core`, `features/erp`, `shell`.
 
 ## 6. Payment / fees read-only — verified in current code
 
@@ -336,10 +336,10 @@ the §2d grep-done audit, concentrated in `core`, `features/vtop`, `shell`.
 - Parser side: `rust/erp-proto/src/parsers/fees.rs:1-6` (read-only, integer
   paise, payment pages never navigated or parsed); notice links are filtered
   for payment-like URLs (`rust/erp-proto/src/parsers/notices.rs:166-186`).
-- The legacy WebView actively blocks payment: `features/vtop/…/VtopPaymentGuard.kt`
-  + capture-phase script refusal (`VtopScripts.kt:123-184`), recents purge in
-  Rust (`vmate-core/src/vtop_recent.rs`, §5b). **Excision warning:** when
-  `features/vtop` and `vtop_recent` are deleted/rewritten in Phase B, this
+- The legacy WebView actively blocks payment: `features/erp/…/ErpPaymentGuard.kt`
+  + capture-phase script refusal (`ErpScripts.kt:123-184`), recents purge in
+  Rust (`mmate-core/src/erp_recent.rs`, §5b). **Excision warning:** when
+  `features/erp` and `erp_recent` are deleted/rewritten in Phase B, this
   guard behaviour must land in the clean Open-ERP WebView first — deleting
   the legacy module without re-homing the guard would silently open a payment
   surface, violating the no-payment rule.

@@ -418,7 +418,7 @@ fn a_popped_but_unsent_action_is_resent_after_reconnect() {
     // dies before the drainer hands it over, the action goes again on the
     // next socket instead of failing as in flight.
     let mut base = BaseConvexClient::new();
-    let path: UdfPath = "vtop:fetch".parse().unwrap();
+    let path: UdfPath = "erp:fetch".parse().unwrap();
     let mut receiver = std::pin::pin!(base.action(path, Default::default()));
     let popped = base.pop_next_message().unwrap();
     assert!(matches!(
@@ -443,7 +443,7 @@ fn a_popped_but_unsent_action_is_resent_after_reconnect() {
 
     // Once marked sent, the same reconnect fails it instead of resending.
     let mut base = BaseConvexClient::new();
-    let path: UdfPath = "vtop:fetch".parse().unwrap();
+    let path: UdfPath = "erp:fetch".parse().unwrap();
     let mut receiver = std::pin::pin!(base.action(path, Default::default()));
     let _ = base.pop_next_message().unwrap();
     base.mark_action_sent(0);

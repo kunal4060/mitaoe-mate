@@ -58,7 +58,7 @@ when the ERP changes mid-semester.
   detention/condonation rules). ERP-DATA-LAYER.md is more honest
   (threshold is "a parameter (75 assumed)"), but PLAN presents them as
   facts and the copied analytics hard-codes VIT's line
-  (`rust/vtop-analytics/src/records.rs:15` "Minimum attendance VIT
+  (`rust/erp-analytics/src/records.rs:15` "Minimum attendance VIT
   requires… the one owner of the 75% line").
 - **Fix/decision:** Cite the MITAOE academic rulebook/curriculum doc for
   each number or mark it UNVERIFIED in PLAN with the screen behaviour if
@@ -112,8 +112,8 @@ when the ERP changes mid-semester.
 - **Evidence:** A MasterSoft text captcha has been seen on the MITAOE ERP
   login page (hub brief). ERP-DATA-LAYER.md's own default is
   "show captcha to student", automated solving "not planned", and
-  upstream's solver (`rust/vtop-proto/src/captcha.rs`, 767 LOC +
-  `assets/captcha_model.bin` + 40 sample JPEGs) is trained on VTOP's
+  upstream's solver (`rust/page-proto/src/captcha.rs`, 767 LOC +
+  `assets/captcha_model.bin` + 40 sample JPEGs) is trained on ERP's
   captcha and will not transfer. If every login needs a human-solved
   captcha, then: sealed-password auto-relogin is dead, background sync
   (E12) and widget freshness degrade to "whenever the student last
@@ -166,7 +166,7 @@ when the ERP changes mid-semester.
   on the 6 kept crates", CI green as Phase-1 exit.
 - **Evidence:** Tree reality: **two** workflows
   (`.github/workflows/android-build.yml`, `rust-check.yml`); the library
-  is still `libvmate_ffi.so` (mise.toml, boltffi.toml, CI.md); the Rust
+  is still `libmmate_ffi.so` (mise.toml, boltffi.toml, CI.md); the Rust
   workspace still has **14 members** including all server crates
   (`rust/Cargo.toml` members list); `erp-proto` is a 15th standalone
   crate. CI.md itself ranks first-run failure risks (compileSdk 37.1
@@ -201,16 +201,16 @@ when the ERP changes mid-semester.
   a self-recorded pin, docs/CI.md) belongs in PLAN §8.
 
 ### F11 — major — BoltFFI rename is a 380-type regeneration event, not a rename
-- **Assumption:** PLAN §2: `vmate-ffi` → `mmate-ffi`, "copy shape",
+- **Assumption:** PLAN §2: `mmate-ffi` → `mmate-ffi`, "copy shape",
   exports 174 → ~60–80.
 - **Evidence:** RUST-CORE.md §3/§6: 41 export attributes, **380
-  `boltffi::data` types**, generated `VmateFfi*.kt` gitignored and
+  `boltffi::data` types**, generated `MmateFfi*.kt` gitignored and
   post-processed by `scripts/gen-kmp-ffi.py` with exact-string
-  expectations, detekt excludes `**/VmateFfi*.kt`, mise/CI/scripts grep
-  `libvmate_ffi.so` by name. Any mismatch breaks at codegen or Kotlin
+  expectations, detekt excludes `**/MmateFfi*.kt`, mise/CI/scripts grep
+  `libmmate_ffi.so` by name. Any mismatch breaks at codegen or Kotlin
   compile — the least locally-verifiable step (CI.md risk 3), on a VM
   that cannot run it.
-- **Fix/decision:** Keep `vmate_ffi` name until the shell can absorb
+- **Fix/decision:** Keep `mmate_ffi` name until the shell can absorb
   regenerated bindings in one push (RUST-CORE Phase 5); PLAN §1's
   diagram should not show `mmate-ffi` as current state. Budget the
   rename as its own phase with a bindings-diff check, not inside
@@ -218,18 +218,18 @@ when the ERP changes mid-semester.
 
 ### F12 — major — Package rename fallout is understated by ~4× and already corrupted the credit links
 - **Assumption:** PLAN §0: "14 `.kt` files still mention
-  `vitapmate`/`Vitap Mate`/`VTOP`"; rename done.
+  `mitaoemate`/`MITAOE Mate`/`ERP`"; rename done.
 - **Evidence:** Counted today: **54 `.kt` files** mention
-  vitap/vtop (case-insensitive), **398 files** tree-wide. Worse, the
+  mitaoe/erp (case-insensitive), **398 files** tree-wide. Worse, the
   find/replace already damaged attribution: `README.md:24,43` credit
   "[MITAOE Mate](https://github.com/itsAster0/mitaoe-mate)" — a
-  non-existent repo — and claim "the way MITAOE Mate brings VTOP data
+  non-existent repo — and claim "the way MITAOE Mate brings ERP data
   in"; `design/.../ContactLinks.kt:39` and
   `shell/.../UpdatesScreen.kt:49,292,297` point users at
   `itsAster0/mitaoe-mate`. `mise.toml` still carries upstream tasks
   referencing deleted `backend/`, `mail/`, `proxy/`, `deploy/`,
   `extension/`, iOS builds, Firebase distribution to
-  `mitaoemate.aster0.dev`, and `VMATE_SERVER_URL` bundle gating.
+  `mitaoemate.aster0.dev`, and `MMATE_SERVER_URL` bundle gating.
   `project.yaml`'s header cites an `AGENTS.md` that doesn't exist here.
 - **Fix/decision:** PLAN needs a rename-audit task with a grep-based
   definition of done (user-visible strings, URLs, log tags, deep links,
@@ -309,8 +309,8 @@ when the ERP changes mid-semester.
   stripped from the distributed binary; Lucide (ISC) attribution,
   font licence (once swapped), and other OSS notices need an in-app
   licences screen that PLAN mentions once and never schedules. Copied
-  non-code assets also carry obligations/questions: VTOP captcha
-  samples/model, Sectigo CA pem, mess-menu JSON in `vmate-domain`
+  non-code assets also carry obligations/questions: ERP captcha
+  samples/model, Sectigo CA pem, mess-menu JSON in `mmate-domain`
   (RUST-CORE §2) — all still in tree.
 - **Fix/decision:** Fix README credit now; add a licences-screen task
   with an inventory (code, icons, fonts, assets); delete upstream
@@ -333,10 +333,10 @@ when the ERP changes mid-semester.
 - **Assumption:** PLAN §2 keeps design (9,415) + 6 theme packs (14,906)
   + settings/Theme Studio (3,048) + developer module (2,282) + widgets
   + inbox + 12 adapted features, defers wrapped/coursepage, drops
-  account/vtop/outing/biometric.
+  account/erp/outing/biometric.
 - **Evidence:** Tree today: **225,345 LOC** of `.kt`+`.rs` alone,
   28 modules in `project.yaml` — including account, outing, biometric,
-  vtop, wrapped, all still compiling into every CI build. Themes +
+  erp, wrapped, all still compiling into every CI build. Themes +
   Theme Studio + developer tools ≈ 20k LOC of pure surface area that
   must survive every rename, detekt run, and upstream-divergence
   decision, for an app whose core value is "attendance % + timetable
@@ -350,15 +350,15 @@ when the ERP changes mid-semester.
 
 ### F20 — major — PLAN and RUST-CORE/COORDINATION disagree on the server crates; PLAN presents a decision that wasn't made
 - **Assumption:** PLAN §2: drop all 8 server/backend crates
-  (convex-client, vmate-shared, vitian-proto, vmate-server,
-  vtop-engine, vtop-mcp, vtop-proof, vtop-verifier), 25,233 LOC.
-- **Evidence:** RUST-CORE.md §4: keep convex-client + vmate-shared
+  (convex-client, mmate-shared, backup-proto, mmate-server,
+  erp-engine, erp-mcp, page-proof, erp-verifier), 25,233 LOC.
+- **Evidence:** RUST-CORE.md §4: keep convex-client + mmate-shared
   deferred, drop 6; COORDINATION.md decisions log: "server crates
   frozen until Phase 1 deletion decision with Kunal". Meanwhile all
   14 crates are workspace members, so CI compiles/tests server code
   (tokio/reqwest/axum surface, `cargo deny` advisories) on every push,
-  and `vmate-core` still depends on convex-client/vitian-proto/
-  vtop-proof (default `proof` feature) — the phone build graph
+  and `mmate-core` still depends on convex-client/backup-proto/
+  page-proof (default `proof` feature) — the phone build graph
   includes backend code PLAN says is dropped.
 - **Fix/decision:** One decision, recorded in COORDINATION + PLAN,
   before Phase 1: phone-only forever (delete, leaf-inward per
@@ -368,11 +368,11 @@ when the ERP changes mid-semester.
 ### F21 — major — Maintenance bus-factor is one non-MITAOE student plus one friend; plan has no owner model
 - **Assumption:** PLAN §9: "One developer, part-time" ships and,
   implicitly, maintains.
-- **Evidence:** The developer is at VIT-AP; the MITAOE user/tester is a
+- **Evidence:** The developer is at MITAOE; the MITAOE user/tester is a
   friend. ERP drift (MasterSoft updates, semester rollover, fee-head
   changes) will break parsers at the worst times (results/fees weeks)
   and needs someone with a live MITAOE login + device to capture new
-  fixtures — that dependency is never named. Upstream Vitap Mate will
+  fixtures — that dependency is never named. Upstream MITAOE Mate will
   keep moving; copy-first means every upstream fix is a manual port
   across a renamed, pruned tree (no merge path). Support load
   (login failures, "app shows wrong attendance") has no owner, channel,
@@ -468,7 +468,7 @@ when the ERP changes mid-semester.
   should be told, and biometric gating for credential use is
   mentioned in ERP-DATA-LAYER, not PLAN. Backup rules
   (`app/res/xml/data_extraction_rules.xml`) still comment about "the
-  VTOP session… Gmail tokens… forwarding address" — were the rules
+  ERP session… Gmail tokens… forwarding address" — were the rules
   re-audited for what MITAOE Mate actually stores (cookie jar, cache
   JSON with marks/fees)? The kept developer module (7-tap gate,
   inspector/flow/sync history, PLAN §2) plus JSON-lines logs
@@ -541,7 +541,7 @@ when the ERP changes mid-semester.
 
 ### F30 — minor — §0/§8 fact table is already stale in at least six places
 - **Evidence:** "one workflow" → two (F9). "14 `.kt` files mention
-  vitap/VTOP" → 54 (F12). "1,099 files" → 1,138 on disk (docs +
+  mitaoe/ERP" → 54 (F12). "1,099 files" → 1,138 on disk (docs +
   erp-proto landed; PLAN doesn't date-stamp its count against them).
   `app` is 59 files in §0 but "61 / 3,186" in §2. §8's
   `libmmate_ffi.so` / "6 kept crates" describe the future as present
@@ -602,7 +602,7 @@ when the ERP changes mid-semester.
 ## Checklist the plan agent must address in revision
 
 - [ ] Phase 0.5: green CI on the tree as-is, recorded, before strip/rename (F9)
-- [ ] Correct §0/§8 facts mechanically: workflows, file/LOC counts, 54-file rename residue, `libvmate_ffi.so`, 14+1 crates, theme count; fix README rings/home/credit links (F12, F17, F30)
+- [ ] Correct §0/§8 facts mechanically: workflows, file/LOC counts, 54-file rename residue, `libmmate_ffi.so`, 14+1 crates, theme count; fix README rings/home/credit links (F12, F17, F30)
 - [ ] Captcha-present base case: login UX, session-lifetime measurement in recon, downgraded E11/E12 promises, automated-solving ruled in/out with reasoning (F6, F7)
 - [ ] Auth safety rules: no retry on invalid-credentials/captcha without user, backoff/circuit breaker, password-change detection, lockout policy established without probing (F8)
 - [ ] Per-E-row "page doesn't exist / PDF-only / division-level" branches; totals-only vs per-lecture attendance split (F1, F3)
@@ -611,7 +611,7 @@ when the ERP changes mid-semester.
 - [ ] Server-crate decision made once (delete vs freeze-and-exclude-from-CI), PLAN/RUST-CORE/COORDINATION aligned (F20)
 - [ ] True MVP cut list with post-v1 re-entry criteria; every kept module justified (F19)
 - [ ] Toolchain bet stated with Gradle exit cost + local-build/device-testing story; CI latency measured, arm64-only debug considered (F10, F14)
-- [ ] BoltFFI rename as its own phase with bindings-diff gate; `vmate_ffi` kept until then (F11)
+- [ ] BoltFFI rename as its own phase with bindings-diff gate; `mmate_ffi` kept until then (F11)
 - [ ] Font swap landed in Phase 1 (file + licence + in-app credit + metrics pass) or "same design" claim withdrawn (F15)
 - [ ] Name/distribution decision + rename fallback + sideload plan before Phase 5; disclaimer on login screen (F16)
 - [ ] Licences screen + asset inventory; delete captcha samples/CA/mess JSON with their features; verify About credit in built APK (F17)
@@ -644,9 +644,9 @@ sequence (13 headings), no duplicate §§8–12, no duplicated long lines,
 maxima to 60; "35–60 focused days" is internally consistent, and the old
 19–32/22–38/28–51 figures survive only as history in §9's preamble.
 Repo facts spot-verified exact: 1,139 files, 55 `.kt` / 405 tree-wide
-vitap/vtop hits, 2 workflows, 14 workspace crates + standalone
+mitaoe/erp hits, 2 workflows, 14 workspace crates + standalone
 `erp-proto`, `app/` 59 files, 28 modules, 225,345 `.kt`+`.rs` LOC,
-README credit links now `itsAster0/vitap-mate`, "~5,795" only as withdrawn.
+README credit links now `itsAster0/mitaoe-mate`, "~5,795" only as withdrawn.
 
 **Verdict counts: 23 fixed, 7 partially, 1 risk-accepted-ok, 0 not fixed.**
 Checklist (26 items): 19 done, 6 partial, 1 risk-accepted.
@@ -665,7 +665,7 @@ Checklist (26 items): 19 done, 6 partial, 1 risk-accepted.
 | F8 | fixed | Hard auth rules; lockout established without probing |
 | F9 | fixed (plan) | Phase 0.5 gate + facts corrected; **execution blocker remains: no green run exists** |
 | F10 | risk-accepted-ok | Bet + 5–10 d Gradle exit stated, CI-only repriced; local-build machine still an undated open decision (N3) |
-| F11 | fixed | Own phase, bindings-diff gate, `vmate_ffi` kept; priced post-v1 |
+| F11 | fixed | Own phase, bindings-diff gate, `mmate_ffi` kept; priced post-v1 |
 | F12 | partially | Counts/audit correct, but "credit links fixed… Done" (§0) is overbroad — residual corrupted URLs in code (N2) |
 | F13 | fixed (plan) | detekt fix + first run inside Phase 0.5 gate |
 | F14 | fixed (plan) | Latency measured, arm64-only/caching evaluated at Phase 0.5; no latency budget/cap stated |
@@ -698,7 +698,7 @@ exactly", mock-first fees/notices sequencing; ERP-DATA-LAYER.md typed
 `max_marks()` 30/20/50; RUST-CORE.md `libmmate_ffi.so` as build output.
 README (public face) still promises a 75% calculator, widgets, background
 sync + inbox, "same design… today-first home, attendance rings", and
-contains the nonsense line "the same way MITAOE Mate brings VTOP data in"
+contains the nonsense line "the same way MITAOE Mate brings ERP data in"
 (README:27) — §0 understates this as rings/home only, scheduled Phase 1.
 An implementer following SCREENS.md rebuilds exactly the F2/F29 failure.
 Fix: precedence clause + stale-doc quarantine list in PLAN §0, README
@@ -711,7 +711,7 @@ README credit is genuinely fixed. But `ContactLinks.kt:37-39` and
 the GitHub repo. Worse, two corrupted URLs survive untouched:
 `features/account/.../ConnectedAppsScreen.kt:68`
 (`itsAster0/mitaoe-mate/releases/tag/extension-latest`) and
-`rust/vmate-domain/src/client_config.rs:20,1055`
+`rust/mmate-domain/src/client_config.rs:20,1055`
 (`itsAster0/mitaoe-mate/releases/latest` as `DEFAULT_SIDELOAD_URL`).
 The sideload/update default pointing at a repo that does not exist — under
 another user's namespace, who could create it — is a supply-chain footgun
@@ -736,7 +736,7 @@ mock rework (+20% F–I) as "allowances" — if recon forces any of them,
 MVP exceeds 60. Package A (2–4 d) is "green CI as-is" yet includes fixing
 compileSdk/signing/detekt, i.e. changing the tree it baselines; if the
 37.1 platform or signing model fights back, A has no contingency.
-B (6–9 d: strip 5 features + themes, prune 57,809-LOC `vmate-core`,
+B (6–9 d: strip 5 features + themes, prune 57,809-LOC `mmate-core`,
 rename audit to grep-zero across 405 files, mise cleanup) overlaps C
 (account/consent strip counted in both) and remains the optimistic pole
 for a CI-only developer. Themes "delete-vs-exclude-from-build" undecided:
@@ -768,14 +768,14 @@ Verify both mechanisms at Phase 0.5.
 
 **Before any push to the public repo:**
 1. README false promises (75% calculator, widgets, background sync,
-   "same design", rings, VTOP line) — correct or clearly mark planned/
+   "same design", rings, ERP line) — correct or clearly mark planned/
    unverified (N1). PLAN §7 itself forbids the "same design" claim.
 2. Residual/mislabelled URLs: `itsAster0/mitaoe-mate` in
    ConnectedAppsScreen + `client_config.rs` sideload default;
    Instagram/Website tiles pointing at GitHub (N2).
 3. Companion docs pushed as-is contradict PLAN (fixed IA/MSE/ESE,
    mock-first) — add precedence/quarantine note at minimum (N1).
-4. Tree still contains VTOP captcha model/samples, Sectigo CA pem,
+4. Tree still contains ERP captcha model/samples, Sectigo CA pem,
    mess-menu JSON slated for deletion — pushing redistributes them
    publicly again; delete first or explicitly accept.
 5. No claim, anywhere pushed, that the tree builds: no green CI run exists.

@@ -479,10 +479,15 @@ fn real_table_wins_over_mock_rows_and_mock_is_only_fallback() {
     assert_eq!(data.drives.len(), 1);
     assert_eq!(data.drives[0].company, "Real Table Ltd");
 
-    // An incomplete header does not block the mock fallback.
+    // An incomplete header does not block the mock fallback. The
+    // marker still opens the body (the fixture format's documented
+    // shape: a marker buried after other markup is page text,
+    // never a licence to serve mock rows), so the incomplete
+    // table sits between the marker and the mock rows.
     let html = format!(
-        "<table><tr><th>Company Name</th><th>Scheduled Date</th></tr></table>{}",
-        page(&drive(r#"data-company="Mock Only Ltd""#))
+        "{MARKER}<table><tr><th>Company Name</th><th>Scheduled Date</th></tr></table>\
+         <table>{}</table>",
+        drive(r#"data-company="Mock Only Ltd""#)
     );
     let data = placement::parse_placement(&html, NOW).expect("mock fallback parses");
     assert_eq!(data.drives.len(), 1);

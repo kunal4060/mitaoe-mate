@@ -106,7 +106,7 @@ class IosSystemPort(private val onCleanup: (PlatformCleanup) -> Unit = {}) : Sys
         // CFRelease(null) crashes, and index -1 on an empty chain would too:
         // either failure is just "no root found", as below.
         val policy = SecPolicyCreateBasicX509() ?: return emptyList()
-        SecTrustCreateWithCertificates(vtopIntermediate, policy, out.ptr)
+        SecTrustCreateWithCertificates(erpIntermediate, policy, out.ptr)
         CFRelease(policy)
         val trust = out.value ?: return emptyList()
         SecTrustSetNetworkFetchAllowed(trust, false)

@@ -105,7 +105,7 @@ internal val AttendanceCourse.reportedPercentLabel get() = erpPercentLabel(repor
 
 /**
  * Exam-kind naming as the core still emits it (CAT-I/CAT-II/FAT, Lab FAT) is
- * legacy VIT-AP terminology; MITAOE's exam naming is unsourced
+ * legacy MITAOE terminology; MITAOE's exam naming is unsourced
  * (docs/SCREENS.md), so horizons read "till exams" until ERP prints a name.
  * Only whole-word legacy names are mapped; a real ERP name passes through.
  * Calendar carries its own copy (features cannot depend on each other).

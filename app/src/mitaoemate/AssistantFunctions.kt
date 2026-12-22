@@ -29,7 +29,7 @@ import mitaoemate.ui.rememberHaptics
 /**
  * App functions for Android's assistant (Android 16+, AppFunctions): the timetable, attendance,
  * exams, marks, grades and academic calendar the app has saved, read only and
- * never from the network, as JSON built by Rust (`rust/vmate-core/src/assistant.rs`). Dates are
+ * never from the network, as JSON built by Rust (`rust/mmate-core/src/assistant.rs`). Dates are
  * YYYY-MM-DD and times HH:MM (24-hour), India time (IST). Off until the student turns on
  * Settings → Assistant. The compiler generates `MitaoemateFunctions` (the service in the manifest)
  * and `assets/mitaoemate_functions.xml`. Flows `assistant.*`.

@@ -1,0 +1,7 @@
+Kotlin Toolchain version 0.13.0 (abc7a5f, 2026-10-01)
+running on Linux 7.0.0-58-generic jvm arch amd64
+
+00:27.907 WARN                            LoggingProblemReporter    /home/hatch/workspace/mitaoe-mate/app/module.yaml:15:14: Android signing enabled, but `/home/hatch/workspace/mitaoe-mate/app/keystore.properties` does not exist
+00:28.215 ERROR                           MainKt                    Unable to resolve module by name 'features/erp'.
+
+Available modules: account admitcard app attendance calendar core coursepage cyberpunk design developer docs exams fees grades holiday liquidglass login marks notebook nothing notices od profile retropixel settings shell timetable erp widgets wrapped

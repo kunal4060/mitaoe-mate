@@ -129,6 +129,7 @@ fun ActivityTitle(title: String) {
     if (activity) ActivitySheet { activity = false }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AccountButton(feature: Feature?, onClick: () -> Unit) {
     val strings = appStrings

@@ -1,0 +1,17 @@
+{
+    "codeVersion": "0.13.0",
+    "inputValues": {
+        "%outputs%": "/home/hatch/workspace/mitaoe-mate/build/generated/notices/common/src/compose/resources/accessors",
+        "makeAccessorsPublic": "false",
+        "packageName": "\"notices.generated.resources\"",
+        "packagingDir": "\"composeResources/notices.generated.resources/\"",
+        "resClassName": "\"Res\""
+    },
+    "inputFiles": [],
+    "inputFilesState": {},
+    "outputValues": {},
+    "outputFiles": [],
+    "outputFilesState": {},
+    "excludedOutputFiles": [],
+    "dynamicInputs": {}
+}

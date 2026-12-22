@@ -384,7 +384,7 @@ internal fun redactWidget(hostCategory: Int): Boolean =
 internal fun previewRedacted(widgetCategory: Int): Boolean =
     widgetCategory != AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN
 
-/** The demo account's username (vmate-core/src/demo.rs); core's copy is module-internal, so widgets carry their own like the login/account features do. */
+/** The demo account's username (mmate-core/src/demo.rs); core's copy is module-internal, so widgets carry their own like the login/account features do. */
 internal const val WIDGET_DEMO_USERNAME = "DEMO2026"
 
 internal fun isDemoUsername(username: String?): Boolean =

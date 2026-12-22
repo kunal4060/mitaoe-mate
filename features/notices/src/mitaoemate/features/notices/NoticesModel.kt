@@ -6,7 +6,7 @@ import androidx.compose.runtime.setValue
 
 /**
  * Kotlin-side mirror of the bridge record `ErpNotices`
- * (rust/vmate-domain/src/erp_pages.rs), field for field. ERP prints
+ * (rust/mmate-domain/src/erp_pages.rs), field for field. ERP prints
  * most notice fields optionally, so they stay optional here — absent
  * is never invented downstream (docs/SCREENS-DATA-AUDIT.md N1).
  * [NoticeRecord.attachmentUrl] is only ever a plain public https

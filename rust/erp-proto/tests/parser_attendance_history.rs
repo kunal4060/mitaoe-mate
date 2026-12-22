@@ -628,11 +628,18 @@ fn real_banner_total_and_footer_rows_are_not_sessions() {
 #[test]
 fn mock_fallback_only_when_no_table_anchors() {
     // A real-shaped table inside a comment or script is text: the
-    // mock body still parses through the fallback.
+    // mock body still parses through the fallback. The marker
+    // still opens the body (the fixture format's documented shape:
+    // a marker buried after other markup is page text, never a
+    // licence to serve mock rows), so the decoy sits between the
+    // marker and the mock rows.
     let decoy = "<!-- <table><tr><th>Date</th><th>Slot</th><th>Status</th></tr>\
         <tr><td>01-12-2026</td><td>09:00</td><td>ABSENT</td></tr></table> -->\
         <script>\"<table><tr><th>Date</th><th>Slot</th><th>Status</th></tr>\"</script>";
-    let body = format!("{decoy}{}", page(&row("2026-12-01", "PRESENT")));
+    let body = format!(
+        "{MARKER}{decoy}<body data-mock-course-code=\"MOCK301\">{}</body>",
+        row("2026-12-01", "PRESENT")
+    );
     let data = parse_attendance_history(&body, NOW).expect("mock fallback parses");
     assert_eq!(data.course_code, "MOCK301");
     assert_eq!(data.entries.len(), 1);

@@ -152,7 +152,7 @@ data class AppStrings(
         "coursepage" -> coursePage
         "docs" -> docs
         "profile" -> profile
-        "vtop" -> erp
+        "erp" -> erp
         "wrapped" -> wrapped
         "inspector" -> inspector
         else -> null

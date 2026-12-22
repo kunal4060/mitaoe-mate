@@ -1,6 +1,6 @@
 //! reqwest transport (feature `reqwest`): desktop, MCP and tests.
 //!
-//! rustls + ring + bundled webpki roots, like `vtop-client` — no
+//! rustls + ring + bundled webpki roots, like `page-client` — no
 //! system certificate store, no OpenSSL (deny.toml bans both).
 //! Redirects are never followed and reqwest's cookie store is
 //! never enabled: the client's host-pinned jar is the only jar.

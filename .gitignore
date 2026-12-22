@@ -45,10 +45,10 @@ mise.local.toml
 
 # Built Rust libraries, generated BoltFFI Kotlin bindings, and Perfetto captures
 app/jniLibs/
-core/src/mitaoemate/core/VmateFfi.kt
-core/src/mitaoemate/core/VmateFfiCommon.kt
-core/src@android/mitaoemate/core/VmateFfiNative.android.kt
-core/src@ios/mitaoemate/core/VmateFfiNative.ios.kt
+core/src/mitaoemate/core/MmateFfi.kt
+core/src/mitaoemate/core/MmateFfiCommon.kt
+core/src@android/mitaoemate/core/MmateFfiNative.android.kt
+core/src@ios/mitaoemate/core/MmateFfiNative.ios.kt
 rust/apple/*.xcframework/
 rust/apple/**/*.a
 rust/apple/.build/

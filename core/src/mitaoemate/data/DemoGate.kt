@@ -6,7 +6,7 @@ import kotlinx.coroutines.withContext
 import mitaoemate.core.Core
 import mitaoemate.observability.flow
 
-/** The demo account's username (vmate-core/src/demo.rs); the only account allowed in this demo-only build. */
+/** The demo account's username (mmate-core/src/demo.rs); the only account allowed in this demo-only build. */
 internal const val DEMO_USERNAME = "DEMO2026"
 
 /**
@@ -21,7 +21,7 @@ internal fun demoGateNeedsSignOut(usernames: List<String?>): Boolean =
 /**
  * P0-1 (docs/RED-TEAM-2.md): demo-only until the MasterSoft erp-client lands. A real account
  * restored from a previous build would otherwise stay signed in here, and any fetch/sync could
- * silently re-login with its saved password through the legacy VTOP client (captcha auto-solve
+ * silently re-login with its saved password through the legacy ERP client (captcha auto-solve
  * included).
  *
  * Callers must run this on a freshly constructed [Core] *before* publishing it — before
@@ -31,7 +31,7 @@ internal fun demoGateNeedsSignOut(usernames: List<String?>): Boolean =
  * `CoreHolder.boot` then re-runs as a no-op second line.
  *
  * Fail closed: Rust's `signOut` returns `Unit` and swallows its own step failures
- * (vmate-ffi `catch_async_unit`, vmate-core `traced`/`traced_sync`), so a throw is not the signal
+ * (mmate-ffi `catch_async_unit`, mmate-core `traced`/`traced_sync`), so a throw is not the signal
  * — the postcondition is. If a non-demo account is still saved or signed in after sign-out, this
  * throws, boot fails, and the core is never published, rather than running with that account
  * still restored. The postcondition is the gate predicate itself, not "both null": a demo

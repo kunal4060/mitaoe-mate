@@ -26,7 +26,7 @@ internal object NothingIcons {
         "p_tt" to "timetable",
         "p_att" to "attendance",
         "p_more" to "more",
-        "erp" to "vtop",
+        "erp" to "erp",
     )
 
     // Built eagerly in object init (class-init is thread-safe): a lazy
@@ -192,7 +192,7 @@ private val Glyphs: Map<String, GlyphScope.() -> Unit> = mapOf(
         }
     },
     // Portal window: header LEDs above content bars.
-    "vtop" to glyph {
+    "erp" to glyph {
         frame(3f, 4f, 21f, 20f, 3.5f)
         line(3f, 8.5f, 21f, 8.5f)
         dot(6f, 6.25f, 0.9f)

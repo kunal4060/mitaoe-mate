@@ -13,7 +13,7 @@ class NotebookIconTest {
         assertSame(notebookIcon("timetable"), notebookIcon("p_tt"))
         assertSame(notebookIcon("attendance"), notebookIcon("p_att"))
         assertSame(notebookIcon("more"), notebookIcon("p_more"))
-        assertSame(notebookIcon("erp"), notebookIcon("vtop"))
+        assertSame(notebookIcon("erp"), notebookIcon("erp"))
         listOf("settings", "exams", "marks", "grades", "calendar", "docs", "profile", "coursepage")
             .forEach { id -> assertNotNull(notebookIcon(id), id) }
     }

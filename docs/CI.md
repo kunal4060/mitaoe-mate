@@ -3,7 +3,7 @@
 GitHub Actions is the compiler for this repo: the dev VM has no Android SDK,
 cargo, or Java build proof, so nothing below was verified by a local build.
 This file started as a static cross-check of the workflow files against the
-tree as of 21 Dec 2026 (scaffold copy of Vitap Mate, renamed); it now also
+tree as of 21 Dec 2026 (scaffold copy of MITAOE Mate, renamed); it now also
 records the first real runs. Counts in "Static verification" are
 scaffold-time and go stale as the tree grows (30 `module.yaml` files at
 last count; biometric/outing modules removed) — run results below are the proof, counts are not.
@@ -12,7 +12,7 @@ last count; biometric/outing modules removed) — run results below are the proo
 
 | Workflow | Latest evidence | Result |
 |---|---|---|
-| App Build #22 | [run 50783384858](https://github.com/kunal4060/mitaoe-mate/actions/runs/50783384858), manual dispatch at `4b79a2d3`, 18m38s | **GREEN once** — detekt + Build APK (incl. `./kotlin test`) both passed; debug APK 31.7 MB on the runner, uploaded artifact `mitaoemate-debug-apk` 30.2 MB, both ABIs' `libvmate_ffi.so` verified inside |
+| App Build #22 | [run 50783384858](https://github.com/kunal4060/mitaoe-mate/actions/runs/50783384858), manual dispatch at `4b79a2d3`, 18m38s | **GREEN once** — detekt + Build APK (incl. `./kotlin test`) both passed; debug APK 31.7 MB on the runner, uploaded artifact `mitaoemate-debug-apk` 30.2 MB, both ABIs' `libmmate_ffi.so` verified inside |
 | App Build #30 | [run 50787815447](https://github.com/kunal4060/mitaoe-mate/actions/runs/50787815447) at `b6ad6bcb` | In progress at snapshot; #23–#29 were cancelled by concurrency (`cancel-in-progress`) during a burst of pushes, not failures |
 | Rust Check #14 | [run 50786850939](https://github.com/kunal4060/mitaoe-mate/actions/runs/50786850939) at `12b2ea17` | **RED** — deny green, workspace + erp fmt green, workspace clippy green; erp-proto clippy red, workspace tests red (causes below) |
 | Rust Check #15 | [run 50787815496](https://github.com/kunal4060/mitaoe-mate/actions/runs/50787815496) at `b6ad6bcb` | **RED** — same shape: deny + fmt green, erp-proto clippy red, workspace tests red (causes below) |
@@ -33,19 +33,19 @@ a Rust Check run is fully green on the same head as a green App Build.
   with &str` at `tests/fixtures.rs:494`. The erp **test step never runs**
   while clippy fails to compile the test target, so erp fixture tests have
   no CI result yet either way.
-- **Workspace tests** (`cargo test --workspace`, failure is in `vmate-core`
+- **Workspace tests** (`cargo test --workspace`, failure is in `mmate-core`
   lib tests): #14 = 473 passed / 5 failed / 2 ignored; #15 = 474 passed /
   4 failed / 2 ignored. Remaining failures at #15, all in code the P0 purge
   (RED-TEAM-2 P0-1/P0-2) is deleting or rewiring, so expect them to move,
   not to be fixed in place:
   - `demo::tests::demo_preview_stays_in_ram_and_preserves_saved_account` —
     got `PickingSemester { user: "DEMO2026", first_time: false }`, expected
-    `Ready { user: "DEMO2026" }` (`vmate-core/src/demo/tests.rs:218`).
+    `Ready { user: "DEMO2026" }` (`mmate-core/src/demo/tests.rs:218`).
   - `remote::backend::auth::tests::a_saved_jwt_is_taken_up_after_a_restart_only_while_fresh_and_for_its_student`
     — `matches!(step, Step::Ready(_))` false (`remote/backend/auth/tests.rs:88`).
   - `remote::backend::auth::tests::a_renewal_without_a_refresh_token_saves_its_jwt_and_still_marks_the_student`
     — expected `Effect::SaveRefresh(Some(kept("")))` (`remote/backend/auth/tests.rs:109`).
-  - `tests::calls_log_ms_and_outcome_without_secrets` (`vmate-core/src/tests.rs:61`).
+  - `tests::calls_log_ms_and_outcome_without_secrets` (`mmate-core/src/tests.rs:61`).
   - Fixed between #14 and #15: `otp::entry::tests::gmail_refusing_ends_autofill_and_has_settings_read_again`.
 - **Green and staying green so far:** `cargo deny check` (advisories +
   licences) passed in #10, #14 and #15 — the earlier deny red is resolved;
@@ -70,7 +70,7 @@ Triggers: push to `main`, pull requests (both `paths-ignore`:
   `core`, `design`, `widgets`, `features`, `themes` — so a new
   `src@*`/`test@*` source set is linted without editing the input list,
   with `detekt.yml` on top of the
-  defaults, excluding generated `**/VmateFfi*.kt`. The `mise run detekt`
+  defaults, excluding generated `**/MmateFfi*.kt`. The `mise run detekt`
   task uses the same input list and warns when the local detekt is not
   the CI pin (1.23.8); the local task does not checksum-verify a local
   detekt install.
@@ -81,12 +81,12 @@ Triggers: push to `main`, pull requests (both `paths-ignore`:
   the `aarch64-linux-android` / `armv7-linux-androideabi` targets;
   `boltffi_cli` 0.32.1 from crates.io; NDK r28c; then
   `mise run rust-android` (task exists in `mise.toml`) builds
-  `libvmate_ffi.so` for both ABIs into `app/jniLibs` and generates the
-  BoltFFI Kotlin bindings, with **no `VMATE_SERVER_URL`** — local-only, no
+  `libmmate_ffi.so` for both ABIs into `app/jniLibs` and generates the
+  BoltFFI Kotlin bindings, with **no `MMATE_SERVER_URL`** — local-only, no
   default backend baked in. Then the Android SDK platform is installed
   **explicitly** (see compileSdk note below), `./kotlin build`, a check that the APK at
   `build/tasks/_app_buildAndroidDebug/gradle-project-debug.apk` contains
-  `lib/arm64-v8a/libvmate_ffi.so` and `lib/armeabi-v7a/libvmate_ffi.so`,
+  `lib/arm64-v8a/libmmate_ffi.so` and `lib/armeabi-v7a/libmmate_ffi.so`,
   upload of that debug APK as the `mitaoemate-debug-apk` artifact (30-day
   retention), and finally `./kotlin test` — upload before test, so a test
   failure still leaves an installable APK.
@@ -129,9 +129,9 @@ this workflow mirrors); manual dispatch. Five jobs, mirroring
 - **isolated** (30 min cap, matrix): same isolated fmt/clippy/test for
   `public-proto` and `mmate-mcp` (also workspace members).
 - **remote-server** (60 min cap): clippy `--all-targets -D warnings` + test
-  for `vmate-core`/`vmate-domain`/`vmate-ffi` with
-  `--features vmate-ffi/remote-server`. The off-by-default feature gates
-  ~20k lines (209 cfg sites, incl. convex-client/vitian-proto) that
+  for `mmate-core`/`mmate-domain`/`mmate-ffi` with
+  `--features mmate-ffi/remote-server`. The off-by-default feature gates
+  ~20k lines (209 cfg sites, incl. convex-client/backup-proto) that
   default-feature clippy/test never compile — before this job it had zero
   signal in CI, `mise run check-rust`, `scripts/check-changed.sh` and
   Maintenance verify (all four now run it; check-changed only when a crate
@@ -230,7 +230,7 @@ Usage: `bash scripts/ci-annotate.sh <label> <command...>` (label must match
 - All 30 module namespaces are renamed (`mitaoemate`, `mitaoemate.core`,
   `mitaoemate.ui`, `mitaoemate.shell`, `mitaoemate.widgets`,
   `mitaoemate.features.*` ×19, `mitaoemate.themes.*` ×6); no
-  `vitapmate`/`vmate` namespace or applicationId remains in any
+  `mitaoemate`/`mmate` namespace or applicationId remains in any
   `module.yaml`.
 - `app/module.yaml`: `applicationId: com.mitaoe.mate`, `versionCode: 1`,
   `versionName: "0.1.0"`, `minSdk: 28`, `abiFilters: [arm64-v8a,
@@ -269,14 +269,14 @@ Proven by the runs above (App Build #22 green once; Rust partially green):
 - The full native pipeline works end to end on a clean machine: BoltFFI
   codegen → both Android ABIs compile (build-std, full LTO) → Kotlin
   bindings generate → the app compiles and links → a debug APK (31.7 MB)
-  containing both ABIs' `libvmate_ffi.so` exists → Kotlin tests pass.
+  containing both ABIs' `libmmate_ffi.so` exists → Kotlin tests pass.
   One green run at one commit; the burst of cancelled runs after it means
   newer heads have no App Build verdict yet.
 - The Rust workspace formats and is clippy-clean at `-D warnings`;
   dependency advisories/licences satisfy `rust/deny.toml` at run time.
 
 Not yet proven (still red): workspace unit tests pass (4 failures in
-`vmate-core` at #15); erp-proto compiles under clippy `--all-targets` and
+`mmate-core` at #15); erp-proto compiles under clippy `--all-targets` and
 its fixture tests pass (clippy step fails first, test step never runs).
 
 ## What CI does not prove
@@ -324,7 +324,7 @@ its fixture tests pass (clippy step fails first, test step never runs).
 1. **Rust Check red blocks Loop 1.** erp-proto clippy fails to compile its
    own test target (#15: one `E0277` at `tests/fixtures.rs:494`), so erp
    fixture tests have never run in CI; workspace tests fail 4 in
-   `vmate-core`, all in demo/remote-auth code the P0 purge is removing.
+   `mmate-core`, all in demo/remote-auth code the P0 purge is removing.
    Until both are green, "CI green" claims must name the workflow.
 2. **Maintenance job-split unproven in CI.** Token isolation (P0-3) is
    implemented as verify/commit jobs; first manual dispatch after the

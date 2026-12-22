@@ -220,6 +220,6 @@ internal fun notebookIcon(featureId: String): ImageVector? = when (featureId) {
     "docs" -> DocsIcon
     "profile" -> ProfileIcon
     "coursepage" -> CoursePageIcon
-    "erp", "vtop" -> PortalIcon
+    "erp", "erp" -> PortalIcon
     else -> null
 }

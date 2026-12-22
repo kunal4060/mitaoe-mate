@@ -1,0 +1,17 @@
+//! ERP's OTP in a Gmail message the app fetched itself (OAuth and HTTP
+//! stay in Kotlin, `Gmail.kt`), read by the same parser page-client's Gmail
+//! poll uses ([`page_client::gmail`]). Pure: nothing is logged, least of all
+//! the code or the mail.
+
+use page_client::gmail;
+
+/// The OTP in a Gmail API message (`users.messages.get`, `format=full`, as
+/// JSON) when ERP sent it at or after `since` (unix seconds); None for an
+/// older mail, another sender, no code or JSON that is not a message.
+pub fn gmail_otp(message_json: String, since: i64) -> Option<String> {
+    let message = serde_json::from_str::<gmail::Message>(&message_json).ok()?;
+    gmail::otp(&message, u64::try_from(since).unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests;

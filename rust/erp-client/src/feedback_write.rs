@@ -983,9 +983,15 @@ fn build_schema(
         }
         if control.kind == RawKind::Forbidden {
             return Err(discovery(match control.input_type.as_str() {
-                "file" => "form carries a file input; refusing to submit around it",
-                "password" => "form carries a password input; refusing to submit around it",
-                "image" => "form carries an image input; refusing to submit around it",
+                "file" => {
+                    "form carries a file input this app cannot collect; refusing to submit around it"
+                }
+                "password" => {
+                    "form carries a password input this app cannot collect; refusing to submit around it"
+                }
+                "image" => {
+                    "form carries an image input this app cannot collect; refusing to submit around it"
+                }
                 _ => {
                     "form carries an input type this app cannot collect; refusing to submit around it"
                 }

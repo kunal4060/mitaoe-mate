@@ -29,7 +29,7 @@ use erp_proto::http::MAX_HEADER_VALUE_BYTES;
 use serde::{Deserialize, Serialize};
 
 /// Custody cap for cookies the server gave no expiry: 7 days from
-/// set, matching the Android jar (`VtopCookies.kt` SESSION_TTL_MS).
+/// set, matching the Android jar (`ErpCookies.kt` SESSION_TTL_MS).
 pub const SESSION_COOKIE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
 /// Most cookies kept. A login dance sets a handful; a flood is a

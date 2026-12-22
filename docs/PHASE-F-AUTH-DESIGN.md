@@ -41,7 +41,7 @@ below).
   wires the path; flipping calibration needs consented labelled samples
   meeting the enable bar in `docs/AUTO-CAPTCHA-PREP.md`, plus the
   ToS/Play reading (F22) before shipping auto-fill to students. The
-  legacy VTOP solver (40-attempt loop, VTOP-trained) stays deleted —
+  legacy ERP solver (40-attempt loop, ERP-trained) stays deleted —
   it is not this solver (§2.4).
 - **No silent auto-relogin promise.** Sealed password may prefill;
   submission with captcha is user-initiated. Background sync (E23) is gated
@@ -115,7 +115,7 @@ that seam, not around invented mechanics.
   field, no credential-manager pick or save, and no retry that replays typed
   credentials… Restore a real form only once the MasterSoft erp-client
   (with manual captcha and no silent re-login) is wired in place of the
-  legacy VTOP client." (RED-TEAM-2 P0-1, `docs/RED-TEAM-2.md:56`.)
+  legacy ERP client." (RED-TEAM-2 P0-1, `docs/RED-TEAM-2.md:56`.)
   Update 22 Dec: a Kotlin captcha form now exists
   (`features/login/.../CaptchaChallenge.kt`, auto status + manual field)
   but stays unreachable behind `REAL_ERP_LOGIN_ENABLED = false`; the
@@ -127,7 +127,7 @@ that seam, not around invented mechanics.
 - Screen phase is a 3-state sealed type `Idle / Failed(Problem) /
   OpeningDemo` (`LoginScreen.kt:63-69`) — the seed of the §3 machine, but
   it has no captcha, cooldown, lockout or expiry states yet.
-- Remote-config pause scope is still the legacy name `"vtop_login"`
+- Remote-config pause scope is still the legacy name `"erp_login"`
   (`LoginScreen.kt:81`, `:172`) — rename residue Phase F must retire with
   the clean FFI (PLAN §2d grep-done, `docs/PLAN.md:356-366`).
 - Disclaimer strings already state the demo-only truth in EN/HI/MR
@@ -185,7 +185,7 @@ read-only. Already built for Phase F, ahead of any login:
 - **Identifier pre-flight** (`auth.rs:468-502`): warn-only (empty /
   looks-like-email / whitespace), never rejects on a guessed format, never
   transforms; only normalisation is trim — case preserved, unlike the
-  copied VTOP upper-casing (see §2.4).
+  copied ERP upper-casing (see §2.4).
 - **HTTP shapes** (`rust/erp-proto/src/http.rs:1-16`): transports never
   follow redirects; each 3xx + `Set-Cookie` surfaces to the session
   machine; cookie jar lives in transport/host, sealed at rest. `Request`
@@ -206,13 +206,13 @@ request builders for uncaptured mechanics still return
 
 ### 2.3 Cookie custody — already MasterSoft-pinned on Android
 
-`core/src@android/mitaoemate/data/VtopCookies.kt` (1,022 lines, name is
+`core/src@android/mitaoemate/data/ErpCookies.kt` (1,022 lines, name is
 legacy; behaviour is not):
 
 - Jar persisted in private app storage, **sealed with Android Keystore
   AES-GCM** (alias `"cookies"`), no plaintext fallback — if sealing fails,
   nothing is written; legacy plaintext migrated or deleted
-  (`VtopCookies.kt:40-45`). `CookieOpen.Unavailable` (Keystore can't answer
+  (`ErpCookies.kt:40-45`). `CookieOpen.Unavailable` (Keystore can't answer
   now — keep sealed jar, retry later) is kept apart from `WrongKey`
   (drop) (`:16-27`) — a transient Keystore failure must never delete the
   only copy of the session.
@@ -233,53 +233,53 @@ legacy; behaviour is not):
   host-only (`:35-38`, `:54-60`, `syncToWebView` `:909`,
   `syncFromWebView` `:956`, `clear` `:868`). Values never logged; entry
   `toString` redacted (`:105-107`).
-- 20 tests (`core/test@android/mitaoemate/data/VtopCookiesTest.kt`).
+- 20 tests (`core/test@android/mitaoemate/data/ErpCookiesTest.kt`).
 
-### 2.4 Legacy VTOP session code — reference only, never adapted
+### 2.4 Legacy ERP session code — reference only, never adapted
 
-PLAN §2c is explicit: `vtop-proto` reference-only then delete incl. captcha
-model/samples (`docs/PLAN.md:344`); `vtop-client` → `erp-client` written
-clean (`:346`); `vmate-core`/`vmate-domain`/`vmate-ffi` → narrow clean
+PLAN §2c is explicit: `page-proto` reference-only then delete incl. captcha
+model/samples (`docs/PLAN.md:344`); `page-client` → `erp-client` written
+clean (`:346`); `mmate-core`/`mmate-domain`/`mmate-ffi` → narrow clean
 `mmate-*` (`:347-349`). The legacy behaviours Phase F must **not** inherit:
 
 - **Legacy automated captcha solving with retry loop**: `Solver` fn
-  type and `MAX_CAPTCHA_ATTEMPTS = 40` (`rust/vtop-proto/src/login.rs`,
+  type and `MAX_CAPTCHA_ATTEMPTS = 40` (`rust/page-proto/src/login.rs`,
   loop in the same file), solver wired in
-  `rust/vtop-client/src/client/auth.rs`. This 40-attempt VTOP-trained
+  `rust/page-client/src/client/auth.rs`. This 40-attempt ERP-trained
   loop is **not** inherited: the new solver (§2.2) is clean-written,
   on-device, max 1 auto attempt per login, manual fallback, no loop.
 - **Silent re-login with saved password**: `relogin` /
   `sign_in_again` / `ensure_fresh_session`
-  (`rust/vmate-core/src/session.rs:289-345`, `:422-470`) replay the saved
+  (`rust/mmate-core/src/session.rs:289-345`, `:422-470`) replay the saved
   password unprompted on expiry — forbidden until §1 measurements pass the
   E23 gate, and even then capped at one attempt through `AttemptGate`
   (`auth.rs:32-37`).
-- **OTP machinery**: `SignIn::NeedsOtp` (`rust/vmate-domain/src/account.rs:52-60`),
+- **OTP machinery**: `SignIn::NeedsOtp` (`rust/mmate-domain/src/account.rs:52-60`),
   `submit_otp`/`resend_otp`/`cancel_otp` (`session.rs:159-288`), Gmail OTP
-  harvesting (`rust/vtop-client/src/client/email_otp.rs`,
-  `rust/vmate-core/src/gmail.rs`). Dropped unless recon proves an OTP step
+  harvesting (`rust/page-client/src/client/email_otp.rs`,
+  `rust/mmate-core/src/gmail.rs`). Dropped unless recon proves an OTP step
   (`docs/PLAN.md:301`); if one appears, it is typed by the student, never
   harvested (ERP-MECHANICS §5).
 - **Invite/server/forwarding sign-out steps**: `sign_out` also signs out of
-  a server + VITian + forwarding addresses (`session.rs:345-379`) — none
+  a server + Backup + forwarding addresses (`session.rs:345-379`) — none
   exists in v1 (phone-only, no backend, `docs/PLAN.md:324-325`).
 - **Identifier upper-casing**: `username.trim().to_uppercase()`
   (`session.rs:93-96`) — breaks case-sensitive IDs; replaced by
   `normalise_identifier` trim-only (`auth.rs:497-502`).
-- **Problem taxonomy**: `ProblemKind` has `VtopDown`, `OtpNeeded`,
+- **Problem taxonomy**: `ProblemKind` has `ErpDown`, `OtpNeeded`,
   `OtpRejected`, `InviteRequired`, `ConsentDenied`
-  (`rust/vmate-domain/src/policy/problem.rs:194-205`) — VTOP/server-shaped;
+  (`rust/mmate-domain/src/policy/problem.rs:194-205`) — ERP/server-shaped;
   Phase F maps `FailureKind` → a narrow MITAOE problem type instead (§5).
 - **Password sealing shape** (pattern reusable, code not): sealed outside
   locks, `SavedPassword::{Open,Gone,Locked}` distinguishes
-  Keystore-unavailable from gone (`rust/vmate-core/src/store/account.rs:79-113`,
+  Keystore-unavailable from gone (`rust/mmate-core/src/store/account.rs:79-113`,
   `:222-268`; `session.rs:528-553`). Whether a password is saved at all is
   the §9 decision flag; the *shape* is the reference if it is.
 
 ### 2.5 Demo mode — separation that must survive Phase F
 
 - Demo account is fictional, bundle embedded in the binary, opened offline,
-  never ERP/server (`rust/vmate-core/src/demo.rs:1-13`, constants
+  never ERP/server (`rust/mmate-core/src/demo.rs:1-13`, constants
   `:29-33`); calls needing a real session answer `unavailable`
   (`demo.rs:148`). Demo username is reserved: a wrong password for it is
   refused locally, never tried as a real sign-in
@@ -470,10 +470,10 @@ imply an auto answer is coming.
   follows the §9 password-persistence decision; F16,
   `docs/PLAN.md:864-871`).
 - **WebView fallback (E24)**: Open ERP in the guarded WebView
-  (`features/vtop/.../VtopPaymentGuard.kt`, 387 lines, actively blocks
+  (`features/erp/.../ErpPaymentGuard.kt`, 387 lines, actively blocks
   payment navigation — `docs/PLAN.md:583-589`); if the student logs in
   there, adopting WebView cookies into the jar goes through the existing
-  host-pinned `syncFromWebView` (`VtopCookies.kt:956`) and is a
+  host-pinned `syncFromWebView` (`ErpCookies.kt:956`) and is a
   student-initiated "use this session" action, never silent harvesting.
   Whether manual WebView navigation that could reach payment pages is
   ever allowed is a flagged decision (§9); payment guard stays on either
@@ -551,7 +551,7 @@ steps):
 2. Best-effort ERP logout request **only if** Phase E captures a logout
    endpoint and it is a safe GET/form the portal itself uses [O];
    failure/offline never blocks local sign-out. Never guess a logout URL.
-3. Clear cookie jar file + WebView cookie store (`VtopCookies.clear`,
+3. Clear cookie jar file + WebView cookie store (`ErpCookies.clear`,
    `:868`, incl. the WebView-marker case `:64-67` where Chromium may
    hold cookies from an earlier process).
 4. Delete identity file, sealed password (if §9 enables saving), session
@@ -579,11 +579,11 @@ steps):
    (`docs/PLAN.md:663-688`). Nothing credential-adjacent is sent anywhere
    except the ERP login POST itself.
 2. **Sealed at rest, no plaintext fallback.** Jar: Keystore AES-GCM
-   (`VtopCookies.kt:40-45`). Password, if the §9 decision allows saving:
+   (`ErpCookies.kt:40-45`). Password, if the §9 decision allows saving:
    same sealing, opt-in, default not saved, plaintext only transiently
    in memory during the POST (ERP-MECHANICS §1.11), backup-excluded.
    Keystore-unavailable ≠ wrong-key: keep sealed material and retry,
-   never delete-or-downgrade (`VtopCookies.kt:16-27`;
+   never delete-or-downgrade (`ErpCookies.kt:16-27`;
    `store/account.rs:222-268` shape).
 3. **Host pinning.** Cookies only from/to `mitaoe.mastersofterp.in`;
    parent-domain/sibling-tenant cookies rejected in jar and WebView
@@ -608,7 +608,7 @@ steps):
    question (§9) rather than silently inheriting it.
 7. **Payment surface absence is an auth invariant too**: menu discovery
    excludes payment labels fail-closed (`pagespec.rs:132-221`), WebView
-   payment guard stays (`VtopPaymentGuard.kt`), no deep link to payment
+   payment guard stays (`ErpPaymentGuard.kt`), no deep link to payment
    pages from any screen incl. fees (`docs/PLAN.md:580-589`), stage-4
    security audit verifies no pay surface exists
    (`docs/PLAN.md:1131-1136`).
@@ -660,7 +660,7 @@ decision with those numbers, capped at one gated attempt.
 - `erp-proto::pagespec` registry, menu vocabulary, payment exclusion,
   disabled `HOSTEL_FEES` (`pagespec.rs`, 1,556 lines, 26 specs).
 - Android cookie jar custody + host pinning + WebView mirror
-  (`VtopCookies.kt`, 1,022 lines, 20 tests) — rename file/object when the
+  (`ErpCookies.kt`, 1,022 lines, 20 tests) — rename file/object when the
   clean core lands; behaviour carries.
 - Demo bundle + reserved-username guard + fail-closed boot pattern +
   per-screen demo labels (§2.5).
@@ -669,22 +669,22 @@ decision with those numbers, capped at one gated attempt.
   (PLAN §6, `docs/PLAN.md:809-835`); `features/login` target is
   write-clean with captcha UX, OTP/invite dropped (`docs/PLAN.md:301`).
 
-**Replace / delete (legacy VTOP-specific):**
+**Replace / delete (legacy ERP-specific):**
 
-- `vtop-proto` login machine + legacy captcha solver + OTP — delete
+- `page-proto` login machine + legacy captcha solver + OTP — delete
   with crate (F17). The new `erp-proto` solver is separate clean code
   under the 08:20 bounds, not a carry-over.
-- `vtop-client` auth/session/sync (`client/auth.rs` 979, `session.rs`
+- `page-client` auth/session/sync (`client/auth.rs` 979, `session.rs`
   1,021 lines) — `erp-client` written clean: transport shape inspired,
   auth written for MasterSoft captcha (auto-first/manual-fallback,
   08:20 rule) (`docs/PLAN.md` §2c).
-- `vmate-core` session orchestration: silent relogin, OTP prompts,
-  server/VITian/forwarding sign-out, identifier upper-casing (§2.4).
-- `vmate-domain` `SignIn::NeedsOtp`, `ProblemKind` VTOP/OTP/invite
+- `mmate-core` session orchestration: silent relogin, OTP prompts,
+  server/Backup/forwarding sign-out, identifier upper-casing (§2.4).
+- `mmate-domain` `SignIn::NeedsOtp`, `ProblemKind` ERP/OTP/invite
   variants, invite/session-phase machinery
   (`foundations/session_phase.rs`, 542 lines) — narrow MITAOE types.
-- `"vtop_login"` pause scope and other rename residue
-  (`LoginScreen.kt:81`); `features/vtop` name (WebView escape hatch
+- `"erp_login"` pause scope and other rename residue
+  (`LoginScreen.kt:81`); `features/erp` name (WebView escape hatch
   itself is kept, written clean small, `docs/PLAN.md:303`).
 
 **Write new in Phase F:**
@@ -730,7 +730,7 @@ placeholder hrefs.
    expiry signal (`Expired`, map discarded, caches untouched,
    `cache_guard` keeps good data). Concurrent-session warning path if
    Phase E finds invalidation.
-4. **Cookie custody (exists, extend)**: `VtopCookiesTest` 20 tests —
+4. **Cookie custody (exists, extend)**: `ErpCookiesTest` 20 tests —
    host pinning, parent/sibling rejection, sealing/no-plaintext,
    unavailable-vs-wrong-key, WebView mirror pin, clear incl. marker.
    Add: jar retention/drop per F-D4 outcome; expiry TTL bound.
@@ -747,10 +747,10 @@ placeholder hrefs.
    double-tap single submission, accessibility (zoom, TalkBack labels,
    Open ERP alternative), disclaimer copy matches behaviour.
 8. **Absence/bounds audits** (PLAN §9 stage 4): grep proves no legacy
-   VTOP captcha solver / 40-attempt loop (the new solver's bounds —
+   ERP captcha solver / 40-attempt loop (the new solver's bounds —
    1 auto attempt per login, calibration gate, manual fallback — are
    test-pinned instead), no OTP/invite/Gmail-forwarding, no payment
-   surface/pay link/payment deep link, no `vtop` strings outside
+   surface/pay link/payment deep link, no `erp` strings outside
    licence/history; secret scan (gitleaks) over history clean.
 9. **Device pass** (package J, `docs/PLAN.md:1029`): friend's phone,
    student-present, own login typed by the student — cold start,

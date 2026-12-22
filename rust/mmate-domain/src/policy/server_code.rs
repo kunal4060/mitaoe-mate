@@ -1,0 +1,234 @@
+//! The codes our server answers with (`{ code, error }`, `backend/convex/lib/errors.ts`), read
+//! once into [`ServerCode`] where the answer comes in, so callers match variants, not strings.
+//! `mmate-shared/vectors/server_codes.json` lists every code matched here; a cargo test and a
+//! vitest keep it, this enum and the backend in step.
+
+/// A code from the server (or the engine behind it), or one the phone gives a failure that
+/// carried none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerCode {
+    /// No JWT, or one the server no longer takes: renew it.
+    Unauthenticated,
+    /// This install was removed from the account on the server.
+    DeviceRemoved,
+    RefreshReused,
+    RefreshInvalid,
+    /// No such function or route (a server older than the app).
+    NotFound,
+    BadRequest,
+    DemoUnavailable,
+    ProxyUnavailable,
+    MailboxNotFound,
+    KeyLimit,
+    PairExpired,
+    KeyNotFound,
+    PhoneNotFound,
+    SessionInvalid,
+    ErpUnreachable,
+    /// A proof ticket the verifier hasn't said proved or failed yet.
+    ProofPending,
+    /// The phone's clock is too far from the server's; signed RPCs adjust offset and retry once.
+    StaleTime,
+    /// Invite-only is active on the server and this student isn't on the invite list.
+    NotInvited,
+    /// The phone's: a failure with no code (or a server that crashed).
+    ServerError,
+    /// The phone's: proving who the student is failed.
+    IdentityFailed,
+    /// Anything else, kept for the logs.
+    Unknown(String),
+}
+
+impl ServerCode {
+    /// Every code but [`Self::Unknown`], for the contract test.
+    pub const KNOWN: [Self; 20] = [
+        Self::Unauthenticated,
+        Self::DeviceRemoved,
+        Self::RefreshReused,
+        Self::RefreshInvalid,
+        Self::NotFound,
+        Self::BadRequest,
+        Self::DemoUnavailable,
+        Self::ProxyUnavailable,
+        Self::MailboxNotFound,
+        Self::KeyLimit,
+        Self::PairExpired,
+        Self::KeyNotFound,
+        Self::PhoneNotFound,
+        Self::SessionInvalid,
+        Self::ErpUnreachable,
+        Self::ProofPending,
+        Self::StaleTime,
+        Self::NotInvited,
+        Self::ServerError,
+        Self::IdentityFailed,
+    ];
+
+    pub fn parse(code: &str) -> Self {
+        match code {
+            "unauthenticated" => Self::Unauthenticated,
+            "device_removed" => Self::DeviceRemoved,
+            "refresh_reused" => Self::RefreshReused,
+            "refresh_invalid" => Self::RefreshInvalid,
+            "not_found" => Self::NotFound,
+            "bad_request" => Self::BadRequest,
+            "demo_unavailable" => Self::DemoUnavailable,
+            "proxy_unavailable" => Self::ProxyUnavailable,
+            "mailbox_not_found" => Self::MailboxNotFound,
+            "key_limit" => Self::KeyLimit,
+            "pair_expired" => Self::PairExpired,
+            "key_not_found" => Self::KeyNotFound,
+            "phone_not_found" => Self::PhoneNotFound,
+            "session_invalid" => Self::SessionInvalid,
+            "erp_unreachable" => Self::ErpUnreachable,
+            "proof_pending" => Self::ProofPending,
+            "stale_time" => Self::StaleTime,
+            "not_invited" => Self::NotInvited,
+            "server_error" => Self::ServerError,
+            "identity_failed" => Self::IdentityFailed,
+            // The unknown code is logged (`code = code.as_str()`), so only a
+            // short token-shaped value is kept: a server answering with
+            // newlines or a huge string must not forge log lines or bloat
+            // them. Anything else collapses to a fixed marker.
+            other if is_token_shaped(other) => Self::Unknown(other.to_string()),
+            _ => Self::Unknown("unknown".to_string()),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Unauthenticated => "unauthenticated",
+            Self::DeviceRemoved => "device_removed",
+            Self::RefreshReused => "refresh_reused",
+            Self::RefreshInvalid => "refresh_invalid",
+            Self::NotFound => "not_found",
+            Self::BadRequest => "bad_request",
+            Self::DemoUnavailable => "demo_unavailable",
+            Self::ProxyUnavailable => "proxy_unavailable",
+            Self::MailboxNotFound => "mailbox_not_found",
+            Self::KeyLimit => "key_limit",
+            Self::PairExpired => "pair_expired",
+            Self::KeyNotFound => "key_not_found",
+            Self::PhoneNotFound => "phone_not_found",
+            Self::SessionInvalid => "session_invalid",
+            Self::ErpUnreachable => "erp_unreachable",
+            Self::ProofPending => "proof_pending",
+            Self::StaleTime => "stale_time",
+            Self::NotInvited => "not_invited",
+            Self::ServerError => "server_error",
+            Self::IdentityFailed => "identity_failed",
+            Self::Unknown(code) => code,
+        }
+    }
+
+    /// `auth:token` won't take the refresh token it was given: the token is dropped and
+    /// the next source is tried. Any other failure (offline, a server fault) keeps it, so a
+    /// passing fault never costs a new proof.
+    pub fn is_token_refused(&self) -> bool {
+        matches!(
+            self,
+            Self::DeviceRemoved | Self::RefreshReused | Self::RefreshInvalid
+        )
+    }
+
+    /// A sign-out answered this because there is nothing left to sign out of.
+    pub fn is_signed_out_already(&self) -> bool {
+        self.is_token_refused() || *self == Self::Unauthenticated
+    }
+}
+
+/// Whether `code` looks like one of the contract's codes (`snake_case`
+/// tokens): 1–64 ASCII alphanumerics, `_`, `-` or `.`, starting with an
+/// alphanumeric. Everything the shared list names matches this.
+fn is_token_shaped(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 64
+        && code
+            .bytes()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric())
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+impl std::fmt::Display for ServerCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn codes_roundtrip_and_unknown_ones_are_kept() {
+        for code in ServerCode::KNOWN {
+            assert_eq!(ServerCode::parse(code.as_str()), code);
+        }
+        assert_eq!(ServerCode::parse("stale_time"), ServerCode::StaleTime);
+        assert_eq!(ServerCode::StaleTime.as_str(), "stale_time");
+        let other = ServerCode::parse("future_code");
+        assert_eq!(other, ServerCode::Unknown("future_code".into()));
+        assert_eq!(other.as_str(), "future_code");
+    }
+
+    #[test]
+    fn unknown_codes_that_are_not_token_shaped_are_not_kept_verbatim() {
+        // Logged verbatim elsewhere: newlines/spaces/huge values from a
+        // misbehaving server must collapse to the fixed marker.
+        for raw in [
+            "",
+            "future code",
+            "future\ncode",
+            "future\r\nINFO forged log line",
+            "code;drop",
+            "_leading_underscore",
+            &"x".repeat(65),
+        ] {
+            assert_eq!(
+                ServerCode::parse(raw),
+                ServerCode::Unknown("unknown".into()),
+                "{raw:?}"
+            );
+        }
+        // Token-shaped future codes still round-trip for the logs.
+        for raw in ["mailbox_full", "quota-2.exceeded", &"x".repeat(64)] {
+            assert_eq!(ServerCode::parse(raw).as_str(), raw);
+        }
+    }
+
+    #[test]
+    fn the_shared_list_names_every_code() {
+        let json: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../mmate-shared/vectors/server_codes.json"
+        ))
+        .unwrap();
+        let listed: BTreeSet<&str> = ["backend", "engine", "phone"]
+            .iter()
+            .flat_map(|group| json[group].as_array().unwrap())
+            .map(|code| code.as_str().unwrap())
+            .collect();
+        let known: BTreeSet<&str> = ServerCode::KNOWN.iter().map(ServerCode::as_str).collect();
+        assert_eq!(listed, known);
+        for code in &listed {
+            assert!(
+                !matches!(ServerCode::parse(code), ServerCode::Unknown(_)),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn refused_tokens_and_signed_out_already() {
+        assert!(ServerCode::RefreshReused.is_token_refused());
+        assert!(!ServerCode::ServerError.is_token_refused());
+        assert!(!ServerCode::Unauthenticated.is_token_refused());
+        assert!(ServerCode::Unauthenticated.is_signed_out_already());
+        assert!(ServerCode::DeviceRemoved.is_signed_out_already());
+        assert!(!ServerCode::NotFound.is_signed_out_already());
+    }
+}

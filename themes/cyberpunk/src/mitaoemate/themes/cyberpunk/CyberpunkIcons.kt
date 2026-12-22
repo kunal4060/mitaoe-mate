@@ -146,7 +146,7 @@ internal object CyberpunkIcons {
         "calendar" -> Calendar
         "docs" -> Docs
         "profile" -> Profile
-        "erp", "vtop" -> Portal
+        "erp", "erp" -> Portal
         "coursepage" -> CoursePage
         "inspector" -> Inspector
         else -> null

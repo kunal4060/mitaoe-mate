@@ -1,11 +1,11 @@
 // swift-tools-version:5.9
 import PackageDescription
 
-// The Rust core for the Kotlin Toolchain's `localSwiftPackage` (clang module `VmateFfi`).
-// scripts/build-rust-ios.sh builds VmateFfi.xcframework (gitignored).
+// The Rust core for the Kotlin Toolchain's `localSwiftPackage` (clang module `MmateFfi`).
+// scripts/build-rust-ios.sh builds MmateFfi.xcframework (gitignored).
 let package = Package(
-    name: "VmateFfi",
+    name: "MmateFfi",
     platforms: [.iOS(.v14)],
-    products: [.library(name: "VmateFfi", targets: ["VmateFfi"])],
-    targets: [.binaryTarget(name: "VmateFfi", path: "VmateFfi.xcframework")]
+    products: [.library(name: "MmateFfi", targets: ["MmateFfi"])],
+    targets: [.binaryTarget(name: "MmateFfi", path: "MmateFfi.xcframework")]
 )

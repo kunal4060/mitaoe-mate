@@ -1,7 +1,7 @@
 # erp-proto — MITAOE ERP data layer (recon-verified structure)
 
 Sans-I/O protocol crate for the MITAOE MasterSoft ERP
-(`mitaoe.mastersofterp.in`), modelled exactly on Vitap Mate's `vtop-proto`:
+(`mitaoe.mastersofterp.in`), modelled exactly on MITAOE Mate's `page-proto`:
 typed data, a `PageSpec` registry (name + args + navigation spec + cache
 file + request builder + parser + empty check), and pure parsers that turn a
 response body into typed data. No async runtime, networking, TLS or logging

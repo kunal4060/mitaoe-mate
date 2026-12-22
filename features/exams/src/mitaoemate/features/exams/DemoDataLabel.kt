@@ -22,7 +22,7 @@ import mitaoemate.data.username
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Space
 
-// The demo account's username (vmate-core/src/demo.rs), as LoginScreen names it.
+// The demo account's username (mmate-core/src/demo.rs), as LoginScreen names it.
 private const val DEMO_USERNAME = "DEMO2026"
 
 /**

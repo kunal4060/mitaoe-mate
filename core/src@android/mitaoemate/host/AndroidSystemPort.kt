@@ -9,7 +9,7 @@ import java.security.KeyStore
 import mitaoemate.core.SystemPort
 import mitaoemate.core.PlatformCleanup
 import mitaoemate.core.ProofConnectivity
-import mitaoemate.data.VtopCookies
+import mitaoemate.data.ErpCookies
 import mitaoemate.observability.Log
 import mitaoemate.platform.safeExternalHost
 
@@ -76,9 +76,9 @@ class AndroidSystemPort(
     override fun onPlatformCleanup(kind: PlatformCleanup) {
         when (kind) {
             PlatformCleanup.CLEAR_WEB_VIEW_COOKIES -> {
-                // Clears VtopCookies and Chromium's CookieManager if WebView may hold cookies
+                // Clears ErpCookies and Chromium's CookieManager if WebView may hold cookies
                 // (opened this process, seeded in an earlier one, or the jar had a session).
-                runCatching { VtopCookies.clear() }
+                runCatching { ErpCookies.clear() }
                     .onFailure { Log.warn("host", "platform cleanup $kind failed: ${it::class.simpleName}") }
             }
             else -> runCatching { onCleanup(kind) }

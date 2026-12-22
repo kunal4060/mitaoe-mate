@@ -19,7 +19,7 @@
 //! ([`crate::types::RecordRow`]) rather than invented fields.
 //! Payment is never parsed or stored; fee figures are read-only.
 //!
-//! Parser rules (carried over from `vtop-proto`):
+//! Parser rules (carried over from `page-proto`):
 //! - No I/O, no logging, no panics on hostile input.
 //! - Missing optional fields become `None`; a missing required field is a
 //!   layout error naming the field, so layout drift is loud.

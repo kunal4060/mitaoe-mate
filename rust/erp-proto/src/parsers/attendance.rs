@@ -514,7 +514,18 @@ fn parse_real_attendance(html: &str, fetched_at_unix: u64) -> ErpResult<Attendan
         // Blank spacer rows and single-cell rows (the ListView empty
         // template / pager / footnote shape) carry no course; a
         // multi-cell row of the wrong width is a drifted data row.
-        if row.cells.iter().all(|cell| cell.text.is_empty()) || row.cells.len() == 1 {
+        // The empty template's spanning cell arrives colspan-expanded
+        // (its text in the first position, blank placeholders after),
+        // so it is recognised by that shape too: one non-blank cell
+        // carrying an exact empty-grid phrase and nothing else. A
+        // spanning message that is not that phrase stays a data row
+        // and drifts on its blank required cells below.
+        let mut non_blank = row.cells.iter().filter(|cell| !cell.text.is_empty());
+        let empty_grid = match (non_blank.next(), non_blank.next()) {
+            (Some(only), None) => is_empty_grid_text(&only.text),
+            _ => false,
+        };
+        if row.cells.iter().all(|cell| cell.text.is_empty()) || row.cells.len() == 1 || empty_grid {
             continue;
         }
         if row.cells.len() != header_width {
@@ -723,6 +734,22 @@ fn parse_real_attendance(html: &str, fetched_at_unix: u64) -> ErpResult<Attendan
         courses,
         fetched_at_unix,
     })
+}
+
+/// The ListView empty-template wording, whole phrase only: a
+/// spanning message (`Session expired, login again`) is not an
+/// empty subject table and must drift, never parse as zero courses.
+fn is_empty_grid_text(text: &str) -> bool {
+    matches!(
+        normalise_label(text).as_str(),
+        "no records found"
+            | "no record found"
+            | "no records to display"
+            | "no record to display"
+            | "no records"
+            | "no data found"
+            | "no data"
+    )
 }
 
 fn required_cell<'a>(text: &'a str, column: &str) -> ErpResult<&'a str> {

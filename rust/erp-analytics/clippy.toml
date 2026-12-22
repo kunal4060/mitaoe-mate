@@ -1,0 +1,42 @@
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-types = [
+    { path = "std::time::SystemTime", reason = "erp-analytics is pure: pass timestamps in from Clock" },
+    { path = "std::time::Instant", reason = "erp-analytics is pure: pass monotonic ms in from Clock" },
+    { path = "std::fs::File", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::OpenOptions", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::net::TcpStream", reason = "erp-analytics has no network I/O" },
+    { path = "std::net::TcpListener", reason = "erp-analytics has no network I/O" },
+    { path = "std::net::UdpSocket", reason = "erp-analytics has no network I/O" },
+    { path = "std::process::Command", reason = "erp-analytics spawns no processes" },
+    { path = "std::thread::Builder", reason = "erp-analytics spawns no threads" },
+]
+
+disallowed-methods = [
+    { path = "std::fs::read", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::read_to_string", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::write", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::remove_file", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::remove_dir", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::remove_dir_all", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::rename", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::read_dir", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::env::var", reason = "erp-analytics reads no environment variables" },
+    { path = "std::env::var_os", reason = "erp-analytics reads no environment variables" },
+    { path = "std::thread::spawn", reason = "erp-analytics spawns no threads" },
+    { path = "std::fs::create_dir", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::create_dir_all", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::copy", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::metadata", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::symlink_metadata", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::canonicalize", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::read_link", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::hard_link", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::fs::set_permissions", reason = "erp-analytics has no filesystem I/O" },
+    { path = "std::env::current_dir", reason = "erp-analytics has no environment reads" },
+    { path = "std::env::temp_dir", reason = "erp-analytics has no environment reads" },
+    { path = "std::env::current_exe", reason = "erp-analytics has no environment reads" },
+    { path = "std::process::exit", reason = "erp-analytics has no process control" },
+    { path = "std::process::abort", reason = "erp-analytics has no process control" },
+]

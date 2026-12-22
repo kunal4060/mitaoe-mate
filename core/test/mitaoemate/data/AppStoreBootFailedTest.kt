@@ -34,7 +34,7 @@ import mitaoemate.core.SyncHealth
 import mitaoemate.core.ThemeMode
 import mitaoemate.core.TimetableViewMode
 import mitaoemate.core.TunableKey
-import mitaoemate.core.VitianStatus
+import mitaoemate.core.BackupStatus
 
 class AppStoreBootFailedTest {
     // The latch itself is process-wide and one-shot, so it is not exercised here:
@@ -47,7 +47,7 @@ class AppStoreBootFailedTest {
         // before boot() failed: every field bootFailed used to retain by copying
         // the current view and clearing only a named subset. That includes the
         // nested ones (activity, the OTP prompt, the Gmail account, forwarding
-        // readiness, VITian status, and every client-config subfield): leaving
+        // readiness, Backup status, and every client-config subfield): leaving
         // any at its initial value would let a copy-and-clear regression leak
         // exactly that field past this test.
         val notice = ClientNotice(
@@ -57,14 +57,14 @@ class AppStoreBootFailedTest {
             actionUrl = "https://example.com/tainted", affectedScopes = listOf("tainted"),
             affectedScopeLabels = listOf("tainted"), updatedAt = 99u, expiresAt = 99u,
             etaShort = "tainted", etaDetail = "tainted", fixAction = StatusFixAction.Wait,
-            isVtopScope = true,
+            isErpScope = true,
         )
         val paused = PausedScope(
             scope = "tainted", label = "tainted", title = "tainted", message = "tainted",
             noticeId = "tainted-notice", fixBuild = 99u,
             updateUrl = "https://example.com/tainted", expiresAt = 99u,
             etaShort = "tainted", etaDetail = "tainted", fixAction = StatusFixAction.Wait,
-            isVtopScope = true,
+            isErpScope = true,
         )
         val tainted = initial.copy(
             version = 99uL,
@@ -107,8 +107,8 @@ class AppStoreBootFailedTest {
                 notifyOff = listOf(ChangeKind.ATTENDANCE),
                 liveUpdatesOff = listOf(LiveUpdateKind.TIMETABLE),
                 tuned = mapOf(TunableKey.PAGE_MAX_AGE to 99),
-                vtopCompact = false,
-                vtopDesktop = true,
+                erpCompact = false,
+                erpDesktop = true,
                 semesterPicker = false,
                 downloadFolder = DownloadFolder.Default,
                 messTimings = emptyList(),
@@ -163,7 +163,7 @@ class AppStoreBootFailedTest {
                 accountSync = true,
                 mailForwarding = true,
                 proxy = true,
-                vitianBackup = true,
+                backupBackup = true,
             ),
             clientConfig = initial.clientConfig.copy(
                 synced = true,
@@ -185,9 +185,9 @@ class AppStoreBootFailedTest {
                 pagePauses = listOf(RoutePause(routeId = "tainted", paused = paused)),
                 updateButtonLabel = "tainted update",
             ),
-            vitian = initial.vitian.copy(
+            backup = initial.backup.copy(
                 available = true, enabled = true,
-                status = VitianStatus.Connected(linkedAt = 42L), lastUsedAt = 42L,
+                status = BackupStatus.Connected(linkedAt = 42L), lastUsedAt = 42L,
             ),
         )
 

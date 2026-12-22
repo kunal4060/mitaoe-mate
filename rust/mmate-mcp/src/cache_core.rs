@@ -1,7 +1,7 @@
 //! The real, cache-backed [`CoreData`]: read-only over the
 //! `erp_bridge` envelope files the app already synced.
 //!
-//! On-disk contract (owned by `vmate-core`'s `erp_bridge::cache_io`,
+//! On-disk contract (owned by `mmate-core`'s `erp_bridge::cache_io`,
 //! mirrored here as a reader only — this crate never writes, creates,
 //! renames or deletes a cache file, and `clippy.toml` bans the write
 //! spellings):
@@ -22,7 +22,7 @@
 //! drift from the app's cache format: a schema bump in `erp-proto`
 //! makes old envelopes refuse here exactly as they refuse in the app.
 //! The envelope decode itself is this module's own (the bridge's
-//! `decode_cache` lives in `vmate-core`, whose graph — transport,
+//! `decode_cache` lives in `mmate-core`, whose graph — transport,
 //! credential custody — must never enter this crate).
 //!
 //! Honesty rules, same as the mock core's contract but with real data:
@@ -97,7 +97,7 @@ use serde_json::{Value, json};
 use crate::core::{AttendanceHistoryArgs, CoreData, DataSource, Freshness, NoticesArgs, Snapshot};
 use crate::error::CoreError;
 
-/// Cache root under the app data folder, sibling of the legacy VTOP
+/// Cache root under the app data folder, sibling of the legacy ERP
 /// `pages/` tree. Mirrors `erp_bridge::cache_io::ERP_CACHE_ROOT`; the
 /// two must never drift (a rename there is a cache-format change, and
 /// this reader would then honestly report every page unavailable

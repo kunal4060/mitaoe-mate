@@ -76,11 +76,11 @@ payment in the app or MCP, payment pages never navigated.
   real-shape tests for the 7 attendance codes/summary/spelling, the
   theory/lab code twins with obtained-only marks, the headers-only
   timetable, and the populated-counters/empty-widgets dashboard.
-- `vmate-core` bridge: `fees_record` maps the new columns;
+- `mmate-core` bridge: `fees_record` maps the new columns;
   `ErpInternalMarksCourse.obtained` added, percent stays `None` while
   no maximum is printed; empty `ErpTimetable.slots` documented as
   legitimate.
-- `vmate-domain`: `ErpFeeRow`/`ErpFees` match (single derived
+- `mmate-domain`: `ErpFeeRow`/`ErpFees` match (single derived
   `outstanding_paise`, no total-due field).
 - Demo data + MCP mock shape updated to the same columns; fees remain
   read-only with no payment surface.

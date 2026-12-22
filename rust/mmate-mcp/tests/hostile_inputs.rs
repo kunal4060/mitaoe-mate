@@ -248,16 +248,23 @@ fn nul_bytes_never_execute_or_forge() {
     let refused = rpc(
         &mut server,
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-               "params": {"protocolVersion": "2025-06-18",
+               "params": {"protocolVersion": "2025-06-18", "capabilities": {},
                           "clientInfo": {"name": "\u{0}\u{0}"}}}),
     );
     assert_eq!(refused["error"]["code"], -32602);
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("clientInfo.name")),
+        "refusal must be for the NUL-only identity, not another \
+         missing field: {refused}"
+    );
     // The refused initialize did not consume the slot; a NUL inside
     // a real name canonicalises away, exactly as grant/check do.
     let ok = rpc(
         &mut server,
         json!({"jsonrpc": "2.0", "id": 2, "method": "initialize",
-               "params": {"protocolVersion": "2025-06-18",
+               "params": {"protocolVersion": "2025-06-18", "capabilities": {},
                           "clientInfo": {"name": "test\u{0}client"}}}),
     );
     assert!(ok.get("result").is_some(), "{ok}");

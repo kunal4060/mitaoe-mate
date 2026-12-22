@@ -21,7 +21,7 @@ import mitaoemate.platform.fileExists
 import mitaoemate.platform.filesDirPath
 import mitaoemate.platform.withPlatformLock
 
-// The demo account's username (vmate-core/src/demo.rs), as AccountScreen names it.
+// The demo account's username (mmate-core/src/demo.rs), as AccountScreen names it.
 private const val DEMO_USERNAME = "DEMO2026"
 
 object AvatarPhoto {

@@ -39,13 +39,13 @@ under "Requests" or in your final report, don't edit them from a workstream.
 | `docs/COORDINATION.md`, `project.yaml`, `mise.toml` | coordinator (hub) | Shared state / module list / tasks; workers propose, hub applies |
 | `.github/workflows/**`, `scripts/ci-annotate.sh`, `docs/CI.md` | ci+docs | ci-annotate is CI-load-bearing (docs/CI.md); interface changes need all 3 workflows updated together |
 | `rust/erp-proto/**`, `docs/ERP-DATA-LAYER.md`, `docs/ERP-MECHANICS.md` | erp-data-layer | Mock fixtures only, no credentials, no payment parsing/navigation |
-| `rust/vmate-core/**`, `core/**`, `features/login/**`, `features/account/**`, `features/settings/**` | p0-purge | RED-TEAM-2 P0-1/P0-2 by excision + clean rewrite (21 Dec clarification): delete copied logic, write MITAOE login/settings/core ourselves; test failures in copied code are deleted with it, never fixed by repairing its connections |
+| `rust/mmate-core/**`, `core/**`, `features/login/**`, `features/account/**`, `features/settings/**` | p0-purge | RED-TEAM-2 P0-1/P0-2 by excision + clean rewrite (21 Dec clarification): delete copied logic, write MITAOE login/settings/core ourselves; test failures in copied code are deleted with it, never fixed by repairing its connections |
 | `features/fees/**`, `features/notices/**`, `features/od/**`, `features/admitcard/**`, `design/**` | new-screens | New feature modules register in `project.yaml` via hub only |
 | `rust/mmate-mcp/**`, `rust/public-proto/**` | mcp+public | Payment-never in MCP; no ERP credentials |
 | `app/res/**`, `docs/BRANDING.md` | branding/i18n | strings.xml + values-hi/mr; other workstreams request string keys, don't add inline |
 | `docs/PLAN.md`, `docs/DESIGN-AUDIT.md`, `docs/DESIGN-REVIEW.md`, `docs/SCREENS.md`, `docs/ARCHITECTURE.md`, `docs/LIFECYCLE.md` | plan+design | Decision changes also get a line in the Decisions log below (hub) |
 | `docs/RED-TEAM-2.md`, `docs/PLAN-REVIEW.md` | red-team / reviewers | Findings only; fixes belong to the owning workstream above |
-| `rust/Cargo.toml`, `rust/Cargo.lock`, other `rust/vmate-*`, `rust/vtop-*` crates | coordinator (hub) | Legacy crates being deleted/renamed in Phase 1–2; no workstream edits without hub assignment |
+| `rust/Cargo.toml`, `rust/Cargo.lock`, other `rust/mmate-*`, `rust/erp-*` crates | coordinator (hub) | Legacy crates being deleted/renamed in Phase 1–2; no workstream edits without hub assignment |
 | `app/module.yaml`, `shell/**`, `widgets/**`, `themes/**`, remaining `features/**` | coordinator assigns per task | Hot shared surface (nav, app config); claim via hub before editing |
 
 Rules: (1) edit only your row; (2) if your fix needs another row's file,
@@ -56,7 +56,7 @@ coordinator (and the manual maintenance bot for verified fmt/lock commits).
 ## Shared facts (all workers)
 
 - **Inspiration, not patched copy (Kunal clarification, 21 Dec 2026 —
-  supersedes the earlier copy-first line).** Do NOT copy Vitap Mate code
+  supersedes the earlier copy-first line).** Do NOT copy MITAOE Mate code
   and patch its connections to MITAOE. Take inspiration from its
   code/design and write the code ourselves properly. **Design/themes
   copy remains approved** (MIT licence, credit retained: Graphite,
@@ -64,9 +64,9 @@ coordinator (and the manual maintenance bot for verified fmt/lock commits).
   motion). **Logic, data layer and screens are written clean for
   MITAOE** (same data technique as inspiration: authenticated session,
   page specs/parsers, sans-I/O proto, cache-first offline), not patched
-  VTOP code. Already-copied non-design code is reference/scaffold
+  ERP code. Already-copied non-design code is reference/scaffold
   evidence only: read it, learn, write our version. **Where copied
-  code causes dangling churn (dead server/OTP/Gmail/VTOP wiring, rename
+  code causes dangling churn (dead server/OTP/Gmail/ERP wiring, rename
   residue, tests failing in unwanted code), delete and rewrite fresh —
   do not repair its connections to get green; a green build achieved by
   reviving unwanted upstream logic does not count.** Build/CI config
@@ -74,7 +74,7 @@ coordinator (and the manual maintenance bot for verified fmt/lock commits).
   referencing dead modules is rewritten clean. Own name/branding/icon:
   MITAOE Mate, com.mitaoe.mate. Effort re-priced in PLAN §9: v1 40–67
   focused days (was 37–61 copy-adapt-strip).
-- Scaffold: 1,099 files copied from clean HEAD, package vitapmate->mitaoemate.
+- Scaffold: 1,099 files copied from clean HEAD, package mitaoemate->mitaoemate.
 - MITAOE ERP (MasterSoft, mitaoe.mastersofterp.in) login recon DONE
   21 Dec 2026 (read-only, secure-card login by Kunal; see
   docs/ERP-MECHANICS.md). Workers: NO credentials anywhere, NO login
@@ -84,7 +84,7 @@ coordinator (and the manual maintenance bot for verified fmt/lock commits).
 - Pushes to kunal4060/mitaoe-mate main are authorised (coordinator, plus
   the manual maintenance workflow bot for verified fmt/lock commits).
   scripts/ci-annotate.sh is CI-load-bearing (failure tails as annotations).
-  No PRs/comments/issues anywhere else. Never touch upstream vitap-mate.
+  No PRs/comments/issues anywhere else. Never touch upstream mitaoe-mate.
 
 ## Requests (workers append here if blocked on another workstream)
 
@@ -109,7 +109,7 @@ coordinator (and the manual maintenance bot for verified fmt/lock commits).
   (no backend; convex/shared fate deferred, server crates frozen until
   Phase 1 deletion decision with Kunal). Crate naming: mmate-* for core
   crates, erp-* for data layer, pending Kunal confirm before Phase 2 rename.
-- 21 Dec 2026 Kunal: no payment in app (like Vitap Mate); fees
+- 21 Dec 2026 Kunal: no payment in app (like MITAOE Mate); fees
   read-only only. Do not copy/build the payment part: no Online
   Payment / Online Payment Hostel flows, no HDFC gateway, no Pay Now /
   pay button, no payment WebView — in app or MCP (MCP payment-never
@@ -131,12 +131,12 @@ coordinator (and the manual maintenance bot for verified fmt/lock commits).
   excluded-only (evidence in Current state below); the sentence above
   is the historical state at decision time.
 - 21 Dec 2026 Kunal clarification: **inspiration, not patched copy.**
-  Do not copy Vitap Mate code and patch its connections; take
+  Do not copy MITAOE Mate code and patch its connections; take
   inspiration from its code/design and write the code ourselves
   properly. Design/themes copy remains approved (design/, Expressive +
   theme packs, primitives/tokens/motion; MIT licence + credit
   retained). Logic, data layer and screens are written clean for
-  MITAOE, not patched VTOP. Already-copied non-design tree is
+  MITAOE, not patched ERP. Already-copied non-design tree is
   reference/scaffold evidence only; where copied code causes dangling
   churn, delete and rewrite fresh — green-by-reviving-unwanted-logic
   does not count, and Phase 0.5 is redefined as toolchain proof on
@@ -189,12 +189,12 @@ this section, this section wins and the older entry is history.
   carry the same demo-truthful copy, so no string in the tree promises
   sign-in/sealing/captcha behaviour that is not built.
 - **Phone-only, no server baked in.** `mise.toml:86,120` unset
-  `VMATE_SERVER_URL`; `.github/workflows/android-build.yml:96` builds
+  `MMATE_SERVER_URL`; `.github/workflows/android-build.yml:96` builds
   local-only. Legacy server code compiles only behind the
-  off-by-default `remote-server` feature (`rust/vmate-core/Cargo.toml:14-15`,
-  `default = []`), and the legacy VTOP account proof is likewise off by
-  default in the app FFI crate (`rust/vmate-ffi/Cargo.toml`, `default = []`;
-  it was `default = ["proof"]`, so `vtop-proof` was linked into every app
+  off-by-default `remote-server` feature (`rust/mmate-core/Cargo.toml:14-15`,
+  `default = []`), and the legacy ERP account proof is likewise off by
+  default in the app FFI crate (`rust/mmate-ffi/Cargo.toml`, `default = []`;
+  it was `default = ["proof"]`, so `page-proof` was linked into every app
   build — now it compiles only via explicit `proof`/`remote-server`).
 - **No payment anywhere.** erp-proto: payment menu labels are
   excluded-only (`EXCLUDED_MENU_LABELS`, `rust/erp-proto/src/pagespec.rs:124-127`),
@@ -202,12 +202,12 @@ this section, this section wins and the older entry is history.
   asserted in `rust/erp-proto/tests/fixtures.rs:575-583`), no gateway field
   (`rust/erp-proto/src/types.rs:819-821`). LIFECYCLE.md no longer
   describes a payment WebView/HDFC path.
-- **ERP (vtop) feature out of navigation.** Not in any More group and
+- **ERP (erp) feature out of navigation.** Not in any More group and
   not in `tabChoices` (fullScreen); registered only so its route stays
   behind the demo `available()` gate (`shell/src/mitaoemate/Features.kt`).
   Wrapped share card reads "MITAOE ALANDI, PUNE"
   (`features/wrapped/.../SlidesSummary.kt:336`); remaining "Amaravati"
-  hits are legacy VTOP test fixtures + historical docs, not user-facing.
+  hits are legacy ERP test fixtures + historical docs, not user-facing.
 - **CI proof is exactly:** App Build green once (#22, `4b79a2d3`);
   Rust Check last evidenced RED (#15, `b6ad6bcb`); Maintenance green
   once (#1, pre job-split shape). No newer run is evidenced in-repo;
@@ -223,16 +223,16 @@ must not pre-empt it. Current state is stated as found on disk.
 | Decision | Current state on disk | Options / what the call must settle | Gate |
 |---|---|---|---|
 | **targetSdk** | Not stated anywhere: `app/module.yaml` has `minSdk: 28`, compileSdk as `minorApiLevel: 1` (comment: Android 37.1), no `targetSdk` (toolchain default applies, unverified) | Set explicitly to which API level, and when (Play-current vs sideload-first); behaviour changes that level opts into must be tested | Before any release/Play submission (PLAN F31) |
-| **Backup / data extraction** | `allowBackup="true"`; `backup_rules.xml` + `data_extraction_rules.xml` are include-only `file/settings.json` for cloud backup + Android-to-Android device transfer (Android 12+ rules only if the unstated targetSdk is 31+; no `<cross-platform-transfer>` section, so the opt-in Android-to-iOS mode (which needs that section naming an iOS counterpart) does not include this app at all, and no encryption-capability condition on the cloud copy — the latter is part of this same undecided call, see the XML comments); keys/session/cache excluded in those two modes — **but `settings.json` is not pure preferences**: its on-disk shape `StoredSettings` (`rust/vmate-domain/src/policy/settings_rows.rs:1004`) also carries student identity/contact fields — `student` (the student username/ID, :1029), `outing_contact` (last contact number an outing went with, :1044; doc comment on the in-memory field :650-651), `avatar_path` (bare confined avatar filename only, not a path and not the image, :1017), `wrapped_seen`/`wrapped_hide_grades` (ID lists) + `wrapped_hide_name`/`wrapped_hide_hostel` (:1030-1033), `sync_course` (course code, :1037), plus `download_folder` (a chosen Storage Access Framework tree URI when set, :1045) and legacy sync/OTP state (`otp_source`, `sync_paused`, `sync_otp_misses`) — so as-is, cloud backup and device transfer export that identity/contact/URI data to Google Drive / a new phone alongside the preferences (`ForgetStudent`, :825-856, clears the identity cluster, corroborating it is identity data, not preferences; it does not clear `download_folder`) | **Undecided — Kunal's call, with the field list above in view:** keep `settings.json` backup as-is knowing it includes identity/contact fields vs disable backup entirely vs narrow it (e.g. split identity/contact fields out of the backed-up file, or drop `settings.json` from cloud backup while keeping device transfer, or vice versa) vs widen/narrow the include set once real ERP storage exists; re-audit against actual MITAOE storage either way | Before real ERP login ships; re-audit in Phase 1 |
+| **Backup / data extraction** | `allowBackup="true"`; `backup_rules.xml` + `data_extraction_rules.xml` are include-only `file/settings.json` for cloud backup + Android-to-Android device transfer (Android 12+ rules only if the unstated targetSdk is 31+; no `<cross-platform-transfer>` section, so the opt-in Android-to-iOS mode (which needs that section naming an iOS counterpart) does not include this app at all, and no encryption-capability condition on the cloud copy — the latter is part of this same undecided call, see the XML comments); keys/session/cache excluded in those two modes — **but `settings.json` is not pure preferences**: its on-disk shape `StoredSettings` (`rust/mmate-domain/src/policy/settings_rows.rs:1004`) also carries student identity/contact fields — `student` (the student username/ID, :1029), `outing_contact` (last contact number an outing went with, :1044; doc comment on the in-memory field :650-651), `avatar_path` (bare confined avatar filename only, not a path and not the image, :1017), `wrapped_seen`/`wrapped_hide_grades` (ID lists) + `wrapped_hide_name`/`wrapped_hide_hostel` (:1030-1033), `sync_course` (course code, :1037), plus `download_folder` (a chosen Storage Access Framework tree URI when set, :1045) and legacy sync/OTP state (`otp_source`, `sync_paused`, `sync_otp_misses`) — so as-is, cloud backup and device transfer export that identity/contact/URI data to Google Drive / a new phone alongside the preferences (`ForgetStudent`, :825-856, clears the identity cluster, corroborating it is identity data, not preferences; it does not clear `download_folder`) | **Undecided — Kunal's call, with the field list above in view:** keep `settings.json` backup as-is knowing it includes identity/contact fields vs disable backup entirely vs narrow it (e.g. split identity/contact fields out of the backed-up file, or drop `settings.json` from cloud backup while keeping device transfer, or vice versa) vs widen/narrow the include set once real ERP storage exists; re-audit against actual MITAOE storage either way | Before real ERP login ships; re-audit in Phase 1 |
 | **Themes** | 8 registered packs in `shell/src/mitaoemate/Themes.kt` (Expressive + BuiltInExtras from `design/`, plus 6 copied packs in `themes/*`); only the 6 `themes/*` packs are separate `project.yaml` modules — Expressive/BuiltInExtras ride the `design` module — detekt inputs are the module roots `app,shell,core,design,widgets,features,themes` (CI + `mise run detekt`), so all packs are linted and in the build; PLAN says cut from v1, keep until Phase 1 decides | Delete vs exclude-from-build vs ship some/all in v1; Theme Studio scope follows this call | Phase 1 (PLAN §2) |
 | **Wrapped** | `features/wrapped` in `project.yaml`, registered route-only in `Features.kt` (no More group) but opened from More's card (`MoreScreen.kt:80` `item("wrapped") { WrappedCard() }`); PLAN/SCREENS say drop for v1, defer | Delete vs keep gated vs revive post-v1 as a clean-written semester story; share-card data source if revived | v1 scope freeze / Phase 1 excision |
-| **D1 (server crates)** | 8 legacy server crates still workspace members, compiled by CI; remote/proof behind off-by-default features; legacy VTOP client not yet gated (README Status) | Delete vs freeze-and-exclude-from-CI/phone-graph as reference only (owner: Kunal, PLAN §2c); interim state must stay named honestly until decided | Before Phase 1 excision begins |
+| **D1 (server crates)** | 8 legacy server crates still workspace members, compiled by CI; remote/proof behind off-by-default features; legacy ERP client not yet gated (README Status) | Delete vs freeze-and-exclude-from-CI/phone-graph as reference only (owner: Kunal, PLAN §2c); interim state must stay named honestly until decided | Before Phase 1 excision begins |
 | **D2 (name/trademark + distribution)** | App is named MITAOE Mate, `applicationId: com.mitaoe.mate` (`app/module.yaml`); unofficial disclaimer in README + login strings; no Play listing/sideload release evidenced in-repo | Rename-ready fallback name + applicationId, Play closed-testing vs sideload-first, response plan if MITAOE/MasterSoft objects (owner: Kunal, PLAN §7/F16/F23) — applicationId is immutable once uploaded, so this must not drift | Before any Play upload or wide release |
 | **D3 (MCP hosting / credential custody)** | `rust/mmate-mcp` skeleton is local-stdio, mock-data-only, no network/credentials/hosting; hosted remote does not exist | User-hosted vs Kunal-hosted vs never-host, and what credential/session custody (if any) is acceptable (owner: Kunal, PLAN §4e); local stdio needs no D3 | Before any remote MCP work |
 | **Font** | Upstream proprietary font removed; system fallback in use; no Inter/Roboto Flex file in tree | Inter (OFL) vs Roboto Flex (Apache) vs keep system font, with licence text + metrics pass (PLAN F15) | Phase 1 design swap |
 | **Play in-app update** | Present today: `play:app-update` dep (`app/module.yaml`) + `app/src/mitaoemate/PlayUpdate.kt`, despite PLAN never-carry-over wording | Keep vs remove — explicit call, not an absence to assume either way (PLAN §7/F23) | Before distribution decision (D2) |
 | **Biometric gate for credential use** | No real ERP credential exists yet (demo-only); no biometric gate decision recorded | Gate credential use behind biometrics or not, and fallback UX (owner: Kunal, PLAN §7/F26) | Phase 2, before real ERP login ships |
-| **WebView payment navigation** (OD apply decided 22 Dec, see log end) | In-app ERP browser (`features/vtop`) is out of navigation/demo-gated and its payment guard refuses payment pages; OD apply is now app-submit via form discovery (Kunal 22 Dec 09:05 IST), not WebView/records-only | Whether manual WebView navigation that could reach payment pages is ever allowed (owner: Kunal, PLAN §4d) — payment-in-app itself is already decided NO; OD apply route is settled | Before real ERP login / v1 scope freeze |
+| **WebView payment navigation** (OD apply decided 22 Dec, see log end) | In-app ERP browser (`features/erp`) is out of navigation/demo-gated and its payment guard refuses payment pages; OD apply is now app-submit via form discovery (Kunal 22 Dec 09:05 IST), not WebView/records-only | Whether manual WebView navigation that could reach payment pages is ever allowed (owner: Kunal, PLAN §4d) — payment-in-app itself is already decided NO; OD apply route is settled | Before real ERP login / v1 scope freeze |
 | **Generic ERP portal link** | No pay/portal link in the fees surface; ARCHITECTURE §7.2 leaves only a generic portal link as Kunal's call, separate from the manual-WebView-navigation question above | Allow a generic (non-payment, no deep link to payment pages) portal link or none at all — fees stay read-only either way, payment-in-app is decided NO | Before real ERP login / v1 scope freeze (PLAN §4d) |
 | **Local-build machine** | No local Android SDK/cargo on this VM; CI-only iteration, device testing planned around the friend's phone + CI APKs (PLAN §8) | Whose machine (Kunal's laptop / the friend's / neither) provides a local SDK + device, or stay CI-only and keep pricing that honestly (owner: Kunal) | Before Phase 1 effort is re-baselined |
 | **Crate naming confirm** | `mmate-*` / `erp-*` naming in use for the new crates (`mmate-mcp`, `erp-proto`, `public-proto`); Decisions log records it as pending Kunal confirm before the Phase 2 rename | Confirm `mmate-*`/`erp-*` or pick another scheme before clean crates multiply under it | Before Phase 2 rename / new clean crates |
@@ -262,28 +262,28 @@ an open call, lookalike-host behaviour is test-pinned meanwhile.
    against `MENU_SECTIONS: &[(&str, &[&str])]` (pagespec.rs:94), which is type-correct on
    inspection — but that is not a CI result. Blocker closes only with
    a green Rust Check run on the same head as a green App Build.
-2. **The 4 failing vmate-core tests are still in the tree** (purge
+2. **The 4 failing mmate-core tests are still in the tree** (purge
    code, delete/rewrite — do not fix in place):
    `demo::tests::demo_preview_stays_in_ram_and_preserves_saved_account`
-   (`rust/vmate-core/src/demo/tests.rs:238`), two `remote::backend::auth`
+   (`rust/mmate-core/src/demo/tests.rs:238`), two `remote::backend::auth`
    tests (`.../remote/backend/auth/tests.rs:63,105`), and
    `tests::calls_log_ms_and_outcome_without_secrets`
-   (`rust/vmate-core/src/tests.rs:40`).
+   (`rust/mmate-core/src/tests.rs:40`).
 3. **P0-2 purge not done:** `mod gmail; mod otp; mod remote;` still in
-   `rust/vmate-core/src/lib.rs:87,94,96`. Only `remote`'s innards are
+   `rust/mmate-core/src/lib.rs:87,94,96`. Only `remote`'s innards are
    feature-gated (`remote-server`, plus `proof` now off by default in
-   `vmate-ffi`); `gmail`/`otp`, the unconditional `vtop-client` dep and
-   `vtop-proto` (transitive via vmate-domain/vtop-analytics/vtop-client)
-   (VIT-AP host, OTP sender, Gmail `hd=vitapstudent.ac.in`,
+   `mmate-ffi`); `gmail`/`otp`, the unconditional `page-client` dep and
+   `page-proto` (transitive via mmate-domain/erp-analytics/page-client)
+   (MITAOE host, OTP sender, Gmail `hd=mitaoestudent.ac.in`,
    auto-captcha model) still compile into the default app graph — they are
    unreachable only via the demo-only login, and cannot be feature-gated
    without stubs across session/shell/FFI, so they were flagged, not gated.
    Gate stays open until deletion or Kunal's D1 delete-vs-freeze decision;
    README's P0-purge wording is the accurate statement.
 4. **Real ERP login blocked on erp-client:** erp-proto is a Rust
-   workspace member (`rust/Cargo.toml:5`) and `vmate-core` already
+   workspace member (`rust/Cargo.toml:5`) and `mmate-core` already
    depends on it for the excluded payment labels
-   (`rust/vmate-core/Cargo.toml:28`), but nothing in
+   (`rust/mmate-core/Cargo.toml:28`), but nothing in
    `shell/`, `core/` or `app/` module.yaml depends on an ERP data
    layer, and there is no MasterSoft client with manual captcha /
    no-silent-re-login yet. Until then demo-only (P0-1 gate) stands.
@@ -318,7 +318,7 @@ unproven (blocker 5), P0-2/4/5/6 open as above.
     https://github.com/kunal4060/mitaoe-mate/actions/runs/50783384858
     (manual dispatch, head `4b79a2d3`, 18m38s) — detekt PASS, Build APK
     PASS incl. `./kotlin test`; debug APK 31.7 MB (artifact
-    `mitaoemate-debug-apk` 30.2 MB), both ABIs' `libvmate_ffi.so` verified.
+    `mitaoemate-debug-apk` 30.2 MB), both ABIs' `libmmate_ffi.so` verified.
     compileSdk 37.1 installed explicitly (`platforms;android-37.1`).
     App Build #23–#29 cancelled by concurrency during a push burst (not
     failures); #30 at `b6ad6bcb` in progress at snapshot:
@@ -328,7 +328,7 @@ unproven (blocker 5), P0-2/4/5/6 open as above.
     (head `12b2ea17`) — cargo-deny PASS, fmt (workspace + erp) PASS,
     workspace clippy PASS; erp-proto clippy FAIL (7× E0599 `is_empty`
     missing on `PageSpec`, tests/fixtures.rs:54/82/154/161/265/277/356,
-    so erp tests never ran); workspace tests FAIL (`vmate-core` 473
+    so erp tests never ran); workspace tests FAIL (`mmate-core` 473
     passed / 5 failed / 2 ignored: demo preview, otp gmail-refusing,
     remote-auth ×2, calls-log).
   - **Rust Check #15 RED**:
@@ -344,13 +344,13 @@ unproven (blocker 5), P0-2/4/5/6 open as above.
     fmt erp-proto, cargo-deny; App Build #17 detekt had passed).
   - Loop 1 exit criterion not met: needs Rust Check fully green and App
     Build green on the same head. Remaining blockers: erp fixtures compile
-    error, 4 vmate-core test failures in purge code.
+    error, 4 mmate-core test failures in purge code.
 
 - design-review (21 Dec, 3-loop critic) -> build team: see
   docs/DESIGN-REVIEW.md. P0 before any student sees app: strip
   server-consent/handover + OTP/Gmail/invite code; neutralise erp-proto
   payment remnants in code (gateway field, HOSTEL_FEES routing, menu-label
-  href exclusion); fix login Open ERP -> vtop.vitap.ac.in
+  href exclusion); fix login Open ERP -> erp.mitaoe.ac.in
   (LoginScreen.kt:395); login disclaimer + sealing explanation + captcha
   UX. P1: remove Debarred copy, timetable blank-room, marks obtained/max
   rework, build fees/notices/admit/OD screens, contrast floors (custom
@@ -364,9 +364,9 @@ unproven (blocker 5), P0-2/4/5/6 open as above.
   docs/RED-TEAM-2.md for evidence/file:line. **P0 list — gates before any
   build leaves the team / first real ERP wiring; none may be waived by a
   workstream, only closed with evidence or by Kunal:**
-  - [ ] **P0-1 Login sends MITAOE credentials to VIT-AP.** erp-proto is not
-    in the app graph; live sign-in builds a VtopClient for
-    vtop.vitap.ac.in, captcha auto-solved up to 40 attempts, silent
+  - [ ] **P0-1 Login sends MITAOE credentials to MITAOE.** erp-proto is not
+    in the app graph; live sign-in builds a PageClient for
+    erp.mitaoe.ac.in, captcha auto-solved up to 40 attempts, silent
     re-login on — while the login disclaimer promises the opposite.
     Gate: hard-disable real login (demo-only) in any build that leaves the
     team until erp-client + manual captcha + auth safety land; disclaimer
@@ -376,9 +376,9 @@ unproven (blocker 5), P0-2/4/5/6 open as above.
     server (server.rs:784-800), remembered consent sends unasked, arbitrary
     server row in Settings (scheme-prefix validation only), release flow
     defaults INTO server mode (mise bundle, firebase-distribute.sh,
-    release.ts), Gmail OAuth locked to vitapstudent.ac.in with
+    release.ts), Gmail OAuth locked to mitaoestudent.ac.in with
     gmail.modify scope. Gate: delete (not unlink) remote/otp/gmail/
-    vitian/convex + server row, or hard-gate out of release; local-only
+    backup/convex + server row, or hard-gate out of release; local-only
     becomes the release default.
   - [ ] **P0-3 Maintenance CI write token + untrusted build code.**
     maintenance.yml persists `contents: write` then runs cargo clippy/test
@@ -402,9 +402,9 @@ unproven (blocker 5), P0-2/4/5/6 open as above.
     assumes OD turns absents present. Gate: drift kind + empty-parse
     guard; measure the ERP OD rule before shipping any planner
     (unknown cohort = ERP-printed values only).
-  P1: AMARAVATI share card, Built by Aster0, upstream Discord, 236 VTOP
+  P1: AMARAVATI share card, Built by Aster0, upstream Discord, 236 ERP
   strings, VIT rules (75%/grades/CAT/slots/mess menu json), Outing/
-  Biometric/Mess/vtop nav, dead mise check/release/iOS/server tooling,
+  Biometric/Mess/erp nav, dead mise check/release/iOS/server tooling,
   scrub rust/*.md infra, Developer-mode release gate, cookie jar plaintext
   base64, 40 fetch lanes + spoofed UA, sync gate in apply()/worker,
   sign-out retention, password always-saved + Credential Manager sync,

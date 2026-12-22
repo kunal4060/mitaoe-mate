@@ -352,7 +352,9 @@ fn is_no_records(text: &str) -> bool {
         "nogrievancesfound",
         "nogrievancefound",
         "nocomplaintsfound",
+        "nogrievancehistoryavailable",
         "nohistoryfound",
+        "nohistoryavailable",
         "norecords",
         "nodata",
     ]

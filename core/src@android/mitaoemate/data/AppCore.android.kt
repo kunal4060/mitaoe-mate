@@ -78,7 +78,7 @@ actual object AppCore : CoreHolder() {
 
     private suspend fun open(app: Context, system: AndroidSystemPort): Core {
         Settings.load(app)
-        VtopCookies.init(app.filesDir)
+        ErpCookies.init(app.filesDir)
         obsInit(app.cacheDir.path)
         // Debuggable builds allow Developer server overrides; never enabled in release.
         val debuggable = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -111,7 +111,7 @@ actual object AppCore : CoreHolder() {
             if (installer == "com.android.vending") InstallChannel.PLAY else InstallChannel.SIDELOAD
         }
         val config = PlatformConfig(
-            dev = DevConfig(s.tunable(TunableKey.SESSION_REUSE).toUInt(), s.tunable(TunableKey.VTOP_TIMEOUT).toUInt(), debuggable, clockShiftMin),
+            dev = DevConfig(s.tunable(TunableKey.SESSION_REUSE).toUInt(), s.tunable(TunableKey.ERP_TIMEOUT).toUInt(), debuggable, clockShiftMin),
             deviceLabel = if (Build.MODEL.startsWith(Build.MANUFACTURER, ignoreCase = true)) Build.MODEL else "${Build.MANUFACTURER} ${Build.MODEL}",
             appVersionCode = appVersionCode,
             appVersionName = appVersionName,
@@ -122,7 +122,7 @@ actual object AppCore : CoreHolder() {
         // account, and a failed sign-out must fail boot with the core unpublished. The net
         // port attaches only after the gate, so no websocket callback can reach it either.
         val created = flow("core_init") { id ->
-            Core(id, app.filesDir.path, app.cacheDir.path, config, net, VtopCookies, AndroidSecretPort, system)
+            Core(id, app.filesDir.path, app.cacheDir.path, config, net, ErpCookies, AndroidSecretPort, system)
         }
         created.enforceDemoOnlyAtBoot()
         net.attach(created)

@@ -61,7 +61,7 @@ import mitaoemate.ui.showToast
  * username/password field, no credential-manager pick or save, and no retry that
  * replays typed credentials, so a real MITAOE ERP password cannot be submitted from
  * here at all. Restore a real form only once the MasterSoft erp-client (with manual
- * captcha and no silent re-login) is wired in place of the legacy VTOP client.
+ * captcha and no silent re-login) is wired in place of the legacy ERP client.
  */
 internal sealed interface LoginPhase {
     data object Idle : LoginPhase
@@ -140,7 +140,7 @@ fun LoginScreen(
     val openingDemo = phase == LoginPhase.OpeningDemo
     val problem = (phase as? LoginPhase.Failed)?.problem
     val config = AppStore.view.clientConfig
-    val loginPaused = config.pausedFor("vtop_login")
+    val loginPaused = config.pausedFor("erp_login")
     val topNotice = config.notices.firstOrNull()
     var checkingConfig by remember { mutableStateOf(false) }
     // Cleared whenever the pause lifts or moves to another scope, so an old
@@ -232,7 +232,7 @@ fun LoginScreen(
             // Judged against the pause as it stands now, not as it stood at the
             // tap: a pause landing (or lifting) mid-open otherwise sent the
             // failure to a banner that isn't on screen, or toasted over one that is.
-            val pausedNow = AppStore.view.clientConfig.pausedFor("vtop_login") != null
+            val pausedNow = AppStore.view.clientConfig.pausedFor("erp_login") != null
             phase = if (pausedNow && next is LoginPhase.Failed) {
                 showToast(strings.couldntOpenDemo, next.problem.message)
                 LoginPhase.Idle
@@ -303,7 +303,7 @@ fun LoginScreen(
                                 scope.launch {
                                     try {
                                         attempt { flow("config.refresh") { id -> withContext(Dispatchers.IO) { core().refreshClientConfig(id) } } }.fold(
-                                            { if (AppStore.view.clientConfig.pausedFor("vtop_login") != null) checkResult = strings.stillPaused },
+                                            { if (AppStore.view.clientConfig.pausedFor("erp_login") != null) checkResult = strings.stillPaused },
                                             // Offline or server down: the card stays as it was.
                                             { checkResult = strings.couldntCheck },
                                         )
@@ -426,13 +426,13 @@ fun LoginScreen(
         if (sheetNotice != null && currentSheetNotice == null) sheetNotice = null
     }
     currentSheetNotice?.let { n ->
-        // onOpenVtop is the design module's parameter name; it opens the MITAOE ERP.
+        // onOpenErp is the design module's parameter name; it opens the MITAOE ERP.
         ClientNoticeSheet(
             n,
             config,
             onDismiss = { sheetNotice = null },
             onUpdate = openUrl,
-            onOpenVtop = openErp,
+            onOpenErp = openErp,
             onDismissNotice = if (n.dismissible) ({
                 sheetNotice = null
                 dismissNotice(n)
@@ -453,7 +453,7 @@ private fun demoUnavailable(flow: String, strings: AppStrings) = Problem(
 
 private const val MITAOE_ERP_URL = "https://mitaoe.mastersofterp.in"
 
-// The demo account (vmate-core/src/demo.rs): fictional data from the bundle embedded
-// in the core (vmate-core/assets/demo.json), opened offline — never ERP, never a server.
+// The demo account (mmate-core/src/demo.rs): fictional data from the bundle embedded
+// in the core (mmate-core/assets/demo.json), opened offline — never ERP, never a server.
 private const val DEMO_USERNAME = "DEMO2026"
 private const val DEMO_PASSWORD = "mitaoemate-demo"

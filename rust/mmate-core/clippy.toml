@@ -1,0 +1,14 @@
+# These hand out the ERP session (cookies, CSRF token). A call that sends it off the phone
+# goes through consent::allowed first; each allowed call site says why in an
+# #[expect(clippy::disallowed_methods, reason = "...")].
+disallowed-methods = [
+    { path = "page_client::client::PageClient::session_state", reason = "exports the ERP session: gate a send on consent::allowed" },
+    { path = "page_client::client::PageClient::export_persisted_session", reason = "exports the ERP session: gate a send on consent::allowed" },
+    { path = "page_client::client::PageClient::cookie_header", reason = "exports the ERP cookies: gate a send on consent::allowed" },
+    { path = "page_client::client::PageClient::cookie_bytes", reason = "exports the ERP cookies: gate a send on consent::allowed" },
+    { path = "std::time::SystemTime::now", reason = "domain logic reads time from Runtime's Clock so tests and DST stay deterministic" },
+]
+
+# Same as ../clippy.toml (clippy reads only the nearest file).
+allow-print-in-tests = true
+allow-dbg-in-tests = true

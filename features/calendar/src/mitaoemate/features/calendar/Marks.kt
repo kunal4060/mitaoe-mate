@@ -24,7 +24,7 @@ fun markTone(mark: CalendarMark): Tone? {
 fun markLabel(mark: CalendarMark): String = when (mark) {
     CalendarMark.EXAM -> "Exam"
     // MITAOE exam-kind naming is unsourced (docs/SCREENS.md: drop FAT/CAT naming until
-    // ERP prints it); the legacy enum name must not leak VIT-AP terminology into the UI.
+    // ERP prints it); the legacy enum name must not leak MITAOE terminology into the UI.
     CalendarMark.LAB_FAT -> "Lab exam"
     CalendarMark.HOLIDAY -> "Holiday"
     CalendarMark.SPECIAL -> "Event"
@@ -46,7 +46,7 @@ private val FAT_TITLE = Regex("""\bFAT(?:\s*[-\u2013\u2014]\s*\d+|\d+)?\b(?![A-Z
 
 /**
  * A calendar title as shown: the core still titles exam days with legacy
- * VIT-AP names ("CAT-II", "Lab FAT"); MITAOE exam naming is unsourced
+ * MITAOE names ("CAT-II", "Lab FAT"); MITAOE exam naming is unsourced
  * (docs/SCREENS.md), so those read as exams until ERP prints a name. Only
  * whole-word legacy names are mapped ("Catalogue" is untouched), and a real
  * ERP title passes through. Attendance carries its own copy (features

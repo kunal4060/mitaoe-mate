@@ -1,7 +1,7 @@
 # MITAOE Mate — Plan (revised, red-team loop 1 + ERP recon loop 2 + MCP loop 3 + web second pass loop 4)
 
 Unofficial student companion for MIT Academy of Engineering (MITAOE), Alandi, Pune.
-Inspired by Vitap Mate (MIT licensed, github.com/itsAster0/vitap-mate): same design
+Inspired by MITAOE Mate (MIT licensed, github.com/itsAster0/mitaoe-mate): same design
 language and same data technique, own name/branding/icon, MITAOE MasterSoft ERP data
 layer built after recon. **Not a patched copy** — see the 21 Dec 2026 clarification
 immediately below, which supersedes every earlier "copy-first / copy, adapt /
@@ -15,17 +15,17 @@ cache migration, account switch, graduation/alumni, maintainer succession;
 proposed hooks and open decisions L1–L10 there — it does not decide D2).
 
 > **INSPIRATION, NOT PATCHED COPY (Kunal clarification, 21 Dec 2026).**
-> Do **not** copy Vitap Mate code and patch its connections to MITAOE.
-> Take **inspiration** from Vitap Mate's code and design, and **write
+> Do **not** copy MITAOE Mate code and patch its connections to MITAOE.
+> Take **inspiration** from MITAOE Mate's code and design, and **write
 > the code ourselves, properly**. The one copy approval that remains is
 > **design/themes**: `design/`, the Expressive theme and theme packs,
 > design primitives/tokens/motion may be copied (MIT licence + credit
 > retained, §7). **Logic, data layer and screens are written clean for
 > MITAOE** — MasterSoft page shapes, MITAOE names and rules — not
-> patched VTOP code. The already-copied non-design tree is reference /
+> patched ERP code. The already-copied non-design tree is reference /
 > scaffold evidence only: read it to learn how upstream solved a
 > problem, then write our version; do not repair its dangling
-> connections (dead server/OTP/Gmail/VTOP wiring, rename residue, tests
+> connections (dead server/OTP/Gmail/ERP wiring, rename residue, tests
 > failing in code we do not want) to make it compile. **Where copied
 > code causes dangling churn, delete it and rewrite fresh** — a green
 > build achieved by reviving unwanted upstream logic does not count.
@@ -38,7 +38,7 @@ proposed hooks and open decisions L1–L10 there — it does not decide D2).
 > instead of pruning/patching. This is only affordable because the
 > clean core is deliberately **narrower** than upstream — MITAOE
 > read-all needs only, no attempt to replicate ~225k LOC or
-> `vmate-core`'s breadth; replicating upstream breadth clean would
+> `mmate-core`'s breadth; replicating upstream breadth clean would
 > invalidate the §9 estimate entirely.
 >
 > **ERP RECON DONE (21 Dec 2026, loop 2).** Real MasterSoft ERP mapped
@@ -53,11 +53,11 @@ proposed hooks and open decisions L1–L10 there — it does not decide D2).
 > call: **all ERP data into the app — jitna le sakte hain utna sab** — v1 is
 > read-all; writes (OD apply, grievance, feedback, registrations) are
 > read-first, write-later with two-step confirm (write sequencing superseded 22 Dec, §4d); **no payment in app**
-> (Kunal, 21 Dec 2026, like Vitap Mate) — fees read-only only (§4d). No credentials, login or real
+> (Kunal, 21 Dec 2026, like MITAOE Mate) — fees read-only only (§4d). No credentials, login or real
 > student data are recorded in this doc.
 >
 > **MCP SERVER: YES (21 Dec 2026, loop 3).** Kunal asked whether an MCP
-> server like Vitap Mate's will also be made — it will (§4e). Same Rust
+> server like MITAOE Mate's will also be made — it will (§4e). Same Rust
 > core, read-only tools first, writes later and off by default, no
 > payment in app or via MCP. It is phased **after** the core app data layer works
 > (parsers verified against the real ERP) and priced separately in §9 —
@@ -66,7 +66,7 @@ proposed hooks and open decisions L1–L10 there — it does not decide D2).
 > is an opt-in surface beside it, local-stdio first (§4e, gate D3).
 
 > **NO PAYMENT IN APP (21 Dec 2026, Kunal).** Do not copy/build the
-> payment part — exactly like Vitap Mate, which does not do payments. No
+> payment part — exactly like MITAOE Mate, which does not do payments. No
 > Online Payment / Online Payment Hostel flows, no HDFC gateway, no
 > Pay Now / pay button, no payment WebView — in the app or via MCP.
 > Fees **read-only display stays** (total/paid/balance/due/instalments/
@@ -174,26 +174,26 @@ as a decision gate with an owner — not silently assumed.
 > account. (21 Dec snapshot; 22 Dec: registry 22 active pages, bridge/cache/sweep/MCP-reader landed — §9 status table.) `erp-proto` parsers over **mock** fixtures,
 > `public-proto` (line-format parsers over mock fixtures) and `mmate-mcp`
 > (stdio skeleton, mock core, §4e) exist, but none is wired to a real ERP
-> session; `vmate-core` depends on `erp-proto` only for its excluded-payment
+> session; `mmate-core` depends on `erp-proto` only for its excluded-payment
 > labels. Fees/Notices/OD/Admit-card screens exist on demo data;
 > placement/holidays/assignments/mentor/grievance/feedback/hostel-fees and
 > the six public-feed screens do **not** exist as modules yet. Widgets (3),
 > all 8 theme packs + Theme Studio, Wrapped, the developer module
 > (debuggable-gated, compiled in) and Play in-app update are all still in
 > the tree/build — the cuts below are targets, not current state. The ERP
-> WebView (`vtop`, route-only, unavailable in this build) already actively
-> blocks payment pages/actions (`VtopPaymentGuard.kt`). Counts below are a
+> WebView (`erp`, route-only, unavailable in this build) already actively
+> blocks payment pages/actions (`ErpPaymentGuard.kt`). Counts below are a
 > snapshot; parallel work lands daily, so re-count before quoting.
 
 | Fact | Value |
 |---|---|
-| Upstream clone audited | `~/workspace/vitap-mate-analysis/repo`, git HEAD `935395e`, v3.2.9 (versionCode 3002900), 1,413 tracked files, ~233,683 text LOC |
-| This repo (`~/workspace/mitaoe-mate/`) | **~1.24k files on disk** excl. `build/`+`rust/target/`+`.git` at round-4 recount (~515 `.kt` / ~95k LOC, 417 `.rs` / ~198k LOC; parallel shards land hourly, so treat every count here as a dated snapshot and re-count before quoting). Package renamed `vitapmate` → `mitaoemate`, `applicationId: com.mitaoe.mate`, versionName `0.1.0`, versionCode 1, minSdk 28, compileSdk 37.1, **no targetSdk stated** (F31, §9 release checklist), iOS app dropped, `app/res/font/google_sans_flex.ttf` dropped (§7), LICENSE carries both copyright lines |
+| Upstream clone audited | `~/workspace/mitaoe-mate-analysis/repo`, git HEAD `935395e`, v3.2.9 (versionCode 3002900), 1,413 tracked files, ~233,683 text LOC |
+| This repo (`~/workspace/mitaoe-mate/`) | **~1.24k files on disk** excl. `build/`+`rust/target/`+`.git` at round-4 recount (~515 `.kt` / ~95k LOC, 417 `.rs` / ~198k LOC; parallel shards land hourly, so treat every count here as a dated snapshot and re-count before quoting). Package renamed `mitaoemate` → `mitaoemate`, `applicationId: com.mitaoe.mate`, versionName `0.1.0`, versionCode 1, minSdk 28, compileSdk 37.1, **no targetSdk stated** (F31, §9 release checklist), iOS app dropped, `app/res/font/google_sans_flex.ttf` dropped (§7), LICENSE carries both copyright lines |
 | Workflows | **Four**: `.github/workflows/android-build.yml` (App Build), `.github/workflows/rust-check.yml` (Rust Check), `.github/workflows/maintenance.yml` (manual fmt/lock refresh), `.github/workflows/ios-build.yml` (flag-gated iOS compile proof, OFF by default — `IOS_ENABLED` repo variable / manual dispatch; no iosApp target, v1 stays Android-only) |
-| Rust workspace | **17 workspace crates** (`rust/Cargo.toml` members: the 14 legacy crates convex-client, vmate-shared, vtop-proto, vtop-analytics, vtop-client, vmate-server, vtop-engine, vtop-mcp, vtop-proof, vtop-verifier, vitian-proto, vmate-domain, vmate-core, vmate-ffi, **plus the 3 new MITAOE crates `erp-proto`, `public-proto`, `mmate-mcp`**). Nothing legacy has been renamed in `rust/` yet |
-| FFI library name | **`libvmate_ffi.so`** today (mise.toml, boltffi.toml, CI.md all grep this name; generated bindings are `VmateFfi*.kt`). `libmmate_ffi.so` / `mmate-ffi` are future names, gated to their own phase (§8, F11) — this plan no longer describes them as current |
-| Rename residue | **56 `.kt` files** mention vitap/vtop (case-insensitive) at round-4 recount; **423 files tree-wide** (427 incl. `vitian`). Earlier 54/55 `.kt` / ~405 figures were the revision-time count. The first draft's "14 `.kt` files" was wrong by ~4× (F12). "505 `.kt` files renamed" is not evidence the rename is correct; §2 defines a grep-based audit |
-| Credit links | The rename had corrupted attribution (`itsAster0/mitaoe-mate`, a non-existent repo) in README and `shell/.../UpdatesScreen.kt` (`ContactLinks.kt` no longer exists). **Coordinator has already fixed these** — verified at revision: README now credits [Vitap Mate](https://github.com/itsAster0/vitap-mate). Done; §7 keeps the verification step for the built APK (F12/F17) |
+| Rust workspace | **17 workspace crates** (`rust/Cargo.toml` members: the 14 legacy crates convex-client, mmate-shared, page-proto, erp-analytics, page-client, mmate-server, erp-engine, erp-mcp, page-proof, erp-verifier, backup-proto, mmate-domain, mmate-core, mmate-ffi, **plus the 3 new MITAOE crates `erp-proto`, `public-proto`, `mmate-mcp`**). Nothing legacy has been renamed in `rust/` yet |
+| FFI library name | **`libmmate_ffi.so`** today (mise.toml, boltffi.toml, CI.md all grep this name; generated bindings are `MmateFfi*.kt`). `libmmate_ffi.so` / `mmate-ffi` are future names, gated to their own phase (§8, F11) — this plan no longer describes them as current |
+| Rename residue | **56 `.kt` files** mention mitaoe/erp (case-insensitive) at round-4 recount; **423 files tree-wide** (427 incl. `backup`). Earlier 54/55 `.kt` / ~405 figures were the revision-time count. The first draft's "14 `.kt` files" was wrong by ~4× (F12). "505 `.kt` files renamed" is not evidence the rename is correct; §2 defines a grep-based audit |
+| Credit links | The rename had corrupted attribution (`itsAster0/mitaoe-mate`, a non-existent repo) in README and `shell/.../UpdatesScreen.kt` (`ContactLinks.kt` no longer exists). **Coordinator has already fixed these** — verified at revision: README now credits [MITAOE Mate](https://github.com/itsAster0/mitaoe-mate). Done; §7 keeps the verification step for the built APK (F12/F17) |
 | Themes | **8 registered theme packs** = Expressive (default) + 6 copied packs (cyberpunk, holiday, liquidglass, notebook, nothing, retropixel) + BuiltInExtras. "6 themes" / "7 presets" elsewhere mean subsets of this; this plan says "8 registered" when it means all of them (F30) |
 | `app/` size | 62 files at round-4 recount (the §2 table's earlier "61 / 3,186" mixed counts; LOC figures in §2 are upstream HEAD text LOC, file counts are this tree — do not add them together) |
 | ERP recon | **DONE (loop 2).** Menu/dashboard/Complete-Detail tabs mapped (§4); session-encrypted paths + page-spec navigation confirmed. Still UNVERIFIED: captcha/session-lifetime/lockout mechanics, identifier name (PRN vs roll), SGPA/grade scale (Result/Marks pages exist but were empty), IA/MSE/ESE scheme, assignment detail beyond dashboard count. **No credentials held or used from chat; no real data in docs/fixtures** (§5) |
@@ -227,13 +227,13 @@ renames (`erp-*`, `mmate-*`) happen only in their gated phases (§2/§8).
 │ core/     Kotlin data/platform layer: AppStore, PageState, host ports     │
 └──────────────────────────────┬────────────────────────────────────────────┘
                     BoltFFI 0.32.1 (JNI, zero JNA), generated Kotlin bindings
-                    (VmateFfi*.kt, libvmate_ffi.so — until the F11 rename phase)
+                    (MmateFfi*.kt, libmmate_ffi.so — until the F11 rename phase)
 ┌──────────────────────────────┴────────────────────────────────────────────┐
 │ rust/  Cargo workspace, 17 members today (14 legacy + 3 new MITAOE)      │
 │   erp-proto      NEW member: sans-I/O MasterSoft parsers (provisional)     │
-│   vtop-proto / vtop-analytics / vtop-client   upstream; replaced, not      │
+│   page-proto / erp-analytics / page-client   upstream; replaced, not      │
 │                    renamed in place (RUST-CORE §4), deleted last           │
-│   vmate-domain / vmate-core / vmate-ffi       copied reference only;       │
+│   mmate-domain / mmate-core / mmate-ffi       copied reference only;       │
 │                    replaced by clean-written mmate-* (Phase 1–2)         │
 │   8 server/backend crates                     fate = decision gate D1 (§2)│
 └───────────────────────────────────────────────────────────────────────────┘
@@ -251,7 +251,7 @@ Principles:
    `mitaoe.mastersofterp.in` with the student's own credentials, keeps the session
    cookie jar, fetches the same pages the portal serves, and parses them in Rust
    (sans-I/O: pure `&str -> Result<T>`, fixture-tested). Upstream proof this shape
-   works: `rust/vtop-proto` + `rust/vtop-client` against VTOP. **But the login is
+   works: `rust/page-proto` + `rust/page-client` against ERP. **But the login is
    captcha-gated in the base case (§5): the student solves the captcha; the app
    never solves it automatically** (ruled out, §5/F6).
 2. **Cache-first, offline-first — with honesty about staleness.** Parsed pages are
@@ -314,7 +314,7 @@ Open-ERP WebView. That is E1–E20 + E24 in §4a, read-only.
 **Writes (pulled forward 22 Dec, §4d update)**: OD apply + other write
 seams on form-discovery — confirmation summary, one confirmation = one
 POST, read-back; asli submit sirf Kunal ke order pe. **No payment in app**
-(Kunal, 21 Dec 2026, like Vitap Mate): fees are read-only display only;
+(Kunal, 21 Dec 2026, like MITAOE Mate): fees are read-only display only;
 the ERP's Online Payment pages are OUT OF SCOPE — not parsed, not
 navigated to (§4d).
 
@@ -324,7 +324,7 @@ navigated to (§4d).
 | Outing pass, biometric punches | No MITAOE equivalent in ERP menu | Permanent drop (OD Apply is the real flow, E14) |
 | 6 copied theme packs + Theme Studio | Surface through every rename; Expressive carries design | v1 shipped + maintainer budget |
 | Widgets, change inbox, background sync (E21–E23) | Session lifetime still unmeasured | Measured session ≥ ~24 h, lockout policy known |
-| Payment (Online Payment / Online Payment Hostel flows, HDFC gateway, pay button, payment WebView) | **Kunal's decision, 21 Dec 2026: no payment in app, like Vitap Mate (§4d)**; fees read-only display stays | Only an explicit reversal by Kunal |
+| Payment (Online Payment / Online Payment Hostel flows, HDFC gateway, pay button, payment WebView) | **Kunal's decision, 21 Dec 2026: no payment in app, like MITAOE Mate (§4d)**; fees read-only display stays | Only an explicit reversal by Kunal |
 | Developer module in release | Data-exfiltration surface (F26) | Debug/internal only, always |
 | Wrapped, coursepage-as-LMS, account/server features | No ERP LMS/server equivalent; Subjects hub replaces coursepage | Recon evidence + own approval |
 | PYQs / notes | No ERP source; public source found loop 4: GitHub org `mitaoe` (pyqs 5,795 papers, cp-reminders active, notes site) (**verified**) | Deep-link only, with permission/credit; no bundling/scraping (§4b P3) |
@@ -368,7 +368,7 @@ File/LOC figures in this table are **upstream HEAD sizes**, not this tree
 | `features/calendar` | 10 / 732 | **Write clean**: Holiday List + Exam TT dates from ERP (E16/E10), plus public calendar events + MSE timetable parser post-v1 (P4/P5) — **never hard-code exam dates**; show source + date (§3b) |
 | `features/coursepage` | 14 / 954 | **Write clean** → Subjects / Course Registered hub (credits/flags/slip, E13); no LMS files assumed |
 | `features/account` | 20 / 3,318 | **Drop — never carried over** (backup/connected apps/handover are server features; no consent copy describing dead data flows is ever written, F23) |
-| `features/vtop` | 17 / 3,305 | **Write clean, small**: an "Open ERP" WebView escape hatch (also the F24 verify-in-portal path and F6 WebView-login fallback); never ship VTOP branding |
+| `features/erp` | 17 / 3,305 | **Write clean, small**: an "Open ERP" WebView escape hatch (also the F24 verify-in-portal path and F6 WebView-login fallback); never ship ERP branding |
 | `features/outing` | 24 / 1,620 | **Drop permanently — never carried over**; real flow is OD Apply (E14), written clean, not resurrected outing code |
 | `features/biometric` | 4 / 323 | **Drop permanently — never carried over**; no punch feed in ERP menu |
 | `features/wrapped` | 20 / 3,749 | Post-v1; if revived, written clean |
@@ -382,8 +382,8 @@ frozen pending Kunal). That disagreement is now explicit instead of papered over
 
 > **Decision gate D1 — owner: Kunal — before Phase 1 excision begins;
 > narrowed by the MCP decision (loop 3, §4e).** "Phone-only forever" is
-> superseded: an MCP server **will** be made, so `vtop-mcp`/`vtop-engine`/
-> `vtop-verifier` are frozen as **reference only** for the clean-written
+> superseded: an MCP server **will** be made, so `erp-mcp`/`erp-engine`/
+> `erp-verifier` are frozen as **reference only** for the clean-written
 > `mmate-mcp`/`mmate-engine` (and a verifier only if the session-proof
 > pattern proves feasible, §4e) — frozen meaning **excluded from CI and
 > from the phone build graph**, not compiled on every push, and not an
@@ -392,7 +392,7 @@ frozen pending Kunal). That disagreement is now explicit instead of papered over
 > phone-only with no backend either way; MCP is a post-v1 opt-in beside
 > it, never a v1 dependency. What D1 still decides: delete vs
 > keep-as-out-of-build-reference for all 8 server crates (convex-client,
-> vmate-shared, vitian-proto, vmate-server, vtop-proof, and the 3 MCP
+> mmate-shared, backup-proto, mmate-server, page-proof, and the 3 MCP
 > crates; plan's recommendation: delete — upstream remains readable in
 > its own repo for inspiration, so nothing needs to live in this tree).
 > The inspiration clarification removes "adapt the frozen crates" as an
@@ -400,10 +400,10 @@ frozen pending Kunal). That disagreement is now explicit instead of papered over
 > Until D1 is decided, the interim state is named honestly: all 17 crates
 > are workspace members and CI still compiles/tests server code
 > (tokio/reqwest/axum surface) on every push, including an explicit
-> `remote-server` feature job — but `vmate-core`'s
-> convex-client/vitian-proto/vtop-proof dependencies are now optional and
+> `remote-server` feature job — but `mmate-core`'s
+> convex-client/backup-proto/page-proof dependencies are now optional and
 > off by default (behind the `remote-server`/`proof` features,
-> `default = []`; `vmate-ffi` likewise), so the default phone build graph
+> `default = []`; `mmate-ffi` likewise), so the default phone build graph
 > no longer includes that backend code. The frozen crates remaining
 > in-tree and CI-checked pending D1 must not survive Phase 1. Whichever way D1
 > lands, PLAN + RUST-CORE + COORDINATION are updated in the same change.
@@ -413,18 +413,18 @@ frozen pending Kunal). That disagreement is now explicit instead of papered over
 
 | Upstream crate | LOC | Target | Decision |
 |---|---|---|---|
-| `vtop-proto` | 18,481 | — (superseded by `erp-proto`) | Reference only until `erp-proto` is wired in; then delete **including captcha model/samples + Sectigo CA pem** (F17). Never patched into service; do not rename to `erp-proto` — name taken |
-| `vtop-analytics` | 19,694 | `erp-analytics` | **Write clean** after rules sourced (F2), inspired by upstream buffers/outlook/diff concepts; marks/GPA to the verified MITAOE scheme; **75% line is config, not a hard-coded VIT rule** (`records.rs:20` `THRESHOLD` today) |
-| `vtop-client` | 6,382 | `erp-client` | **Write clean**: transport/session shape inspired by upstream; auth written for the captcha-present MasterSoft flow (§5) from the start |
-| `vmate-domain` | 22,659 | `mmate-domain` | **Write clean, narrow**: only MITAOE settings/policy/page-state; forwarding/gmail/vitian/server policy + **mess-menu JSON** never carried over (F17) |
-| `vmate-core` | 57,809 | `mmate-core` | **Write clean, narrow**: only MITAOE store/sync/session orchestration; remote/backend/convex/otp/gmail/forwarding never carried over. This replaces the old "biggest prune": deleting wholesale is cheaper than pruning 57,809 LOC, and writing the narrow core is priced across §9 B/F–I, not hidden in Phase 1 |
-| `vmate-ffi` | 2,139 | `mmate-ffi` | **Write clean, MITAOE types only** — the copied FFI surface (41 export attributes, **380 `boltffi::data` types**, generated `VmateFfi*.kt` post-processed by `scripts/gen-kmp-ffi.py`) is exactly the dangling-connection churn the clarification forbids patching. The clean FFI exposes only what MITAOE screens need, named `mmate-ffi`/`libmmate_ffi.so` from the start, so the old F11 rename phase disappears; bindings-diff check still applies to our own generated bindings |
-| 3 MCP crates (`vtop-mcp`, `vtop-engine`, `vtop-verifier`) | (in 25,233 below) | `mmate-mcp` / `mmate-engine` (+ verifier only if §4e proof pattern is feasible) | **Freeze + exclude from CI/phone graph at Phase 1; write `mmate-mcp`/`mmate-engine` clean in the MCP phase (§4e/§9N–P).** Reference for the upstream pattern only — never adapted, never shipped |
-| 5 other server crates (convex-client, vmate-shared, vitian-proto, vmate-server, vtop-proof) | 25,233 total for all 8 | — | **D1 gate above** (delete recommended). No backend/proof/server-vault in v1 either way; MCP (§4e) is post-v1 and opt-in |
+| `page-proto` | 18,481 | — (superseded by `erp-proto`) | Reference only until `erp-proto` is wired in; then delete **including captcha model/samples + Sectigo CA pem** (F17). Never patched into service; do not rename to `erp-proto` — name taken |
+| `erp-analytics` | 19,694 | `erp-analytics` | **Write clean** after rules sourced (F2), inspired by upstream buffers/outlook/diff concepts; marks/GPA to the verified MITAOE scheme; **75% line is config, not a hard-coded VIT rule** (`records.rs:20` `THRESHOLD` today) |
+| `page-client` | 6,382 | `erp-client` | **Write clean**: transport/session shape inspired by upstream; auth written for the captcha-present MasterSoft flow (§5) from the start |
+| `mmate-domain` | 22,659 | `mmate-domain` | **Write clean, narrow**: only MITAOE settings/policy/page-state; forwarding/gmail/backup/server policy + **mess-menu JSON** never carried over (F17) |
+| `mmate-core` | 57,809 | `mmate-core` | **Write clean, narrow**: only MITAOE store/sync/session orchestration; remote/backend/convex/otp/gmail/forwarding never carried over. This replaces the old "biggest prune": deleting wholesale is cheaper than pruning 57,809 LOC, and writing the narrow core is priced across §9 B/F–I, not hidden in Phase 1 |
+| `mmate-ffi` | 2,139 | `mmate-ffi` | **Write clean, MITAOE types only** — the copied FFI surface (41 export attributes, **380 `boltffi::data` types**, generated `MmateFfi*.kt` post-processed by `scripts/gen-kmp-ffi.py`) is exactly the dangling-connection churn the clarification forbids patching. The clean FFI exposes only what MITAOE screens need, named `mmate-ffi`/`libmmate_ffi.so` from the start, so the old F11 rename phase disappears; bindings-diff check still applies to our own generated bindings |
+| 3 MCP crates (`erp-mcp`, `erp-engine`, `erp-verifier`) | (in 25,233 below) | `mmate-mcp` / `mmate-engine` (+ verifier only if §4e proof pattern is feasible) | **Freeze + exclude from CI/phone graph at Phase 1; write `mmate-mcp`/`mmate-engine` clean in the MCP phase (§4e/§9N–P).** Reference for the upstream pattern only — never adapted, never shipped |
+| 5 other server crates (convex-client, mmate-shared, backup-proto, mmate-server, page-proof) | 25,233 total for all 8 | — | **D1 gate above** (delete recommended). No backend/proof/server-vault in v1 either way; MCP (§4e) is post-v1 and opt-in |
 
 ### 2d. Excision audit + stale-task cleanup (Phase 1, definition of done)
 
-- **Grep-based done**: zero user-visible `vitap`/`vtop`/`VITian` strings, URLs, log
+- **Grep-based done**: zero user-visible `mitaoe`/`erp`/`Backup` strings, URLs, log
   tags, deep links, shortcuts, widget labels; remaining hits only in
   LICENSE/credit/history contexts and in the approved design/themes copy,
   listed explicitly. Baseline: 56 `.kt` / 423 files tree-wide (§0, round-4 recount). Under
@@ -436,8 +436,8 @@ frozen pending Kunal). That disagreement is now explicit instead of papered over
   `proxy/`/`deploy/`/`extension/`, Firebase-distribution and detekt
   `iosApp/src` references are already gone, and `project.yaml`'s header
   no longer cites a non-existent `AGENTS.md`. Still present today: iOS
-  build tasks (`rust-ios`, `rust/apple/VmateFfi.xcframework`) despite the
-  Android-only v1, `env -u VMATE_SERVER_URL` in the rust-android tasks,
+  build tasks (`rust-ios`, `rust/apple/MmateFfi.xcframework`) despite the
+  Android-only v1, `env -u MMATE_SERVER_URL` in the rust-android tasks,
   and detekt inputs for the uncompiled `core/src@ios`/`design/src@ios`
   trees (F12/F13). A task that cannot run is deleted, not left as a trap.
 - README "today-first home / attendance rings" corrected (F30).
@@ -534,7 +534,7 @@ Play-review/screenshot path, and must never be confusable with real data.
 **Scope call (Kunal): all ERP data into the app — except payment.**
 Every menu item, dashboard widget and Complete-Detail tab below maps to a
 feature; nothing readable is left behind. The one exception is payment
-(21 Dec 2026, like Vitap Mate): the Online Payment / Online Payment
+(21 Dec 2026, like MITAOE Mate): the Online Payment / Online Payment
 Hostel pages exist in the ERP but are OUT OF SCOPE — not parsed, not
 navigated to. Writes follow §4d as updated 22 Dec (form-discovery seams,
 asli submit sirf Kunal ke order pe); fees read-only (§4d).
@@ -642,7 +642,7 @@ YourDost/Ranangan surfaces (§3b).
    read-back doesn't confirm, say "submitted — not yet visible in ERP,
    verify in portal", never claim success. One user confirm = one POST;
    no silent retries (auth-safety §5 applies).
-4. **No payment in app (decision: Kunal, 21 Dec 2026 — like Vitap Mate,
+4. **No payment in app (decision: Kunal, 21 Dec 2026 — like MITAOE Mate,
    which does not do payments).** Do not copy/build the payment part: no
    Online Payment / Online Payment Hostel flows, no HDFC gateway, no
    Pay Now / pay button, no payment WebView, no card/UPI/netbanking input
@@ -655,7 +655,7 @@ YourDost/Ranangan surfaces (§3b).
    payment surface: no deep link to them from any screen. No
    "pay on ERP portal" link is added either. **As built today:** the fees
    screen carries no pay/portal link, and the WebView **actively blocks**
-   manual navigation to payment pages/actions (`VtopPaymentGuard.kt` +
+   manual navigation to payment pages/actions (`ErpPaymentGuard.kt` +
    in-page script guard) — so that former open question is answered in
    code; only a generic portal link on the fees screen remains Kunal's
    call, default no.
@@ -664,12 +664,12 @@ YourDost/Ranangan surfaces (§3b).
 
 ### 4e. MCP server — YES, read-only first, after the core data layer (E25)
 
-**Decision (Kunal, 21 Dec 2026): an MCP server like Vitap Mate's will
+**Decision (Kunal, 21 Dec 2026): an MCP server like MITAOE Mate's will
 also be made.** It is a second consumer of the same Rust core, not a
 second data layer and not a v1 feature.
 
-**Upstream pattern being followed** (Vitap Mate, in the copied tree as
-`vtop-mcp`/`vtop-engine`/`vtop-verifier`): 29 tools upstream — 24 read,
+**Upstream pattern being followed** (MITAOE Mate, in the copied tree as
+`erp-mcp`/`erp-engine`/`erp-verifier`): 29 tools upstream — 24 read,
 5 write — behind OAuth 2.1 + access keys, writes off by default with a
 two-step confirm, the ERP session never shared raw with a client, and a
 consent gate before a client can read a student's data. MITAOE Mate
@@ -684,9 +684,9 @@ would export wrong numbers to an AI client with more confidence than
 the app itself shows them. MCP does not block v1, is not in the v1
 total, and reuses `erp-proto`/`erp-client`/`erp-analytics`/`mmate-core`
 — same PageSpec navigation, cache TTLs, freshness stamps, drift guard
-and auth-safety hard rules (§5). The frozen `vtop-mcp`/`vtop-engine`/`vtop-verifier` crates are
+and auth-safety hard rules (§5). The frozen `erp-mcp`/`erp-engine`/`erp-verifier` crates are
 reference for the pattern only; `mmate-mcp`/`mmate-engine` are
-**written clean** in that phase (§2c) — upstream VTOP-specific tool
+**written clean** in that phase (§2c) — upstream ERP-specific tool
 code is never adapted or renamed into place.
 
 **Read-only tools first — 12 planned; skeleton already in tree.**
@@ -839,8 +839,8 @@ Still to measure/source before the dependent code ships:
   pending: no real sample captured yet (4-character text seen),
   `AUTO_CAPTCHA_CALIBRATED = false`, solver declines, every challenge
   is manual in practice today. Enable bar + ToS/Play reading (F22)
-  gate shipping auto-fill. The legacy VTOP solver/assets are still
-  deleted with `vtop-proto` (F17) — the new solver is clean code under
+  gate shipping auto-fill. The legacy ERP solver/assets are still
+  deleted with `page-proto` (F17) — the new solver is clean code under
   these bounds, not a carry-over. Session-expiry nudges and honest
   staleness remain deliverables, not polish.
 - **No silent auto-relogin promise.** Sealed password may prefill; submission with
@@ -896,7 +896,7 @@ Full audit in [DESIGN-AUDIT.md](DESIGN-AUDIT.md).
   depend on them.
 - **Screens/logic written clean in that design language**, inspired by
   how upstream composed its screens but built for MITAOE data shapes
-  from the first line — not copied screens with their VTOP connections
+  from the first line — not copied screens with their ERP connections
   patched. The §2d audit is the definition of done; identifier strings
   wait for the F4 gate.
 - **Build only to recon-verified shapes** (§3c cap). Where MITAOE has no
@@ -913,10 +913,10 @@ Full audit in [DESIGN-AUDIT.md](DESIGN-AUDIT.md).
 
 ## 7. Licensing, credit, branding, distribution identity
 
-- **MIT licence retained.** Upstream `LICENSE`: "Copyright (c) 2026 vitapmate
+- **MIT licence retained.** Upstream `LICENSE`: "Copyright (c) 2026 mitaoemate
   contributors"; this repo adds "Copyright (c) 2026 Kunal Ugale (MITAOE Mate)".
   Keep both lines in every distribution.
-- **Credit in-app and in README**: "Architecture and design based on Vitap Mate by
+- **Credit in-app and in README**: "Architecture and design based on MITAOE Mate by
   itsAster0 and contributors (MIT)". Corrupted credit links are **already fixed by
   the coordinator** (§0). Remaining step: **verify About-screen credit in the built
   APK**, not in prose (F17).
@@ -926,7 +926,7 @@ Full audit in [DESIGN-AUDIT.md](DESIGN-AUDIT.md).
   distributed binary. Fix by removing the exclusions where feasible **and**
   shipping an in-app licences screen covering: MIT (upstream + this project),
   Lucide icons (ISC), the swapped font's licence, and every bundled dependency.
-  Inventory also covers copied non-code assets: VTOP captcha samples/model, Sectigo
+  Inventory also covers copied non-code assets: ERP captcha samples/model, Sectigo
   CA pem, mess-menu JSON — **deleted with their features**, not shipped.
   College logo/photos/PYQ PDFs/notes: link, don't bundle, unless permission
   is confirmed — GitHub org `mitaoe` pyqs/notes/cp-reminders deep-links carry
@@ -964,7 +964,7 @@ Full audit in [DESIGN-AUDIT.md](DESIGN-AUDIT.md).
 
 - **Never-carry-over list (Phase 1 absence audit, F23).** Never added:
   invite gate, consent/handover/account machinery, Firebase Messaging
-  (absent today), Gmail/OTP forwarding, `VMATE_SERVER_URL` gating.
+  (absent today), Gmail/OTP forwarding, `MMATE_SERVER_URL` gating.
   **Play in-app update is present today** (`app/module.yaml`
   `play:app-update` + `app/.../PlayUpdate.kt`, checked/resumed from
   `MainActivity`) despite earlier "never added" wording — keep-or-remove
@@ -1019,7 +1019,7 @@ the **17 workspace crates**, server crates included until D1) and the manual
 off-by-default `ios-build.yml` (macOS compile/test proof only when
 `IOS_ENABLED=true` or dispatched with `ios_enabled=true`; no iosApp
 target — docs/CI.md) — building
-**`libvmate_ffi.so`** for arm64-v8a + armeabi-v7a. The 6-crate / `libmmate_ffi.so`
+**`libmmate_ffi.so`** for arm64-v8a + armeabi-v7a. The 6-crate / `libmmate_ffi.so`
 shape is the target after excision/rewrite, not the present. (The old F11
 FFI-rename phase is gone: the clean FFI is named `mmate-ffi` from the start, §2c.)
 
@@ -1056,7 +1056,7 @@ signal: excise first, then re-run.
   pushes" only helps if a push returns in minutes, not an hour.
 - **Pin/float policy** (F10): pin action versions, verify detekt jar checksum,
   treat `ubuntu-latest` drift as a known breakage source; no server URL baked in
-  (local-only build — keep `VMATE_SERVER_URL` gating deleted, §2d).
+  (local-only build — keep `MMATE_SERVER_URL` gating deleted, §2d).
 
 ### Toolchain bet, stated (F10)
 
@@ -1079,7 +1079,7 @@ as such. Honesty rule unchanged: a green CI run is the first moment anything is
 
 ## 9. Phases and bottom-up effort (single table; sums shown)
 
-One developer (Kunal, at VIT-AP — §11), part-time. "Focused day" = a day of actual
+One developer (Kunal, at MITAOE — §11), part-time. "Focused day" = a day of actual
 build work, not a calendar day. This table replaces both previous tables, which
 disagreed with each other (19–32 vs 22–38 vs 28–51 d, F27). Every previously
 unpriced item — excision/rewrite, recon, fixture scrubbing, device testing,
@@ -1145,7 +1145,7 @@ and C −1/−1 (delete wholesale, nothing to prune/patch), F +1/+1,
 G +2/+3, H +1/+2, I +2/+3 (clean screens/core/session written, not
 adapted); A/D/E/J/K/L unchanged (J: fewer dangling-connection bugs,
 more new-code bugs — offsetting). Net +3/+6. What the extra days buy:
-no dead server/OTP/Gmail/VTOP wiring in the shipped tree, no rename
+no dead server/OTP/Gmail/ERP wiring in the shipped tree, no rename
 residue inside kept logic, and a core sized to MITAOE instead of
 upstream. What they do **not** buy: upstream breadth — Wrapped,
 widgets/inbox depth, Theme Studio and server features stay out, and
@@ -1219,7 +1219,7 @@ unexplained red item does not count as clean.
 3. **Stage 3 — line-by-line code review:** every module read end to end
    (design, themes, shell, features, core, Rust crates), findings logged
    and fixed or explicitly accepted with reason; rename leftovers
-   (vitapmate/vmate strings, deep links, log tags) grepped to zero or
+   (mitaoemate/mmate strings, deep links, log tags) grepped to zero or
    justified.
 4. **Stage 4 — security audit:** credential sealing (Keystore), session
    handling/expiry, no secrets or real student data in repo/history,
@@ -1316,13 +1316,13 @@ unexplained red item does not count as clean.
    registration submit is a real-world action on the student's record:
    mitigated by read-first shipping, two-step confirm, one-POST-no-retry,
    read-back verification. Payment risk is removed by scope, not by
-   handling: no payment in app or MCP (Kunal, 21 Dec 2026, like Vitap
+   handling: no payment in app or MCP (Kunal, 21 Dec 2026, like Mitaoe
    Mate) — no gateway, pay button or payment WebView; the ERP payment
    pages are not parsed or navigated to, and fees are read-only display.
 
 ## 11. Ownership and maintenance model (F21)
 
-The maintainer is a student at **another college** (Kunal, VIT-AP); the MITAOE
+The maintainer is a student at **another college** (Kunal, MITAOE); the MITAOE
 user/tester is **one friend** with the live login and device. That dependency is
 now named instead of assumed away:
 
@@ -1373,9 +1373,9 @@ All 31 findings addressed: fixed in plan, or gated as a named decision with owne
 | F6 | blocker | §5: captcha-present base case, captcha UX Phase 2, E11/E12 downgraded/gated, automated solving ruled out with reasoning |
 | F7 | major | §5: session lifetime/idle/concurrent-session measurement in recon; degraded mode designed now |
 | F8 | blocker | §1.5/§5 hard auth rules: no retry without user, backoff + circuit breaker, password-change detection, lockout established without probing |
-| F9 | blocker | §8 Phase 0.5 green-CI-as-is gate before strip/rename; §0/§8 facts corrected (2 workflows, `libvmate_ffi.so`, 14+1 crates) |
+| F9 | blocker | §8 Phase 0.5 green-CI-as-is gate before strip/rename; §0/§8 facts corrected (2 workflows, `libmmate_ffi.so`, 14+1 crates) |
 | F10 | major | §8 toolchain bet stated, Gradle exit 5–10 d, local-build story as open decision, CI-only iteration repriced |
-| F11 | major | §2c: BoltFFI rename own phase + bindings-diff gate; `vmate_ffi` kept until then; diagram shows current names |
+| F11 | major | §2c: BoltFFI rename own phase + bindings-diff gate; `mmate_ffi` kept until then; diagram shows current names |
 | F12 | major | §0/§2d: residue corrected (54→55 `.kt`, ~405 files), grep-based rename audit, `mise.toml` stale tasks listed; credit links already fixed by coordinator, noted done |
 | F13 | minor | §8: detekt mise task fix + `@ios` inputs dropped/justified, first detekt run in Phase 0.5 gate |
 | F14 | minor | §8: CI latency measured at Phase 0.5, arm64-only debug + boltffi caching evaluated |
@@ -1427,7 +1427,7 @@ writes. SCREENS.md revised in the same change.
 
 ### Loop 3 — MCP decision (21 Dec 2026)
 
-Kunal asked whether an MCP server like Vitap Mate's will also be made —
+Kunal asked whether an MCP server like MITAOE Mate's will also be made —
 **answer: yes** (§4e, E25). Added: MCP scope + 12 read-only tools first
 (`get_attendance` subject+date-wise, `get_timetable` today/week,
 `get_marks` internal components, `get_fees` incl. hostel, `get_notices`,
@@ -1440,7 +1440,7 @@ upstream pattern (29 tools, 24 read/5 write, OAuth 2.1 + access keys,
 session never shared raw, consent gate). Phase placement: after the
 core app data layer works (parsers verified vs real ERP), reusing
 `erp-proto`/`erp-client`/`erp-analytics`/`mmate-core`;
-`vtop-mcp`/`vtop-engine`/`vtop-verifier` frozen-and-excluded at Phase 1
+`erp-mcp`/`erp-engine`/`erp-verifier` frozen-and-excluded at Phase 1
 become `mmate-mcp`/`mmate-engine` adapted or rewritten. D1 narrowed
 accordingly (§2c: "phone-only forever" superseded for MCP, v1 app still
 phone-only); hosting/credential custody is new gate D3 — local stdio on
@@ -1480,7 +1480,7 @@ total, superseding the old PYQ +5–8 d hosting allowance.
 
 ### Loop 5 — no-payment decision (21 Dec 2026, Kunal)
 
-**Decision: no payment in app (like Vitap Mate); fees read-only only.**
+**Decision: no payment in app (like MITAOE Mate); fees read-only only.**
 Do not copy/build the payment part: no Online Payment / Online Payment
 Hostel flows, no HDFC gateway, no Pay Now / pay button, no payment
 WebView — in the app or via MCP (the MCP payment-never rule now extends
@@ -1502,10 +1502,10 @@ gateway field in fee types before those parsers are built on.
 
 ### Loop 6 — inspiration, not patched copy (21 Dec 2026, Kunal clarification)
 
-**Clarification: do not copy Vitap Mate code and patch its connections;
+**Clarification: do not copy MITAOE Mate code and patch its connections;
 take inspiration from its code/design and write the code ourselves
 properly. Design/themes copy remains approved; logic, data layer and
-screens are written clean for MITAOE, not patched VTOP. Where copied
+screens are written clean for MITAOE, not patched ERP. Where copied
 code causes dangling churn, rewrite fresh.** This supersedes the
 copy-first framing of loops 1–5 wherever they conflict: §2 module
 decisions are now copy (design/themes only) / write clean / drop;

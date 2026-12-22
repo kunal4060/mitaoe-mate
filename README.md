@@ -22,13 +22,13 @@ intermediate runs, and the workflow can also be dispatched manually).
 That is a build proof, not a release: no signed/release APK is published
 by this workflow.
 
-Note on the tree: legacy copied crates (`vmate-core`, VTOP/remote code)
+Note on the tree: legacy copied crates (`mmate-core`, ERP/remote code)
 still exist on disk as scaffold/reference pending the D1 delete-vs-freeze
 decision; nothing is deleted yet. No server URL is baked in, and the remote
-modules plus the legacy VTOP account proof compile only behind the
+modules plus the legacy ERP account proof compile only behind the
 off-by-default `remote-server`/`proof` features. **Not yet gated:** the
-legacy VTOP client itself (VIT-AP host, OTP, Gmail locked to
-`@vitapstudent.ac.in`, auto-captcha) is still compiled into `vmate-core` —
+legacy ERP client itself (MITAOE host, OTP, Gmail locked to
+`@mitaoestudent.ac.in`, auto-captcha) is still compiled into `mmate-core` —
 it is unreachable only because login is demo-only, and gating/excising it
 is tracked as P0 purge work in [docs/COORDINATION.md](docs/COORDINATION.md).
 
@@ -47,11 +47,11 @@ _Planned for real ERP data, not shipped with it. Demo screens for these areas, p
 
 ## Approach
 
-**Inspiration, not a patched copy** of [Vitap Mate](https://github.com/itsAster0/vitap-mate)
+**Inspiration, not a patched copy** of [MITAOE Mate](https://github.com/itsAster0/mitaoe-mate)
 (MIT licensed): the design language and themes are reused with credit, while the MITAOE
 data layer (`erp-proto`, `public-proto`, `mmate-mcp`) is written clean for
 MITAOE; copied legacy core/screen code remains as scaffold until the
-P0 purge replaces it — login is demo-gated, but the legacy VTOP client
+P0 purge replaces it — login is demo-gated, but the legacy ERP client
 itself is not yet gated (see Status). Same data technique as inspiration:
 
 - **Rust is the app, Kotlin is the shell** — core logic in Rust, UI in Kotlin + Compose
@@ -83,4 +83,4 @@ MITAOE runs a MasterSoft/IITMS ERP (`mitaoe.mastersofterp.in`). The parsers will
 
 ## Credits
 
-- Design and architecture inspired by [Vitap Mate](https://github.com/itsAster0/vitap-mate) by itsAster0 and contributors (MIT licensed; copyright notice retained in LICENSE)
+- Design and architecture inspired by [MITAOE Mate](https://github.com/itsAster0/mitaoe-mate) by itsAster0 and contributors (MIT licensed; copyright notice retained in LICENSE)

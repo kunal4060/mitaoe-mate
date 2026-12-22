@@ -414,6 +414,11 @@ fn resend_after_reconnect_does_not_duplicate() {
 #[test]
 fn reconnect_backoff_doubles_to_30s() {
     let harness = Harness::new();
+    // A live subscription is what the reconnects are for: an unused client
+    // correctly goes idle at 60 s (see
+    // `an_unused_client_stops_reconnecting_once_idle`), which would cancel
+    // the 61.5 s reconnect before the capped gaps can be observed.
+    harness.client.subscribe("messages:list", json!({}), |_| {});
     for count in 2..=9 {
         harness.listener(count - 2).on_closed("refused".into());
         harness.run_until_opens(count);
@@ -686,10 +691,7 @@ fn close_fails_pending_calls() {
         Some(Err(CallError::Closed))
     );
     assert!(harness.client.closed());
-    let later = harness
-        .client
-        .action("vtop:fetch", json!({}))
-        .now_or_never();
+    let later = harness.client.action("erp:fetch", json!({})).now_or_never();
     assert_eq!(later, Some(Err(CallError::Closed)));
 }
 
@@ -1154,7 +1156,7 @@ fn in_flight_action_fails_on_reconnect_without_resending_while_mutation_resends(
 fn action_queued_before_socket_opens_is_sent_on_open() {
     let harness = Harness::new();
     // Socket 0 has not opened yet: action is queued, not sent.
-    let mut acting = std::pin::pin!(harness.client.action("vtop:fetch", json!({})));
+    let mut acting = std::pin::pin!(harness.client.action("erp:fetch", json!({})));
     assert!(acting.as_mut().now_or_never().is_none());
     assert!(harness.sent(0).is_empty());
 
@@ -1395,14 +1397,14 @@ fn a_dollar_prefixed_argument_name_is_refused() {
     let (updates, on_update) = recorder();
     harness
         .client
-        .subscribe("vtop:fetch", json!({ "$bytes": "AQID" }), on_update);
+        .subscribe("erp:fetch", json!({ "$bytes": "AQID" }), on_update);
     let updates = updates.lock().unwrap();
     assert_eq!(updates.len(), 1);
     assert!(updates[0].is_err(), "{updates:?}");
     drop(updates);
     let refused = harness
         .client
-        .mutation("vtop:fetch", json!({ "$bytes": "AQID" }))
+        .mutation("erp:fetch", json!({ "$bytes": "AQID" }))
         .now_or_never();
     assert!(
         matches!(refused, Some(Err(CallError::Message(_)))),

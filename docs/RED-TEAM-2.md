@@ -10,7 +10,7 @@
 > `app/res/xml/data_extraction_rules.xml`/`backup_rules.xml`), not
 > `settings.xml` legacy prefs; and `scripts/check-changed.sh` no longer
 > breaks on `erp-proto` (now a workspace member, covered by its checks).
-> Likewise, `vmate-core`'s convex-client/vitian-proto/vtop-proof
+> Likewise, `mmate-core`'s convex-client/backup-proto/page-proof
 > dependencies are now optional and off by default. Treat every finding
 > below as historical until re-verified against the current tree and
 > `docs/PLAN.md`; do not act on a claim here without that check. Findings
@@ -32,14 +32,14 @@ login.
 
 ## Headline
 
-The docs describe a defensible app; **the binary is still Vitap Mate in
+The docs describe a defensible app; **the binary is still MITAOE Mate in
 MITAOE clothing**, and the rebranded copy now asserts the new behaviour.
-That gap — not any single bug — is the top risk. Counts: `vtop` 4,790 lines/
-394 files, `vitap` 309/83, `vitap.ac.in` 127/37, `vitian` 1,030/60, `vmate`
+That gap — not any single bug — is the top risk. Counts: `erp` 4,790 lines/
+394 files, `mitaoe` 309/83, `mitaoe.ac.in` 127/37, `backup` 1,030/60, `mmate`
 1,117/200, `outing` 1,870/149, `otp` 1,957, `server` 2,469, `gmail` 942,
 `mess/hostel/outing/biometric` 4,506 lines, `AP2026…` semester ids ×329,
-`CAT1/CAT2/FAT` 307 lines/44 files. Host tally: `vtop.vitap.ac.in` ×41,
-`mobileapp.vitap.ac.in` ×12, `mitaoe.mastersofterp.in` ×4. The only new
+`CAT1/CAT2/FAT` 307 lines/44 files. Host tally: `erp.mitaoe.ac.in` ×41,
+`mobileapp.mitaoe.ac.in` ×12, `mitaoe.mastersofterp.in` ×4. The only new
 MITAOE code, `rust/erp-proto` (3,660 LOC), is **not wired into the app**.
 
 Clean, verified: no secrets/keystores/.env/API keys in tree; friend's ERP id
@@ -53,19 +53,19 @@ hard-off; CI APK local-only.
 
 ## P0 — stop-ship / credential harm / lockout
 
-### P0-1. Login sends MITAOE credentials to VIT-AP's VTOP; disclaimer says the opposite (Loops 1+3)
+### P0-1. Login sends MITAOE credentials to MITAOE's ERP; disclaimer says the opposite (Loops 1+3)
 - No crate in the app graph depends on `erp-proto`; `rust/Cargo.toml`
-  workspace = 14 legacy members. Live sign-in: `rust/vmate-core/src/lib.rs:
-  121,230` builds `VtopClient`; `rust/vtop-proto/src/lib.rs:76-85` hardcodes
-  `VTOP_HOST="vtop.vitap.ac.in"`, OTP sender, VITAP CA PEM;
-  `rust/vitian-proto/src/lib.rs:29` `mobileapp.vitap.ac.in`.
+  workspace = 14 legacy members. Live sign-in: `rust/mmate-core/src/lib.rs:
+  121,230` builds `PageClient`; `rust/page-proto/src/lib.rs:76-85` hardcodes
+  `ERP_HOST="erp.mitaoe.ac.in"`, OTP sender, VITAP CA PEM;
+  `rust/backup-proto/src/lib.rs:29` `mobileapp.mitaoe.ac.in`.
 - A tester believing the rebranded login screen POSTs a real MITAOE ERP
   password to a different university's portal — credential disclosure +
-  credential-stuffing-shaped traffic against VIT-AP.
-- Captcha auto-solved by embedded model (`rust/vtop-proto/assets/
-  captcha_model.bin` 67 KB, `vtop-client/src/client/auth.rs:98`) up to
-  `MAX_CAPTCHA_ATTEMPTS = 40` (`vtop-proto/src/login.rs:13,177`), no
-  backoff; silent re-login live (`vmate-core/src/session.rs:326-340`,
+  credential-stuffing-shaped traffic against MITAOE.
+- Captcha auto-solved by embedded model (`rust/page-proto/assets/
+  captcha_model.bin` 67 KB, `page-client/src/client/auth.rs:98`) up to
+  `MAX_CAPTCHA_ATTEMPTS = 40` (`page-proto/src/login.rs:13,177`), no
+  backoff; silent re-login live (`mmate-core/src/session.rs:326-340`,
   background sync `sync/watch.rs:1000`).
 - `features/login/.../LoginScreen.kt:336-343` promises "never sent to any
   server of ours… never solves it for you… won't silently sign you back
@@ -76,29 +76,29 @@ hard-off; CI APK local-only.
   copy must not ship ahead of the behaviour it describes.**
 
 ### P0-2. Server credential custody reachable in release path (Loops 1+3)
-- `rust/vmate-core/src/remote/` = 19,375 LOC. `remote/server.rs:784-800`
+- `rust/mmate-core/src/remote/` = 19,375 LOC. `remote/server.rs:784-800`
   uploads ERP `"password"` + Gmail `"refreshToken"/"clientId"/
   "clientSecret"` to a Convex server; remembered-yes consent sends unasked
   (`:746-765`), including after password change. Cookie handover
   `remote/edge.rs:52-82`; OTP 2,414 LOC + Gmail reader 1,047 LOC.
 - Any non-demo user can set an arbitrary server: Settings → Advanced Server
-  row (`vmate-domain/src/policy/settings_rows/rows.rs:579`,
+  row (`mmate-domain/src/policy/settings_rows/rows.rs:579`,
   `SettingsScreen.kt:316-370`); validation is scheme-prefix only
-  (`vmate-core/src/dev.rs:304-340`; `http://127.0.0.1` prefix also matches
+  (`mmate-core/src/dev.rs:304-340`; `http://127.0.0.1` prefix also matches
   `127.0.0.1.evil.example`). One answering server turns on all capabilities
-  together; `server_features` defaults true (`vmate-domain/src/shell.rs:
+  together; `server_features` defaults true (`mmate-domain/src/shell.rs:
   40-64`). Social-engineering surface: "paste this URL to unlock…".
 - Release defaults INTO server mode: `mise.toml:255-260` bundle requires
-  `VMATE_SERVER_URL` unless `VMATE_LOCAL_ONLY=1`;
+  `MMATE_SERVER_URL` unless `MMATE_LOCAL_ONLY=1`;
   `scripts/firebase-distribute.sh:51`, `scripts/release.ts:423` default to
   hosted Convex. "No server by default" is true of CI, false of the
   documented release flow.
-- Gmail identity locked to VIT-AP: OAuth `hd=vitapstudent.ac.in`
-  (`vmate-core/src/gmail.rs:509`), rejects other domains (`:951-952`);
+- Gmail identity locked to MITAOE: OAuth `hd=mitaoestudent.ac.in`
+  (`mmate-core/src/gmail.rs:509`), rejects other domains (`:951-952`);
   scope is `gmail.modify` (`gmail.rs:36`) for OTP reading — Play restricted
   scope + Google verification landmine, zero MITAOE function (MasterSoft
   has no email OTP).
-- **Gate: delete (not unlink) remote/otp/gmail/vitian/convex + server row,
+- **Gate: delete (not unlink) remote/otp/gmail/backup/convex + server row,
   or hard-gate out of release; local-only becomes the release default.**
 
 ### P0-3. Maintenance CI: write token + untrusted build code; and it can't commit anyway (Loop 2)
@@ -116,9 +116,9 @@ hard-off; CI APK local-only.
 ### P0-4. Auth failure taxonomy doesn't exist — captcha/lockout/expired collapse into "retry" (Loop 4)
 - Login disclaimer promises captcha shown to student; `LoginPhase` has only
   Form/Rejected/Failed/SigningIn — no captcha image/field/refresh/expired
-  state. `ProblemKind` (`vmate-domain/src/policy/problem.rs`) has no
-  captcha/lockout/password-expired kind; still carries VTOP kinds
-  (OtpNeeded, InviteRequired, VtopDown). No `ErpError → Problem` mapping.
+  state. `ProblemKind` (`mmate-domain/src/policy/problem.rs`) has no
+  captcha/lockout/password-expired kind; still carries ERP kinds
+  (OtpNeeded, InviteRequired, ErpDown). No `ErpError → Problem` mapping.
 - Unlimited credential retry: no attempt budget/cooldown/lockout warning;
   Retry replays same credentials. Misclassified captcha/lockout/expired =
   credential-replay button = fastest route to real ERP lockout.
@@ -139,7 +139,7 @@ hard-off; CI APK local-only.
   year, backlog), new data overwrites the archive in place. Rollover
   detection assumes `items.firstOrNull()` is newest (`shell/.../TabBar.kt`)
   — inverted warning if ERP lists oldest-first. `Semester::new`
-  (`vtop-analytics/src/records.rs`) parses only VIT-shaped names; MITAOE
+  (`erp-analytics/src/records.rs`) parses only VIT-shaped names; MITAOE
   labels group under "Other", duplicate rows, IDs hidden.
 - **Implement opaque TermKey {session, semester} before first real sync.**
 
@@ -167,29 +167,29 @@ hard-off; CI APK local-only.
   (wrong city; `features/wrapped/.../SlidesSummary.kt:314`); Credits
   "Built by Aster0." (`shell/.../UpdatesScreen.kt:284`), no in-app MIT
   credit/licences; default Discord invite is upstream's
-  (`remote/access.rs:39`); 15 `"VITian…"` literals; 236 `"…VTOP…"` Rust
+  (`remote/access.rs:39`); 15 `"Backup…"` literals; 236 `"…ERP…"` Rust
   string literals outside tests (settings disclaimers, OTP sheet, session
   copy); Instagram/Website/Extension tiles all open the GitHub repo;
   Play link to unpublished listing.
 - VIT academic rules hardcoded: attendance `THRESHOLD = 75` "Minimum
-  attendance VIT requires" (`vtop-analytics/src/records.rs:15-16`) + guide
-  claims VTOP rounding; grades S=10…F/N=0 (`grades_plan.rs:234-245`) will
+  attendance VIT requires" (`erp-analytics/src/records.rs:15-16`) + guide
+  claims ERP rounding; grades S=10…F/N=0 (`grades_plan.rs:234-245`) will
   miscompute SPPU/MITAOE; CAT/FAT, ETH/ELA/EPJ (461 lines), FFCS, slots
-  A1/L37, lab=2×50min; `vtop-mcp/src/tools.rs:1014-1058` instructs an LLM
+  A1/L37, lab=2×50min; `erp-mcp/src/tools.rs:1014-1058` instructs an LLM
   with VIT rules. Rooms CB-/AB- ×22, MH- ×17, Vijayawada ×24, bundled VIT
-  mess menu `vmate-domain/src/pages/mess_menu/nov_2026.json` (29 KB) +
+  mess menu `mmate-domain/src/pages/mess_menu/nov_2026.json` (29 KB) +
   test xlsx 53 KB — another college's menu in a public repo.
 - Dead campus features live in nav: Outing 1,606 LOC, Biometric 309, Mess,
-  ERP(vtop) 3,287 (`shell/.../Features.kt:32-33`), launcher shortcut, Mess
+  ERP(erp) 3,287 (`shell/.../Features.kt:32-33`), launcher shortcut, Mess
   widget, 11 permissions (calendar, DND, biometric, boot, FGS…). They can
   only error/empty for MITAOE.
 - Dead tooling: `mise run check` depends on 5 missing dirs
   (packages/edge-kit, backend, mail/proxy, deploy, extension);
   `scripts/release.ts` needs absent CHANGELOG/fastlane/iosApp
-  (`build-ios-ipa.sh` expects `VitapMate.app`); server crates 15,093 LOC +
+  (`build-ios-ipa.sh` expects `MitaoeMate.app`); server crates 15,093 LOC +
   convex-client 5,219 still workspace members; `rust/ARCHITECTURE.md` +
-  `rust/VITIAN_API_COMPLETE.md` (935 lines) document Aster0's infra incl.
-  VITian AES key/IV sample — scrub before public push. iOS remnants: 40 kt
+  `rust/BACKUP_API_COMPLETE.md` (935 lines) document Aster0's infra incl.
+  Backup AES key/IV sample — scrub before public push. iOS remnants: 40 kt
   files/4,516 LOC `*@ios*`, every module.yaml declares iOS targets.
 - Developer mode in release (7 taps, `MoreScreen.kt:223-238`): copy live
   session cookies as JSON (`dev.rs:276-292`), set credentials unchecked,
@@ -205,7 +205,7 @@ hard-off; CI APK local-only.
   in-runner; Kotlin transitive deps float (no lockfile/verification).
 - `mise run distribute` always fails: `firebase-distribute.sh:111` expects
   `android:label="MITAOE Mate"` once; manifest has `@string/app_name`.
-  Bare `https://` VMATE_SERVER_URL passes bundle guard; `release` ships
+  Bare `https://` MMATE_SERVER_URL passes bundle guard; `release` ships
   without firebase.xml/server check.
 - `check-changed.sh` breaks on erp-proto (`-p erp-proto` not a workspace
   member), runs zero checks for gen-kmp-ffi.py/mise.toml/workflow changes;
@@ -219,7 +219,7 @@ hard-off; CI APK local-only.
   1.13.0-rc01 + Kotlin Toolchain 0.13.0 + Rust nightly-2026-11-01 (pinned
   4 places); bun/firebase/kotlin = "latest", dead ruby pin.
 - Cache key misses `*.module-template.yaml`; dual Material3 (CMP rc01 +
-  androidx 1.5.0); 8/14 Rust crates legacy yet CI-built, proof/vitian/
+  androidx 1.5.0); 8/14 Rust crates legacy yet CI-built, proof/backup/
   convex ship in .so by default; ci-annotate streams raw `::` workflow
   commands from PR/dep output; 225 runner-min caps/push; no Android Lint,
   no scheduled canary; debug APK fixed-name/no-SHA/30-day from fork PRs,
@@ -233,19 +233,19 @@ hard-off; CI APK local-only.
 
 ### Data / privacy (Loop 3)
 - Cookie jar plaintext base64 on disk (`core/src@android/.../
-  VtopCookies.kt:19,229`), session cookies persisted indefinitely,
+  ErpCookies.kt:19,229`), session cookies persisted indefinitely,
   Secure/HttpOnly downgraded on WebView merge (`:143-165`), all jar cookies
   seeded into Chromium (`:290-305`). ARCHITECTURE §5 claims sealed — false.
-- Scraping politeness: fetch lanes AIMD 2→**40** (`vmate-domain/src/policy/
+- Scraping politeness: fetch lanes AIMD 2→**40** (`mmate-domain/src/policy/
   queue.rs:269-271`), `try_join_all` fan-out vs docs' "serialised fetches";
-  spoofed UAs (desktop Firefox 157 `vtop-client/.../http.rs:28-29`, Chrome
+  spoofed UAs (desktop Firefox 157 `page-client/.../http.rs:28-29`, Chrome
   135 Mobile `AndroidHttp.kt:48-49`), no honest app UA; no Retry-After/429
   handling; background-sync gate enforced in UI only — `BackgroundSync.
   apply()`/worker check persisted flag, not `available()`, so restored
   settings can schedule sync despite gate. TTLs sane; foreground
   pull-to-refresh/FetchAll bypass them.
-- WebView locked to vtop host, JS bridge `addJavascriptInterface(...,
-  "mitaoemate")` callable by any JS in loaded page (`VtopBrowser.kt:120`),
+- WebView locked to erp host, JS bridge `addJavascriptInterface(...,
+  "mitaoemate")` callable by any JS in loaded page (`ErpBrowser.kt:120`),
   no explicit allowFileAccess/mixedContent pinning; downloads attach
   cookies + Referer, land in shared storage, survive sign-out.
 - Sign-out retention: logs ("Logs stay" `session.rs:284-296`), docs/
@@ -264,7 +264,7 @@ hard-off; CI APK local-only.
 
 ### Product (Loop 4)
 - First run offline/ERP-down = bare login form; demo only in remote-pause
-  branch; error copy still VTOP; onboarding announces semester "ready" +
+  branch; error copy still ERP; onboarding announces semester "ready" +
   offers Insights/Class Mode/Background Sync before any sync proof; no
   first-sync per-page progress/partial-success model.
 - Password-change flow loops into same gate; username switch to another
@@ -327,8 +327,8 @@ hard-off; CI APK local-only.
 - Licence completeness: root LICENSE + README correct; per-file headers
   3/960 source files (all Convex Apache adaptations), 0 SPDX; Lucide ISC
   uncredited in-app; captcha model + 50 JPGs provenance unstated; font dir
-  empty (good). Rename internal naming unchanged: vmate-*/vtop-* crates,
-  libvmate_ffi.so, `vtop_cookies.v1`, kill-switch scopes `vtop_login/…` —
+  empty (good). Rename internal naming unchanged: mmate-*/erp-* crates,
+  libmmate_ffi.so, `erp_cookies.v1`, kill-switch scopes `erp_login/…` —
   compat trap once a server/config must speak them.
 - Hindi/Marathi: strings.xml = 10 strings, no values-hi/mr, no locale
   config/supportsRtl; 328 `Text("…")` literals, ~2,101 capitalised strings
@@ -355,7 +355,7 @@ hard-off; CI APK local-only.
 - Exported MainActivity `open` extra unvalidated (navigation only);
   AssistantFunctions exported with bind permission — verify data exposed.
 - `kotlin.bat`, macOS paths in mise.toml, `project.yaml` cites absent
-  AGENTS.md; docs counts stale vs tree; DESIGN-AUDIT paths `src/vitapmate/`.
+  AGENTS.md; docs counts stale vs tree; DESIGN-AUDIT paths `src/mitaoemate/`.
 - Test regnos realistic (`22BCE0001` ×323) — confirm none real; Discord
   invite in code; `settings.xml` legacy prefs is the one backed-up file —
   verify contents; iOS cookie port mirrors plaintext.
@@ -365,7 +365,7 @@ hard-off; CI APK local-only.
 ## Minimum guardrails before first real ERP wiring
 
 1. Login hard-disabled/demo-only until erp-client; disclaimer = behaviour.
-2. Delete remote/otp/gmail/vitian/convex/server-row/captcha-model; local-
+2. Delete remote/otp/gmail/backup/convex/server-row/captcha-model; local-
    only release default; maintenance CI token isolation + erp-proto lock.
 3. Auth state machine: captcha/lockout/expired/wrong-format/offline/ERP-
    down distinct copy, non-replay exits, attempt budget.
@@ -376,8 +376,8 @@ hard-off; CI APK local-only.
    in apply()/worker.
 7. Developer-mode debuggable-gate, sign-out retention wipe, password-save
    opt-in + Credential Manager disclosure.
-8. Fix AMARAVATI/Aster0/Discord/VTOP strings; cut Outing/Biometric/Mess/
-   vtop-webview from nav; source MITAOE academic rules or remove verdicts.
+8. Fix AMARAVATI/Aster0/Discord/ERP strings; cut Outing/Biometric/Mess/
+   erp-webview from nav; source MITAOE academic rules or remove verdicts.
 9. CI: --locked, SHA-pin actions, release/R8 job, targetSdk pin, badging
    dump, licence texts in APK, size budget.
 10. About/licences/privacy/Data Safety before any Play step; second recon

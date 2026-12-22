@@ -1,4 +1,4 @@
-# MITAOE Mate — Design Audit (verified against Vitap Mate clone code)
+# MITAOE Mate — Design Audit (verified against MITAOE Mate clone code)
 
 > **Superseded on copy scope (21 Dec 2026 clarification): inspiration, not patched
 > copy.** Design/themes reuse is approved (MIT, credit retained); logic, data layer
@@ -9,26 +9,26 @@
 > with no payment surface; the app is phone-only with no server.
 >
 
-Source of truth: `~/workspace/vitap-mate-analysis/repo` at git HEAD `935395e`
+Source of truth: `~/workspace/mitaoe-mate-analysis/repo` at git HEAD `935395e`
 (v3.2.9, versionCode 3002900). Working tree had 10 modified + 2 untracked files
 (attendance OD work); those files were read via `git show HEAD:<path>`. All LOC
 below are HEAD text LOC (`.kt/.rs/.toml/.yaml/.md/.xml/.json`), counted per file.
 Paths are clone-relative; in this repo the same files live under the renamed
-package `mitaoemate` instead of `vitapmate`.
+package `mitaoemate` instead of `mitaoemate`.
 
 **Decision key:** **Copy** = take as-is (rename only) · **Adapt** = same layout/code,
 MITAOE data/strings · **Drop** = do not ship · **Defer** = v2.
 
 ## 0. Corrections — read first
 
-1. **No Home screen.** Landing tab is Timetable. `shell/src/vitapmate/Nav.kt` (28 LOC):
+1. **No Home screen.** Landing tab is Timetable. `shell/src/mitaoemate/Nav.kt` (28 LOC):
    `defaultNavTabs = listOf("timetable", "attendance", "more")`; initial route is
    `navTabs.first()`. Tabs are user-configurable (`Settings.current.navTabs`, filtered
    against `tabChoices`), but the default first tab — and therefore the landing
    screen — is the timetable agenda. There is no dashboard/home composable anywhere
    in `shell/` or `features/`.
 2. **No big attendance ring.** The attendance % is a **62dp cookie badge**
-   (`features/attendance/src/vitapmate/features/attendance/CourseCard.kt`, 276 LOC,
+   (`features/attendance/src/mitaoemate/features/attendance/CourseCard.kt`, 276 LOC,
    `Modifier.size(62.dp)` at lines 187/211/241), with a thin progress line under it
    (`AttendanceLine.kt`) carrying a 75% threshold tick. Shape encodes standing
    (§4.1). Any "attendance rings" wording in older docs is wrong.
@@ -40,7 +40,7 @@ MITAOE data/strings · **Drop** = do not ship · **Defer** = v2.
 
 ## 1. Theme system — Expressive default + 6 packs + BuiltInExtras
 
-### 1.1 Plugin contract (`design/src/vitapmate/ui/system/`, 7 files, 2,440 LOC)
+### 1.1 Plugin contract (`design/src/mitaoemate/ui/system/`, 7 files, 2,440 LOC)
 
 | File | LOC | Holds |
 |---|---|---|
@@ -52,7 +52,7 @@ MITAOE data/strings · **Drop** = do not ship · **Defer** = v2.
 | `ThemeEffects.kt` | 395 | Tap-triggered theme effects overlay (top-bar tap easter egg) |
 | `Backdrop.kt` | 90 | Backdrop capture for glass-style packs (`needsBackdrop`) |
 
-Registry order = Appearance/Theme Studio listing order (`shell/src/vitapmate/Themes.kt`,
+Registry order = Appearance/Theme Studio listing order (`shell/src/mitaoemate/Themes.kt`,
 30 LOC): Expressive, LiquidGlass, RetroPixel, Holiday, Notebook, Nothing, Cyberpunk,
 BuiltInExtras. Adding a pack = one module + one line there. **Copy whole system.**
 
@@ -90,7 +90,7 @@ JSON export/import, reset to Expressive defaults. Appearance adds: theme
 
 ## 2. Design tokens
 
-### 2.1 Palettes (`design/src/vitapmate/ui/Colors.kt` 164 LOC, `ColorTables.kt` 45 LOC)
+### 2.1 Palettes (`design/src/mitaoemate/ui/Colors.kt` 164 LOC, `ColorTables.kt` 45 LOC)
 
 4 built-in palettes on neutral grey surfaces; roles/tones precomputed once from
 materialkolor 5.0.1 into tables (no colour library shipped):
@@ -145,7 +145,7 @@ danger 24.61°, lab 186.76°. Graphite resolved values:
 (light) / Low (dark), border = outlineVariant, muted = surfaceContainerHigh,
 barrier = scrim at 0.20 (light) / 0.48 (dark). **Copy; values unchanged for MITAOE.**
 
-### 2.3 Typography (`design/src/vitapmate/ui/Type.kt`, 58 LOC)
+### 2.3 Typography (`design/src/mitaoemate/ui/Type.kt`, 58 LOC)
 
 One family, Inter-style dynamic tracking (`letterSpacing = (-0.0223 + 0.185·e^(−0.1745·size))·size`),
 centred line-height trim. M3 scale: display 48/36/30, headline 30/26/22,
@@ -161,7 +161,7 @@ Scaffold already removed it. Swap to Inter (OFL — tracking curve is already
 Inter's) or Roboto Flex (Apache 2.0) behind the same `rememberFont(fontRes)` seam.
 **Adapt: tokens copy, font file swaps.**
 
-### 2.4 Spacing and corners (`design/src/vitapmate/ui/Theme.kt`, 160 LOC)
+### 2.4 Spacing and corners (`design/src/mitaoemate/ui/Theme.kt`, 160 LOC)
 
 - `Space`: xs 4 · sm 8 · md 12 · lg 16 · xl 24 · xxl 32 · page 16 (dp).
   Screens pad lists `Space.sm` (8) horizontally, cards `Space.lg` (16) inside,
@@ -192,11 +192,11 @@ Primitive names used there match clone code and this audit exactly — no mismat
 
 | Name in SCREENS.md | Clone definition | LOC |
 |---|---|---|
-| `Modifier.heroCookie()` | `design/src/vitapmate/ui/HeroCookie.kt:22` | file 42 |
-| `ThemeBadge(BadgeRole.Hero, …)` | `design/src/vitapmate/ui/HeroCookie.kt:35` | (same file) |
-| `ListGroup` (+ `GroupItem`) | `design/src/vitapmate/ui/ListGroup.kt:30` / `GroupItem.kt` | 85 / 146 |
-| `ConnectedChoice` | `design/src/vitapmate/ui/ConnectedChoice.kt:34` (`fun <T> ConnectedChoice`) | 187 |
-| `EmptyView` | `design/src/vitapmate/ui/EmptyView.kt:24` | 50 |
+| `Modifier.heroCookie()` | `design/src/mitaoemate/ui/HeroCookie.kt:22` | file 42 |
+| `ThemeBadge(BadgeRole.Hero, …)` | `design/src/mitaoemate/ui/HeroCookie.kt:35` | (same file) |
+| `ListGroup` (+ `GroupItem`) | `design/src/mitaoemate/ui/ListGroup.kt:30` / `GroupItem.kt` | 85 / 146 |
+| `ConnectedChoice` | `design/src/mitaoemate/ui/ConnectedChoice.kt:34` (`fun <T> ConnectedChoice`) | 187 |
+| `EmptyView` | `design/src/mitaoemate/ui/EmptyView.kt:24` | 50 |
 
 Naming clarification (both docs agree once stated precisely): **Graphite is a
 palette, not a theme pack** (`Palette.Graphite`, Colors.kt — the default of 4
@@ -208,7 +208,7 @@ of which **7 contribute a preset** — BuiltInExtras has no preset (§1.2). So
 
 ## 3. Design-system component inventory (`design/`, 106 files, 9,415 LOC)
 
-`design/src/vitapmate/ui/` = 89 files / 8,598 LOC; `system/` = 7 / 2,440;
+`design/src/mitaoemate/ui/` = 89 files / 8,598 LOC; `system/` = 7 / 2,440;
 platform actuals (`src@android`, `src@ios`) + tests make up the rest.
 Largest: ExpressivePack 874, ClientNotices 594, ThemeEffects 395, DesignConfig 331,
 ThemePack 330, Toast 240, ResolvedDesign 233, SettingsList 232, MailForwarding 232
@@ -315,7 +315,7 @@ surfaceContainerLow), Grades CGPA card, login/onboarding cookie clusters.
 
 ### 4.5 Change inbox
 
-`shell/src/vitapmate/Inbox.kt` (536 LOC): "Changes — What changed on VTOP" →
+`shell/src/mitaoemate/Inbox.kt` (536 LOC): "Changes — What changed on ERP" →
 "…on the ERP". Summary hero (heroCookie) + spotlight card, filters
 All/Urgent/New (ConnectedChoice), day-grouped (Today/Yesterday/date) connected
 rows (segmentedShapes + SegmentedGap), kind badge shapes (Attendance Cookie9,
@@ -357,13 +357,13 @@ bottom clearance. Lists: LazyColumn, 8dp horizontal padding, 12dp item gap,
 | **Mess** | `features/docs` MessScreen 262, MessMenuView 386, MessImport 299 | Phase card (now/next meal), day menu list, mess switcher, import-from-file flow, timings sheet. Also a pseudo-tab "Mess or exams" (`shell/MessOrExams.kt` 39) that swaps by time of day | **Drop/repurpose**: no MITAOE mess-menu source known; Docs half becomes notices/PYQ/exam-PDF reader. MessOrExams tab dropped |
 | **Profile** | `features/profile` 8 / 584; Screen 83, ProfileTab 136, MentorTab 114, Rows 156, Headline 27 | Profile/Mentor tabs, hero card (§4.4: avatar, name, reg-no pill), connected detail rows with count pills | **Adapt**: PRN/branch/division; mentor tab only if ERP exposes it |
 | **More** | `shell/MoreScreen.kt` 247 + Inbox 536, UpdatesScreen 344, WrappedCard 81 | Wrapped card, unseen-changes banner (hero), feature groups as 3-column connected tile grids (54dp cookie/sunny/clover icon badge per group, pin badge if in nav bar, labelLarge), "App" ListGroup (Changes, Refresh all with wavy progress, Settings, Connected apps, About) | **Adapt**: groups = Classes / Exams & results / Campus / Tools with MITAOE features; Wrapped/Connected-apps dropped |
-| **Settings** | `features/settings` 17 / 3,048; Screen 372, Appearance 431, ThemeStudio 738, Tabs 617 | Profile header hero, account row, grouped ListGroups (Appearance, Theme Studio, Tabs, sync, notifications, download folder, about), sign-out with confirm dialog, developer options behind 7 taps on More→About | **Copy/adapt rows**; drop OTP/VITian/server rows |
+| **Settings** | `features/settings` 17 / 3,048; Screen 372, Appearance 431, ThemeStudio 738, Tabs 617 | Profile header hero, account row, grouped ListGroups (Appearance, Theme Studio, Tabs, sync, notifications, download folder, about), sign-out with confirm dialog, developer options behind 7 taps on More→About | **Copy/adapt rows**; drop OTP/Backup/server rows |
 | **Login** | `features/login` 24 / 3,532; LoginScreen 399, OtpSheet 351, InviteGate 308, Forwarding* ~1,100 | Centred column ≤480dp: cookie cluster (88dp Cookie9 + 44/40dp satellites), headline, connected username/password segments (68dp min, card fill), error ProblemBanner, full-width pill Sign-in (loading indicator), demo-account + open-portal text buttons | **Adapt hard**: keep form shape; drop OTP/Gmail/invite (~2,300 LOC) unless recon proves an OTP step; demo account kept |
 | **Onboarding** | `shell/Onboarding.kt` 88 | Cookie cluster (88dp Cookie9 + circle + rotated square), "Make it yours" displaySmallEmphasized, semester-ready subhead, toggle ListGroups (insights, class mode, live updates, background sync…), pinned Done pill button | **Adapt** toggles to MITAOE set (drop OTP/backup rows) |
 | Calendar | `features/calendar` 10 / 732 | Month cards/grid, event marks + legend, month events list, outlook | Adapt: academic calendar (public web) |
 | Course page | `features/coursepage` 14 / 954 | Course list, class header, lecture cards, file chips, section rows/sheets | Defer/repurpose for curriculum+PYQ |
 | Docs | `features/docs` 19 / 2,666 (incl. mess) | Doc cards, PDF viewer + zoom, download actions | Adapt: exam PDFs/notices/PYQs |
-| Outing / Biometric / VTOP / Account / Wrapped / Developer | 1,620 / 323 / 3,305 / 3,318 / 3,749 / 2,282 LOC | Hostel pass flow / fingerprint day view / embedded VTOP WebView / backup+connected-apps / year-in-review slides / inspector+flows | Drop / Drop / Drop-or-shrink to "Open ERP" / Drop / Defer v2 / Keep hidden |
+| Outing / Biometric / ERP / Account / Wrapped / Developer | 1,620 / 323 / 3,305 / 3,318 / 3,749 / 2,282 LOC | Hostel pass flow / fingerprint day view / embedded ERP WebView / backup+connected-apps / year-in-review slides / inspector+flows | Drop / Drop / Drop-or-shrink to "Open ERP" / Drop / Defer v2 / Keep hidden |
 
 Shell chrome around screens: `shell/Shell.kt` 482 (route stack, tab state holder,
 overlay entries), `App.kt` 231 (phase gate: login → onboarding → shell),
@@ -412,7 +412,7 @@ Settings → Haptics. **Copy as-is.**
 | Notification icon, shortcuts (attendance/outing/timetable), class tile | `drawable/ic_notification.xml`, `shortcut_*.xml`, `tile_class.xml`, `xml/shortcuts.xml` | Replace; outing shortcut → exams/fees |
 | Strings, themes, icon colours | `app/res/values/*.xml` | Adapt (MITAOE Mate, own colours if chosen) |
 | Font | `app/res/font/google_sans_flex.ttf` (209,976 B) | **Do not copy** — licence (§2.3); Inter/Roboto Flex swap |
-| VTOP intermediate CA | `app/res/raw/vtop_intermediate_ca.pem` | Drop; add MasterSoft chain only if recon shows need |
+| ERP intermediate CA | `app/res/raw/erp_intermediate_ca.pem` | Drop; add MasterSoft chain only if recon shows need |
 | Widget drawables/XML | `drawable/widget_*.xml` (11), `xml/*_widget.xml` (4) | Copy, rename mess→notices/fees |
 
 ## 8. Audit totals
@@ -424,7 +424,7 @@ Settings → Haptics. **Copy as-is.**
 | `shell/` | 22 | 3,650 | Copy, adapt registry/strings |
 | `widgets/` | 7 | 930 | Adapt (mess → notices/fees or drop) |
 | Feature screens kept/adapted (timetable, attendance, marks, grades, exams, profile, settings, login-core, docs-core, calendar, developer) | ~150 | ~15,400 | Adapt data, copy layout |
-| Feature screens dropped/deferred (account, vtop, outing, biometric, wrapped, mess-import, login OTP/Gmail/invite) | ~110 | ~13,300 | Drop/defer |
+| Feature screens dropped/deferred (account, erp, outing, biometric, wrapped, mess-import, login OTP/Gmail/invite) | ~110 | ~13,300 | Drop/defer |
 
 Nothing in the design layer is MITAOE-specific except strings, the reg-no pill,
 and feature ids — which is exactly why copy-first preserves the design intact

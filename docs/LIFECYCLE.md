@@ -562,7 +562,7 @@ redirect fetches off `mitaoe.mastersofterp.in`, or code.
 
 ## 9. Long-term maintenance ownership
 
-- [V] Current model (PLAN §11, ARCHITECTURE §11): Kunal (VIT-AP
+- [V] Current model (PLAN §11, ARCHITECTURE §11): Kunal (MITAOE
   student) maintains, owns D1/D2/D3, releases and support; the MITAOE
   friend is recon participant, fixture capturer and device tester —
   the only live-login dependency. Pause/kill criteria exist. This

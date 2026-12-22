@@ -26,7 +26,7 @@ dependencies@ios:
   # The Rust core: scripts/build-rust-ios.sh builds its xcframework (`mise run rust-ios-dev`).
   - localSwiftPackage:
       path: ../rust/apple
-      products: [VmateFfi]
+      products: [MmateFfi]
 
 settings:
   android:

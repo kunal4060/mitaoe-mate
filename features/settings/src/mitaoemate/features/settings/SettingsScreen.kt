@@ -216,7 +216,7 @@ private fun SettingsCustomRow(id: CustomRow) {
             Lucide.KeyRound,
             "Not available in MITAOE Mate: no OTP is read or filled in automatically. If ERP asks for a code, enter it yourself.",
         )
-        CustomRow.VITIAN_BACKUP -> UnavailableSettingRow(
+        CustomRow.BACKUP_BACKUP -> UnavailableSettingRow(
             "Backup",
             "settings.backup",
             Lucide.CloudOff,
@@ -429,7 +429,7 @@ fun rememberSettingsRows(page: SettingsPage): List<SettingRow> {
         dndAccess = dndAccess,
         livePromoted = livePromoted,
         semester = semesters?.items?.firstOrNull { it.id == semesters.selected }?.let(::shortSemesterName),
-        vitianAvailable = false, // No server backup exists in MITAOE Mate.
+        backupAvailable = false, // No server backup exists in MITAOE Mate.
         connectedApps = false,
         proxy = false,
     )
@@ -497,29 +497,29 @@ fun InsightsSetting() {
 }
 
 /**
- * The Rust settings rows still carry legacy VTOP / VIT-AP copy (their source is outside
+ * The Rust settings rows still carry legacy ERP / MITAOE copy (their source is outside
  * this feature). Rewrite it at the render boundary so no screen in Settings or Developer
  * (which receives these rows) ever shows it; delete this once the rows themselves are
  * renamed. Demo rows also say "demo/sample" where the legacy text implied real ERP data.
  */
 // Case-insensitive with word boundaries: the exact-case replaces let
-// "vitian"/"vit-ap"/"VITIAN" legacy copy through untouched, while a plain
+// "backup"/"vit-ap"/"BACKUP" legacy copy through untouched, while a plain
 // substring replace would corrupt any word merely containing the letters.
-private val legacyVtopPossessive = Regex("(?i)\\bVTOP's\\b")
-private val legacyVtop = Regex("(?i)\\bVTOP\\b")
-private val legacyVitAp = Regex("(?i)\\bVIT-AP\\b")
-private val legacyVitians = Regex("(?i)\\bVITians\\b")
-private val legacyVitian = Regex("(?i)\\bVITian\\b")
+private val legacyErpPossessive = Regex("(?i)\\bERP's\\b")
+private val legacyErp = Regex("(?i)\\bERP\\b")
+private val legacyVitAp = Regex("(?i)\\bMITAOE\\b")
+private val legacyBackups = Regex("(?i)\\bBackups\\b")
+private val legacyBackup = Regex("(?i)\\bBackup\\b")
 
-private fun String.erpCopy(): String = replace(legacyVtopPossessive, "ERP's")
-    .replace(legacyVtop, "ERP")
+private fun String.erpCopy(): String = replace(legacyErpPossessive, "ERP's")
+    .replace(legacyErp, "ERP")
     .replace(legacyVitAp, "MITAOE")
-    .replace(legacyVitians, "MITAOE Mates")
-    .replace(legacyVitian, "MITAOE Mate")
+    .replace(legacyBackups, "MITAOE Mates")
+    .replace(legacyBackup, "MITAOE Mate")
 
 private fun RowItem.erpCopy(demo: Boolean, developerUnlocked: Boolean): RowItem {
     val detail = when {
-        // The hub summary's first part is the legacy mess-timings claim ("VIT-AP timings" /
+        // The hub summary's first part is the legacy mess-timings claim ("MITAOE timings" /
         // "Your mess timings"); MITAOE has no mess to time, so keep only its downloads part.
         tag == "settings.group.mess_downloads" ->
             "No mess module in ERP" + detail.substringAfter(" · ", "").let { if (it.isEmpty()) "" else " · ${it.erpCopy()}" }
@@ -541,7 +541,7 @@ private fun RowItem.erpCopy(demo: Boolean, developerUnlocked: Boolean): RowItem 
         // not advertise them as features either, unlocked or not.
         tag == "settings.group.advanced" ->
             detail.split(" · ").filterNot {
-                it == "Server" || it == "How the app reaches VTOP" || (!developerUnlocked && it == "Developer")
+                it == "Server" || it == "How the app reaches ERP" || (!developerUnlocked && it == "Developer")
             }.joinToString(" · ").erpCopy()
         // Tunables for features MITAOE Mate does not have (no OTP is read or
         // filled, no connected app can ask this phone to sign in): the legacy

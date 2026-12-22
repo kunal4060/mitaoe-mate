@@ -108,7 +108,7 @@ import mitaoemate.core.NetPort
 import mitaoemate.core.ProofFrame
 import mitaoemate.core.ProofOpened
 import mitaoemate.core.TransportError
-import mitaoemate.core.vtopIntermediateCa
+import mitaoemate.core.erpIntermediateCa
 
 /** Cap on in-memory HTTP responses (when not streaming to `downloadTo`). */
 private const val MAX_IN_MEMORY_BODY_BYTES = 16 shl 20
@@ -568,8 +568,8 @@ private val UNREACHABLE = setOf(
 // --- TLS ------------------------------------------------------------------------------------------
 
 /** The intermediate ERP sometimes leaves out of its chain. Lives as long as the process. */
-internal val vtopIntermediate: SecCertificateRef? by lazy {
-    val base64 = vtopIntermediateCa().lineSequence().filterNot { it.startsWith("-----") }.joinToString("")
+internal val erpIntermediate: SecCertificateRef? by lazy {
+    val base64 = erpIntermediateCa().lineSequence().filterNot { it.startsWith("-----") }.joinToString("")
     NSData.create(base64, NSDataBase64DecodingIgnoreUnknownCharacters)?.let(::certificate)
 }
 
@@ -591,7 +591,7 @@ internal fun completedTrust(trust: SecTrustRef, host: String): SecTrustRef? {
     val sent = (0 until SecTrustGetCertificateCount(trust)).map { SecTrustGetCertificateAtIndex(trust, it) }
     SecTrustSetNetworkFetchAllowed(trust, true)
     if (complete) return null
-    val intermediate = vtopIntermediate ?: return null
+    val intermediate = erpIntermediate ?: return null
     val chain = CFArrayCreateMutable(null, 0, kCFTypeArrayCallBacks.ptr)
     (sent.filterNotNull() + intermediate).forEach { CFArrayAppendValue(chain, it) }
     val name = CFBridgingRetain(host)

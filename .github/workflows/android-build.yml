@@ -48,7 +48,7 @@ jobs:
           curl -fL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 5 -o detekt.jar "https://github.com/detekt/detekt/releases/download/v$DETEKT/detekt-cli-$DETEKT-all.jar"
           echo "$DETEKT_SHA256  detekt.jar" | sha256sum -c -
           bash scripts/ci-annotate.sh detekt java -jar detekt.jar --input app,shell,core,design,widgets,features,themes \
-            --excludes '**/VmateFfiCommon.kt,**/VmateFfiNative.*.kt' --config detekt.yml --build-upon-default-config
+            --excludes '**/MmateFfiCommon.kt,**/MmateFfiNative.*.kt' --config detekt.yml --build-upon-default-config
   build-apk:
     name: Build APK
     runs-on: ubuntu-latest
@@ -93,7 +93,7 @@ jobs:
         with:
           ndk-version: r28c
           add-to-path: false
-      # Local-only build: no VMATE_SERVER_URL, so no default backend is baked in.
+      # Local-only build: no MMATE_SERVER_URL, so no default backend is baked in.
       - name: Build Rust library
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
@@ -140,7 +140,7 @@ jobs:
           test -f "$apk"
           unzip -l "$apk" > /tmp/apk-listing.txt
           for abi in arm64-v8a armeabi-v7a; do
-            grep -qE " lib/$abi/libvmate_ffi\.so$" /tmp/apk-listing.txt || { echo "$apk is missing $abi libvmate_ffi.so" >&2; exit 1; }
+            grep -qE " lib/$abi/libmmate_ffi\.so$" /tmp/apk-listing.txt || { echo "$apk is missing $abi libmmate_ffi.so" >&2; exit 1; }
           done
           ls -lh "$apk"
       # Upload before the tests so a test failure still leaves a usable APK.
@@ -187,7 +187,7 @@ jobs:
           tmp="$(mktemp -d)"
           "$tools/aapt2" optimize -c en,hi,mr -o "$tmp/en.apk" "$src"
           zip -qd "$tmp/en.apk" "lib/armeabi-v7a/*" 'META-INF/MANIFEST.MF' 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.EC' 'META-INF/*.DSA' || true
-          unzip -l "$tmp/en.apk" | grep -Eq " lib/arm64-v8a/libvmate_ffi\.so$" || { echo "minified APK missing arm64 libvmate_ffi.so" >&2; exit 1; }
+          unzip -l "$tmp/en.apk" | grep -Eq " lib/arm64-v8a/libmmate_ffi\.so$" || { echo "minified APK missing arm64 libmmate_ffi.so" >&2; exit 1; }
           if unzip -l "$tmp/en.apk" | grep -Eq " lib/armeabi-v7a/"; then echo "minified APK still carries armeabi-v7a" >&2; exit 1; fi
           # arm64 only means no other ABI tree at all (x86_64 etc. from a
           # dependency), not just no armeabi-v7a: same check as mise release.
@@ -201,7 +201,7 @@ jobs:
             --out build/mitaoe-mate-minified-arm64.apk "$tmp/aligned.apk"
           "$tools/apksigner" verify build/mitaoe-mate-minified-arm64.apk
           # Re-assert arm64-only on the exact file the upload step ships.
-          unzip -l build/mitaoe-mate-minified-arm64.apk | grep -Eq " lib/arm64-v8a/libvmate_ffi\.so$" || { echo "uploaded minified APK missing arm64 libvmate_ffi.so" >&2; exit 1; }
+          unzip -l build/mitaoe-mate-minified-arm64.apk | grep -Eq " lib/arm64-v8a/libmmate_ffi\.so$" || { echo "uploaded minified APK missing arm64 libmmate_ffi.so" >&2; exit 1; }
           if unzip -l build/mitaoe-mate-minified-arm64.apk | grep -E ' lib/[^/]+/' | grep -qv " lib/arm64-v8a/"; then echo "uploaded minified APK carries another ABI under lib/ besides arm64-v8a" >&2; exit 1; fi
           ls -lh build/mitaoe-mate-minified-arm64.apk
           echo "::notice title=Minified APK size::$(stat -c%s build/mitaoe-mate-minified-arm64.apk) bytes"

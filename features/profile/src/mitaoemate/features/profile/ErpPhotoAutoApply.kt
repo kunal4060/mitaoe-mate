@@ -15,7 +15,7 @@ import mitaoemate.observability.Log
 import mitaoemate.observability.flow
 import mitaoemate.ui.AvatarPhoto
 
-// The demo account's username (vmate-core/src/demo.rs), as DemoDataLabel's
+// The demo account's username (mmate-core/src/demo.rs), as DemoDataLabel's
 // account check and AvatarPhoto's owner check name it.
 private const val DEMO_USERNAME = "DEMO2026"
 

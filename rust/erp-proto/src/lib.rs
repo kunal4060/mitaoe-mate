@@ -1,5 +1,5 @@
 //! MITAOE MasterSoft ERP without I/O: typed page data, the [`pagespec`]
-//! registry, and pure parsers, modelled on Vitap Mate's `vtop-proto`.
+//! registry, and pure parsers, modelled on MITAOE Mate's `page-proto`.
 //!
 //! The app (Kotlin transport) and any future engine each bring their own
 //! HTTP stack; this crate only describes requests, parses responses, and

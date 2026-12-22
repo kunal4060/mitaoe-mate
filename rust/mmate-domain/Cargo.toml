@@ -1,0 +1,29 @@
+[package]
+name = "mmate-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure mitaoe-mate app domain logic, state machines, view models and calculators (zero I/O, zero async)"
+
+[features]
+default = []
+# Enabled only by mmate-ffi so pure domain tests compile with zero BoltFFI overhead.
+ffi = ["dep:boltffi", "erp-analytics/ffi"]
+# Frozen server credential-custody FFI data (handover/consent/keys/server vault):
+# off by default (local-only, RED-TEAM-2 P0-2), pending D1 delete-vs-freeze.
+# Rust types stay compiled for mmate-core's inert stub; only BoltFFI export is gated.
+remote-server = []
+
+[dependencies]
+erp-analytics = { path = "../erp-analytics" }
+page-proto = { path = "../page-proto" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+boltffi = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

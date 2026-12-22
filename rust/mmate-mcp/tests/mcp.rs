@@ -207,6 +207,7 @@ fn consent_gate_denies_by_default_and_honours_grant_revoke() {
         json!({
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-06-18",
+                       "capabilities": {},
                        "clientInfo": {"name": "test-client"}}
         }),
     );
@@ -289,6 +290,7 @@ fn stub_call(outcome: Result<Snapshot, CoreError>) -> Value {
             &json!({
                 "jsonrpc": "2.0", "id": 1, "method": "initialize",
                 "params": {"protocolVersion": "2025-06-18",
+                           "capabilities": {},
                            "clientInfo": {"name": "test-client"}}
             })
             .to_string(),
@@ -354,6 +356,7 @@ fn panicking_core_fails_one_call_and_is_audited_not_fatal() {
             &json!({
                 "jsonrpc": "2.0", "id": 1, "method": "initialize",
                 "params": {"protocolVersion": "2025-06-18",
+                           "capabilities": {},
                            "clientInfo": {"name": "test-client"}}
             })
             .to_string(),
@@ -544,6 +547,7 @@ fn protocol_edges() {
         json!({
             "jsonrpc": "2.0", "id": 2, "method": "initialize",
             "params": {"protocolVersion": "1999-01-01",
+                       "capabilities": {},
                        "clientInfo": {"name": "test-client"}}
         }),
     );
@@ -587,6 +591,7 @@ fn protocol_edges() {
         json!({
             "jsonrpc": "2.0", "id": 5, "method": "initialize",
             "params": {"protocolVersion": "2025-06-18",
+                       "capabilities": {},
                        "clientInfo": {"name": "someone-else"}}
         }),
     );

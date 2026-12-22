@@ -233,10 +233,10 @@ private fun StandingBadge(standing: Standing, label: String, tone: Tone) {
     if (!latch.animated) {
         fill = targetFill
         ink = targetInk
-        // Keys: without them the cache keeps the first fill/polygon it
-        // captured — a theme/tone change with the same label and standing
-        // (so the latch never animates) would keep painting the old colour.
-        badgeModifier = Modifier.size(62.dp).drawWithCache(fill, polygon) {
+        // drawWithCache takes only the cache-building lambda; fill and
+        // polygon are captured by it, so a theme/tone change recomposes
+        // with a new lambda and rebuilds the cached path in the new colour.
+        badgeModifier = Modifier.size(62.dp).drawWithCache {
             val path = polygon.toComposePath().apply {
                 transform(Matrix().apply { scale(size.width, size.height) })
                 translate(size.center - getBounds().center)
@@ -266,9 +266,10 @@ private fun StandingBadge(standing: Standing, label: String, tone: Tone) {
         }
         fill = animateColorAsState(targetFill, MaterialTheme.motionScheme.slowEffectsSpec()).value
         ink = animateColorAsState(targetInk, MaterialTheme.motionScheme.slowEffectsSpec()).value
-        // Keys as above: a new morph or an animated fill must rebuild
-        // the cache, not redraw through the captured first pair.
-        badgeModifier = Modifier.size(62.dp).drawWithCache(fill, morph) {
+        // As above, the lambda captures the current morph and animated
+        // fill; recomposition with either changed rebuilds the cache,
+        // while progress/turn are read in the draw phase below.
+        badgeModifier = Modifier.size(62.dp).drawWithCache {
             val path = Path()
             val scale = Matrix().apply { scale(size.width, size.height) }
             onDrawBehind {

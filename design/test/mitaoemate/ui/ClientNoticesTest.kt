@@ -17,8 +17,8 @@ class ClientNoticesTest {
         )
         // A linked pause is the scope to watch, whatever else the notice names.
         assertEquals(
-            "vtop_all",
-            noticeCheckScope("vtop_all", listOf("page:attendance")) { false },
+            "erp_all",
+            noticeCheckScope("erp_all", listOf("page:attendance")) { false },
         )
     }
 }

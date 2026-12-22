@@ -1,0 +1,148 @@
+{
+  "comment": "Sample bodies of the backend <-> engine calls (mmate_shared::engine, backend/convex/lib/engineApi.ts), by type. Each is in the form serde writes it, so mmate-shared round-trips them unchanged; backend/convex/lib/vectors.test.ts checks them against the TypeScript types and runtime validators. Values are made up.",
+  "SessionCheck": [
+    {
+      "cookies": "JSESSIONID=abc; SERVERID=s1"
+    },
+    {
+      "cookies": "JSESSIONID=abc; SERVERID=s1",
+      "seal": false
+    },
+    {
+      "sealedSession": "sealed-session",
+      "account": "23ABC4567"
+    }
+  ],
+  "SessionChecked": [
+    {
+      "status": "valid",
+      "registrationNumber": "23ABC4567",
+      "cookies": "JSESSIONID=abc",
+      "csrfToken": "csrf",
+      "sealedSession": "sealed-session",
+      "ownerHash": "owner-hash"
+    },
+    {
+      "status": "valid",
+      "registrationNumber": "23ABC4567",
+      "cookies": "JSESSIONID=abc",
+      "ownerHash": "owner-hash"
+    },
+    {
+      "status": "expired"
+    },
+    {
+      "status": "unknown",
+      "cookies": "JSESSIONID=abc"
+    }
+  ],
+  "SealVault": [
+    {
+      "account": "23ABC4567",
+      "username": "23ABC4567",
+      "password": "password"
+    },
+    {
+      "account": "23ABC4567",
+      "username": "23ABC4567",
+      "password": "password",
+      "gmail": {
+        "refreshToken": "refresh-token",
+        "clientId": "client-id",
+        "clientSecret": "client-secret",
+        "deleteAfterReading": true
+      },
+      "otp": "gmail"
+    },
+    {
+      "account": "23ABC4567",
+      "username": "23ABC4567",
+      "password": "password",
+      "gmail": {
+        "refreshToken": "refresh-token",
+        "clientId": "client-id",
+        "deleteAfterReading": false
+      },
+      "otp": "forwarding"
+    }
+  ],
+  "SealedVault": [
+    {
+      "sealedVault": "sealed-vault"
+    }
+  ],
+  "LoginStep": [
+    {
+      "account": "23ABC4567",
+      "sealedVault": "sealed-vault",
+      "forwarding": true
+    },
+    {
+      "account": "23ABC4567",
+      "sealedVault": "sealed-vault",
+      "forwarding": false
+    },
+    {
+      "account": "23ABC4567",
+      "sealedState": "sealed-state",
+      "otp": "jut94h+J*N"
+    }
+  ],
+  "LoginStepped": [
+    {
+      "status": "ok",
+      "cookies": "JSESSIONID=abc",
+      "sealedSession": "sealed-session",
+      "csrfToken": "csrf"
+    },
+    {
+      "status": "ok",
+      "cookies": "JSESSIONID=abc",
+      "sealedSession": "sealed-session"
+    },
+    {
+      "status": "invalid_credentials"
+    },
+    {
+      "status": "vault_unusable"
+    },
+    {
+      "status": "forwarding_required"
+    },
+    {
+      "status": "gmail_revoked",
+      "sealedVault": "sealed-vault"
+    },
+    {
+      "status": "failed",
+      "reason": "erp_unavailable"
+    },
+    {
+      "status": "failed",
+      "code": "otp_not_found",
+      "reason": "the OTP mail did not arrive"
+    },
+    {
+      "status": "otp_needed",
+      "sealedState": "sealed-state",
+      "since": 1800000000
+    }
+  ],
+  "OwnerHashRequest": [
+    {
+      "registrationNumber": "23ABC4567"
+    }
+  ],
+  "OwnerHashResponse": [
+    {
+      "ownerHash": "783e1deca058769c505f9d66b1288e6cf50d4c632bb7c934c3b4ff2ee857bfc3"
+    }
+  ],
+  "McpEvict": [
+    {
+      "keyHashes": [
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      ]
+    }
+  ]
+}

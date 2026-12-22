@@ -15,9 +15,9 @@ below is fixture-tested.
 Two parallel worlds exist, and only one of them reaches a screen:
 
 ```
-LEGACY PATH (live in the app, VTOP-shaped)
-  vtop-client spec ──fetch──▶ vtop-proto payload ──JSON cache──▶
-  pages/<semester-id>/<page>.json ──read_page──▶ vtop-analytics records
+LEGACY PATH (live in the app, ERP-shaped)
+  page-client spec ──fetch──▶ page-proto payload ──JSON cache──▶
+  pages/<semester-id>/<page>.json ──read_page──▶ erp-analytics records
   (Attendance, Timetable, Marks, …) ──BoltFFI PageContent──▶
   Kotlin rememberPage<T>(PageId) ──▶ Compose screens
 
@@ -35,39 +35,39 @@ most of this; see gap list for what is actually left)
 
 Evidence, concretely:
 
-- `erp-proto` is depended on by exactly one app crate, `vmate-core`,
-  and used there in two places only: `vtop_recent` (excluded payment
+- `erp-proto` is depended on by exactly one app crate, `mmate-core`,
+  and used there in two places only: `erp_recent` (excluded payment
   menu labels) and `demo/tests` (the demo bundle's `fees`/`notices`
   pages deserialize as `erp_proto::types::{FeeStatus, NoticesData}`).
   No production code path parses, caches or converts an ERP payload.
-- FFI surface (`rust/vmate-ffi/src/pages.rs`) exports only legacy
-  records from `vtop-analytics`; `PageId`/`PageContent`
-  (`rust/vmate-domain/src/policy/page_state.rs`) have no fees, notices,
+- FFI surface (`rust/mmate-ffi/src/pages.rs`) exports only legacy
+  records from `erp-analytics`; `PageId`/`PageContent`
+  (`rust/mmate-domain/src/policy/page_state.rs`) have no fees, notices,
   timetable-ERP, or any ERP variant. Kotlin bindings are generated
   (`boltffi generate kotlin --deny-skipped`, mise setup), so any new
   FFI type needs a bindings regen + app build to land.
-- Cache layer (`vmate-core` `read_page`/`fetch`, `store/fs.rs`
+- Cache layer (`mmate-core` `read_page`/`fetch`, `store/fs.rs`
   `write_atomic`) serves the legacy `pages/<semester-id>/<page>.json`
   layout. The ERP layout (`pages/<session>/<semester>/<cache_file>`,
   popups per course code) exists only as `PageSpec::cache_path` in
   `erp-proto`; nothing writes or reads it.
 - Demo/mock path: the embedded demo bundle
-  (`rust/vmate-core/assets/demo.json`, schema 1) carries legacy-shaped
+  (`rust/mmate-core/assets/demo.json`, schema 1) carries legacy-shaped
   pages plus ERP-shaped `fees`/`notices`. The Fees and Notices screens
   do not read even those: `FeesScreen(data: FeesData = mockFees)` and
   `mockNotices` are hardcoded Kotlin mocks, labelled demo data. The
   Attendance/Timetable screens read the legacy `PageId` watch.
-- Sync/watch (`vmate-core/src/sync/`) is wired to the legacy page set
+- Sync/watch (`mmate-core/src/sync/`) is wired to the legacy page set
   only. The ERP sync sweep itself landed in `erp_bridge::sweep`
   (below); it is not yet driven by watch/scheduling or a real
   transport.
 
 ## Implemented: first bridge increment (22 Dec 2026)
 
-`rust/vmate-core/src/erp_bridge.rs` (+ `erp_bridge/tests.rs`), public
-module `vmate_core::erp_bridge`. It fits the existing architecture
+`rust/mmate-core/src/erp_bridge.rs` (+ `erp_bridge/tests.rs`), public
+module `mmate_core::erp_bridge`. It fits the existing architecture
 (proto payload cached as JSON → ready-to-draw records on read, the
-legacy pattern) with clean MITAOE shapes — no legacy VTOP type reused.
+legacy pattern) with clean MITAOE shapes — no legacy ERP type reused.
 
 ```
 transport body (future session layer; fixture today)
@@ -133,10 +133,10 @@ as screens adopt them).
   for attendance/timetable/fees/notices; domain serde round-trip;
   corrupt/wrong-page/schema/term refusal; drift keeps good cache;
   term-less ingest refused).
-- `cargo test -p erp-proto -p vmate-core`: erp-proto **156 passed**
-  (86 unit + 14 + 23 + 15 + 9 + 9 integration), vmate-core **379
+- `cargo test -p erp-proto -p mmate-core`: erp-proto **156 passed**
+  (86 unit + 14 + 23 + 15 + 9 + 9 integration), mmate-core **379
   passed, 1 ignored**, 0 failed.
-- `cargo clippy -p vmate-core -p erp-proto --all-targets -- -D
+- `cargo clippy -p mmate-core -p erp-proto --all-targets -- -D
   warnings`: clean. `cargo fmt --check` on both crates: clean.
 
 ## Implemented: bridge increment 2 (22 Dec 2026)
@@ -170,10 +170,10 @@ become `None`:
 Tests: 10 new bridge tests (fixture → ingest → envelope round-trip →
 domain per page incl. detail popup; profile redaction pinned;
 absent-optionals/corrupt-figure honesty; serde round-trip for all new
-records). `vmate-core` 379 → **389 passed, 1 ignored**; `erp-proto`
+records). `mmate-core` 379 → **389 passed, 1 ignored**; `erp-proto`
 156 at increment start and growing under parallel parser-test work
 (512 passed, 0 failed at last count, 22 Dec ~08:11 IST) — recheck
-before quoting. `cargo clippy -p vmate-core --all-targets -- -D
+before quoting. `cargo clippy -p mmate-core --all-targets -- -D
 warnings` clean, `cargo fmt --check` clean on both crates;
 `erp-proto --all-targets` clippy was red only on parallel in-progress
 parser tests (`let _ =` on must-use), not on bridge code. No push, no
@@ -181,7 +181,7 @@ app build, no ERP login.
 
 ## Implemented: bridge increment 3 — cache file I/O (22 Dec 2026)
 
-`rust/vmate-core/src/erp_bridge/cache_io.rs` (+ `cache_io/tests.rs`),
+`rust/mmate-core/src/erp_bridge/cache_io.rs` (+ `cache_io/tests.rs`),
 the caller-owned half of the `ingest()` seam, over the existing
 `store` filesystem port (`RealFs` in production — temp + rename,
 synced, owner-only — and the in-memory mock with crash/`ENOSPC`
@@ -196,7 +196,7 @@ fault injection in tests; no device, session or network). Layout:
 
 The spec's `cache_path` supplies everything below the namespace; its
 `pages/` prefix is deliberately not the on-disk root, because that
-tree is the legacy VTOP cache — sharing it would make ERP teardown
+tree is the legacy ERP cache — sharing it would make ERP teardown
 indistinguishable from legacy teardown, risk folder collisions, and
 route ERP files through the legacy demo-preview RAM overlay.
 
@@ -239,24 +239,24 @@ No push, no app build, no ERP login, no transport.
 ## Implemented: FFI increment — fees/notices (22 Dec 2026)
 
 Rust side of gap 1, fees/notices first (screens exist, mock-fed).
-Design: the records could not stay in `vmate-core` — `PageId`/
-`PageContent` live in `vmate-domain` and the dependency runs
-core → domain, so (like the legacy `vtop-analytics` records below the
+Design: the records could not stay in `mmate-core` — `PageId`/
+`PageContent` live in `mmate-domain` and the dependency runs
+core → domain, so (like the legacy `erp-analytics` records below the
 domain) the FFI records live below the watch:
 
 - `ErpFeeRow` / `ErpFeeInstallment` / `ErpFees` / `ErpNotice` /
-  `ErpNotices` moved verbatim to `rust/vmate-domain/src/erp_pages.rs`
+  `ErpNotices` moved verbatim to `rust/mmate-domain/src/erp_pages.rs`
   with `#[cfg_attr(feature = "ffi", boltffi::data)]` (the existing
-  pattern; `vmate-ffi` enables `vmate-domain/ffi`). Serde shape
+  pattern; `mmate-ffi` enables `mmate-domain/ffi`). Serde shape
   unchanged and test-pinned, including no pay/gateway/hand-off field.
-- `vmate_core::erp_bridge` re-exports the five types (one bridge path
+- `mmate_core::erp_bridge` re-exports the five types (one bridge path
   for callers) and conversion is now `fees_record(&FeeStatus)` /
   `notices_record(&NoticesData)` — a `From` impl would be an orphan
   (neither type local to core). Derived sums/verdicts unchanged.
 - `PageId::Fees` / `PageId::Notices` (`name`/`sync_name` `fees`/
   `notices`, display `Fees`/`Notices`) and `PageContent::Fees { data:
   ErpFees }` / `Notices { data: ErpNotices }` in
-  `vmate-domain/src/policy/page_state.rs`; `page_label` in sync.
+  `mmate-domain/src/policy/page_state.rs`; `page_label` in sync.
 - Watch row: deliberately none yet. `row()` returns `None` for
   fees/notices (like `CoursePageCourse`), so a watch reads no cache
   and the fetch refuses with `page not wired yet: fees` — honest
@@ -277,9 +277,9 @@ page names/content variants; bridge record rides `PageContent`
 unchanged; watch has no fees/notices row and refuses by name).
 Counts at increment end (local cargo, parallel cache-I/O and
 erp-proto work landing concurrently — recheck before quoting):
-`vmate-core` 389 baseline → **405 passed, 1 ignored** (2 of the +16
-are this increment's; the rest parallel cache-I/O), `vmate-domain`
-222 → **224 passed** (+2 here). `cargo check -p vmate-ffi` clean
+`mmate-core` 389 baseline → **405 passed, 1 ignored** (2 of the +16
+are this increment's; the rest parallel cache-I/O), `mmate-domain`
+222 → **224 passed** (+2 here). `cargo check -p mmate-ffi` clean
 (boltffi types compile); clippy/fmt results in the increment report.
 
 ### Kotlin wiring checklist (exact, for the screen increment)
@@ -381,7 +381,7 @@ envelopes can feed the screens before transport exists).
    other 9 records page by page. Blocked only on a build slot and
    gaps 2/4, not on any decision.
 2. **Sync sweep driving** — the sweep itself is done: it landed in
-   `rust/vmate-core/src/erp_bridge/sweep.rs`: pure TTL/term/popup
+   `rust/mmate-core/src/erp_bridge/sweep.rs`: pure TTL/term/popup
    planner over `pagespec::each()` (22 active pages, `hostel_fees` and
    the three no-real-page specs
    never planned/fetched), executor over an `ErpTransport` seam
@@ -437,9 +437,9 @@ envelopes can feed the screens before transport exists).
 
 ## Pending decisions (flag-only, not decided here)
 
-- **D1 legacy delete-vs-freeze** (8 server crates + legacy VTOP client
+- **D1 legacy delete-vs-freeze** (8 server crates + legacy ERP client
   graph): the bridge does not depend on the outcome — it lives in
-  `vmate-core` beside the legacy path and survives either way; if D1
+  `mmate-core` beside the legacy path and survives either way; if D1
   deletes, `erp_bridge` + `erp-proto` are the keepers and the legacy
   `pages/` modules are what goes. Full bridge completion (screens on
   ERP data, legacy screens removed) is what D1 gates, not this

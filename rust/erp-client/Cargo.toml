@@ -8,7 +8,7 @@ description = "MITAOE MasterSoft ERP transport client: login dance (manual captc
 
 # The transport is a seam: the phone brings OkHttp through the FFI layer,
 # desktop/MCP/tests bring reqwest (feature `reqwest`, rustls+ring+webpki
-# roots like vtop-client). Default features pull no HTTP stack at all, so
+# roots like page-client). Default features pull no HTTP stack at all, so
 # the app library does not grow a second one.
 [features]
 default = []

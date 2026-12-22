@@ -7,7 +7,7 @@
 > review's counts/copy disagree with it, this review is history.
 
 Kunal asked: are we forgetting anything about design/UI/UX? Three loops:
-Loop 1 completeness audit vs Vitap Mate design, Loop 2 self-attack
+Loop 1 completeness audit vs MITAOE Mate design, Loop 2 self-attack
 (MITAOE realities + accessibility/edge cases), Loop 3 this prioritised fix
 list. Docs only — build team owns code. Severity: **P0** blocks users or
 misleads about credentials/money · **P1** shipped-default failure ·
@@ -25,7 +25,7 @@ rename clean). Docs (SCREENS/PLAN §4d/ERP-DATA-LAYER/LIFECYCLE) already
 encode most MITAOE realities correctly.
 
 What is forgotten is **adaptation and guardrails**, not design elements:
-copied VTOP surfaces still ship, MITAOE screens exist only as specs,
+copied ERP surfaces still ship, MITAOE screens exist only as specs,
 customisation has no accessibility floors, and localisation is absent.
 
 ## Loop 1 — completeness verdict
@@ -35,7 +35,7 @@ empty, `appFontRes = 0`) — layout-safe but unbranded, weights may collapse
 on OEM fonts, "App Sans" label now misleading, Inter/Roboto Flex swap not
 done. No-ripple is not universal (54 raw `.clickable(` sites get stock
 ripple). Mess widget + outing shortcut still registered. Inbox kinds still
-VTOP's (Grades/Outing/Files; no Notices/Fees/OD). Registry still upstream;
+ERP's (Grades/Outing/Files; no Notices/Fees/OD). Registry still upstream;
 10 new ERP screens spec-only. Theme Studio preview mock shows room/slot
 data MITAOE ERP doesn't print.
 
@@ -70,7 +70,7 @@ No adaptive layout ≥600dp; WeeklyGrid needs 680dp.
 
 1. **Strip server-consent/handover + OTP/Gmail/invite code.**
    `CookieConsentDialog.kt`, `SessionHandover.kt`, `features/login/`
-   OTP/Forwarding/Gmail/InviteGate (~2,300 LOC), onboarding OTP/VITian
+   OTP/Forwarding/Gmail/InviteGate (~2,300 LOC), onboarding OTP/Backup
    toggles. It currently lies about credential handling (server story)
    vs README "no server stores credentials".
 2. **Neutralise payment remnants in code** (Kunal: no payment, fees
@@ -79,9 +79,9 @@ No adaptive layout ≥600dp; WeeklyGrid needs 680dp.
    "Online Payment Hostel"; `pagespec.rs:73-74` menu labels must never
    resolve to hrefs — enforce in code, not docs. Decide WebView
    manual-navigation blocking (open question for Kunal).
-3. **Login "Open ERP" opens VIT-AP.** `features/login/.../LoginScreen.kt:395`
-   `VTOP_URL = https://vtop.vitap.ac.in`; also `features/vtop/`
-   VtopScripts/VtopLoading/PushService/HandoverSheet VTOP copy.
+3. **Login "Open ERP" opens MITAOE.** `features/login/.../LoginScreen.kt:395`
+   `ERP_URL = https://erp.mitaoe.ac.in`; also `features/erp/`
+   ErpScripts/ErpLoading/PushService/HandoverSheet ERP copy.
 4. **Login-screen disclaimer + sealing explanation + captcha UX.**
    Unofficial disclaimer and on-device credential explanation at password
    entry (today only in About, `UpdatesScreen.kt:97`); human-solved

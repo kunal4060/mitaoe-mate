@@ -83,7 +83,7 @@ actual object AppCore : CoreHolder() {
         val installChannel = InstallChannel.UNAVAILABLE
         val config = PlatformConfig(
             // Debug builds allow Developer server overrides; never enabled in release.
-            dev = DevConfig(s.tunable(TunableKey.SESSION_REUSE).toUInt(), s.tunable(TunableKey.VTOP_TIMEOUT).toUInt(), debug, clockShiftMin),
+            dev = DevConfig(s.tunable(TunableKey.SESSION_REUSE).toUInt(), s.tunable(TunableKey.ERP_TIMEOUT).toUInt(), debug, clockShiftMin),
             deviceLabel = device,
             appVersionCode = appVersionCode,
             appVersionName = appVersionName,

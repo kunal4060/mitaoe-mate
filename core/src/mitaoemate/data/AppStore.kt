@@ -29,8 +29,8 @@ import mitaoemate.core.Standing
 import mitaoemate.core.SyncHealth
 import mitaoemate.core.ThemeMode
 import mitaoemate.core.TimetableViewMode
-import mitaoemate.core.VitianBackup
-import mitaoemate.core.VitianStatus
+import mitaoemate.core.BackupBackup
+import mitaoemate.core.BackupStatus
 import mitaoemate.core.shellBoot
 import mitaoemate.core.Settings as RustSettings
 import mitaoemate.platform.PlatformLock
@@ -316,7 +316,7 @@ internal fun withSettings(view: ShellView, settings: RustSettings): ShellView = 
  * The terminal view for a core that failed to start, built from [initialBootView] —
  * never copied from [current]. `create()` may already have started the watch before
  * `boot()` failed (e.g. the demo gate), so [current] may carry a possibly non-demo
- * first push: activity, unseen changes, autofill, VITian, sync/fetch state, the
+ * first push: activity, unseen changes, autofill, Backup, sync/fetch state, the
  * Discord/invite strings, feature flags, client config, and settings' student/avatar
  * among it. Copying [current] and clearing a named subset would leave the rest
  * readable via [AppStore.flow]/[AppStore.view] for the process life, behind a latch
@@ -378,8 +378,8 @@ internal fun initialBootView(): ShellView = ShellView(
         notifyOff = emptyList(),
         liveUpdatesOff = emptyList(),
         tuned = emptyMap(),
-        vtopCompact = true,
-        vtopDesktop = false,
+        erpCompact = true,
+        erpDesktop = false,
         semesterPicker = true,
         outingContact = null,
         downloadFolder = DownloadFolder.Unasked,
@@ -400,7 +400,7 @@ internal fun initialBootView(): ShellView = ShellView(
     gmail = null,
     forwarding = Forwarding.Off("", ForwardingReadiness.OFF, ForwardingUses(usableForAutofill = false, readyForSync = false)),
     autofill = AutofillState(null, ForwardingAutofill.OFF, GmailAutofill.DISCONNECTED),
-    vitian = VitianBackup(available = false, enabled = false, status = VitianStatus.Disconnected, lastUsedAt = null),
+    backup = BackupBackup(available = false, enabled = false, status = BackupStatus.Disconnected, lastUsedAt = null),
     discordUrl = null,
     inviteMessage = null,
     features = FeatureFlags(
@@ -409,7 +409,7 @@ internal fun initialBootView(): ShellView = ShellView(
         accountSync = false,
         mailForwarding = false,
         proxy = false,
-        vitianBackup = false,
+        backupBackup = false,
     ),
     clientConfig = ClientConfigView(
         synced = false,

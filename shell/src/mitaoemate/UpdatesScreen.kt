@@ -346,7 +346,7 @@ private fun openLink(url: String) {
  */
 private val LICENCES = listOf(
     "MITAOE Mate — MIT License" to
-        "Copyright (c) 2026 vitapmate contributors\n" +
+        "Copyright (c) 2026 mitaoemate contributors\n" +
         "Copyright (c) 2026 Kunal Ugale (MITAOE Mate)\n" +
         "Permission is granted, free of charge, to use, copy, modify, merge, publish, " +
         "distribute, sublicense and sell copies, provided the copyright and permission " +
@@ -390,7 +390,7 @@ private fun Credits() {
     var licencesOpen by rememberSaveable { mutableStateOf(false) }
     ListGroup(
         "Credits",
-        footer = "Design inspired by Vitap Mate by itsAster0 and contributors (MIT licensed). " +
+        footer = "Design inspired by MITAOE Mate by itsAster0 and contributors (MIT licensed). " +
             "MITAOE Mate is unofficial and not affiliated with MITAOE or MasterSoft.",
     ) {
         Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {

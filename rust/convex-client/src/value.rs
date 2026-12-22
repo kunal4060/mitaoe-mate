@@ -1,5 +1,5 @@
 //! Convex values as plain JSON. The app sends and reads float64, strings, arrays, objects, null
-//! and bytes (`vtop:fetch` answers a packed page as an `ArrayBuffer`), which Convex's JSON
+//! and bytes (`erp:fetch` answers a packed page as an `ArrayBuffer`), which Convex's JSON
 //! format writes as themselves and `{"$bytes": base64}`; its other tagged forms
 //! (`{"$integer": ..}`) are refused rather than passed on as objects.
 

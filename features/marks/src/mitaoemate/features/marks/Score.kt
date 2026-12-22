@@ -28,7 +28,7 @@ internal fun Double.percentLabel(): String = when {
  * each component is only Assessment Type, Marks Obtained and Max Marks.
  * There is no weightage, no course total out of 100 and no SGPA to derive,
  * so every number shown is obtained/max per component, or the plain sum of
- * the posted components. The core model still carries the old VTOP-shaped
+ * the posted components. The core model still carries the old ERP-shaped
  * fields; nothing here reads them.
  */
 

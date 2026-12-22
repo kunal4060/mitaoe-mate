@@ -1,0 +1,48 @@
+# Fuzz targets for `page-proof` (`cargo fuzz run <target>`).
+# Its own workspace, so the main workspace (`cargo test --workspace`) never builds it.
+# No mise task or Cargo.lock yet (unlike page-proto/fuzz): run manually with
+# cargo-fuzz on the pinned nightly; generate and commit a lockfile then.
+[package]
+name = "page-proof-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+page-proof = { path = ".." }
+
+[[bin]]
+name = "tls12_verify"
+path = "fuzz_targets/tls12_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_frame"
+path = "fuzz_targets/http_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pattern_match"
+path = "fuzz_targets/pattern_match.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reveal_json"
+path = "fuzz_targets/reveal_json.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]
