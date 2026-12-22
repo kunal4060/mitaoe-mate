@@ -591,6 +591,46 @@ fn truncated_body_never_yields_partial_truth() {
 }
 
 #[test]
+fn every_truncation_and_hostile_body_is_typed_never_a_panic() {
+    // A cut-off ERP response can end at any byte: every char-boundary
+    // prefix of every fixture must come back as data or a typed
+    // layout error, never a panic and never partial truth. A prefix
+    // that has not even reached the layout marker is unrecognised
+    // layout on every page, including legitimately-empty ones.
+    for (page, fixture, parse_empty, _, _) in all_pages() {
+        for (index, _) in fixture.char_indices() {
+            let prefix = &fixture[..index];
+            let outcome = parse_empty(prefix);
+            if !prefix.contains("MOCK FIXTURE") {
+                assert!(
+                    matches!(outcome, Err(ErpError::UnrecognisedLayout { .. })),
+                    "{page} prefix of {index} bytes without the marker must fail: {outcome:?}"
+                );
+            }
+        }
+        // Hostile shapes no fixture carries: NULs, an unterminated
+        // tag/quote, a row hidden in a script, bidi/unicode text.
+        for body in [
+            "",
+            "\0\0\0",
+            "<!-- MOCK FIXTURE --><tr data-mock-row=",
+            "<!-- MOCK FIXTURE --><tr data-mock-row=\"notice\" data-title=\"unterminated",
+            "<!-- MOCK FIXTURE --><script><tr data-mock-row=\"notice\" data-title=\"x\"></script>",
+            "<!-- MOCK FIXTURE --><tr data-mock-row=\"notice\" data-title=\"\u{202e}\u{1f600}\">",
+            "<!-- MOCK FIXTURE --><tr data-mock-row=\"fee-row\" data-year=\"2026-27\">",
+        ] {
+            let outcome = parse_empty(body);
+            if !body.contains("MOCK FIXTURE") {
+                assert!(
+                    matches!(outcome, Err(ErpError::UnrecognisedLayout { .. })),
+                    "{page} hostile body without the marker must fail: {outcome:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn guard_first_fetch_and_session_expiry_paths() {
     // Legitimately-empty first fetch stores (results unpublished).
     let empty_results =

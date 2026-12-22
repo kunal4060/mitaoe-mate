@@ -31,7 +31,7 @@ pub fn parse_attendance(html: &str, fetched_at_unix: u64) -> ErpResult<Attendanc
     let mut courses = Vec::new();
     for row in mock_rows(PAGE, html, "attendance", &mut budget)? {
         courses.push(AttendanceCourse {
-            course_code: row.require(PAGE, "code")?.to_string(),
+            course_code: row.require_identity(PAGE, "code")?.to_string(),
             course_name: row.require(PAGE, "name")?.to_string(),
             course_type: CourseType::parse(row.require(PAGE, "type")?),
             classes_total: row.u32_field(PAGE, "total")?,

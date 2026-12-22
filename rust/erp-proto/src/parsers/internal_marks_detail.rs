@@ -2,7 +2,9 @@
 //! Assessment Type, Obtained, Max. Mock extraction: see `parsers::mod`.
 
 use crate::error::ErpResult;
-use crate::parsers::mock_html::{PageBudget, mock_page_attr, mock_page_require, mock_rows};
+use crate::parsers::mock_html::{
+    PageBudget, mock_page_attr, mock_page_require_identity, mock_rows,
+};
 use crate::types::{InternalMarkComponent, InternalMarksDetailData};
 
 pub const PAGE: &str = "internal_marks_detail";
@@ -22,7 +24,7 @@ pub fn parse_internal_marks_detail(
         });
     }
     Ok(InternalMarksDetailData {
-        course_code: mock_page_require(PAGE, html, "course-code")?,
+        course_code: mock_page_require_identity(PAGE, html, "course-code")?,
         course_name: mock_page_attr(html, "course-name"),
         components,
         fetched_at_unix,

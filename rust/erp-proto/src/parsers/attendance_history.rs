@@ -3,7 +3,9 @@
 //! (PRESENT / ABSENT / OD). Mock extraction: see `parsers::mod` docs.
 
 use crate::error::ErpResult;
-use crate::parsers::mock_html::{PageBudget, mock_page_attr, mock_page_require, mock_rows};
+use crate::parsers::mock_html::{
+    PageBudget, mock_page_attr, mock_page_require_identity, mock_rows,
+};
 use crate::types::{AttendanceEntry, AttendanceHistoryData, AttendanceStatus};
 
 pub const PAGE: &str = "attendance_history";
@@ -25,7 +27,7 @@ pub fn parse_attendance_history(
         });
     }
     Ok(AttendanceHistoryData {
-        course_code: mock_page_require(PAGE, html, "course-code")?,
+        course_code: mock_page_require_identity(PAGE, html, "course-code")?,
         course_name: mock_page_attr(html, "course-name"),
         entries,
         fetched_at_unix,

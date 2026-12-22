@@ -14,7 +14,7 @@ pub fn parse_results(html: &str, fetched_at_unix: u64) -> ErpResult<ResultData> 
     let mut courses = Vec::new();
     for row in mock_rows(PAGE, html, "results", &mut budget)? {
         courses.push(ResultCourse {
-            course_code: row.require(PAGE, "code")?.to_string(),
+            course_code: row.require_identity(PAGE, "code")?.to_string(),
             course_name: row.opt_string("name"),
             credits: row.opt_f32(PAGE, "credits")?,
             grade: row.opt_string("grade"),

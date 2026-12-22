@@ -39,7 +39,7 @@ fn parse_exam_row(page: &str, row: &MockRow) -> ErpResult<ExamSlot> {
         slot_label,
         start_min,
         end_min,
-        course_code: row.require(page, "code")?.to_string(),
+        course_code: row.require_identity(page, "code")?.to_string(),
         course_name: row.opt_string("course"),
         semester: row.opt_string("semester"),
         // Regular/Backlog is a recon-verified column: absent is drift,

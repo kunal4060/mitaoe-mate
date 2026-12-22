@@ -146,16 +146,28 @@ impl MockRow {
             .ok_or_else(|| ErpError::layout(page, format!("mock row missing data-{key}")))
     }
 
+    /// A required identity field (a course code): present, and free of
+    /// control characters. The code keys the popup request and the
+    /// cache path, and `Query::require_arg` already refuses controls
+    /// there — storing one here would file the row under an identity
+    /// no later fetch may use, and pour raw controls into logs via
+    /// `Debug`. The value itself is never echoed in the error.
+    pub(crate) fn require_identity(&self, page: &str, key: &str) -> ErpResult<&str> {
+        let value = self.require(page, key)?;
+        check_identity(page, &format!("data-{key}"), value)?;
+        Ok(value)
+    }
+
     pub(crate) fn u32_field(&self, page: &str, key: &str) -> ErpResult<u32> {
         let raw = self.require(page, key)?;
-        raw.trim().parse::<u32>().map_err(|_| {
+        parse_count(raw).ok_or_else(|| {
             ErpError::layout(page, format!("data-{key} is not a count: {:?}", short(raw)))
         })
     }
 
     pub(crate) fn i64_field(&self, page: &str, key: &str) -> ErpResult<i64> {
         let raw = self.require(page, key)?;
-        raw.trim().parse::<i64>().map_err(|_| {
+        parse_integer(raw).ok_or_else(|| {
             ErpError::layout(
                 page,
                 format!("data-{key} is not an integer: {:?}", short(raw)),
@@ -178,7 +190,7 @@ impl MockRow {
     pub(crate) fn opt_i64(&self, page: &str, key: &str) -> ErpResult<Option<i64>> {
         match self.get(key) {
             None => Ok(None),
-            Some(raw) => raw.trim().parse::<i64>().map(Some).map_err(|_| {
+            Some(raw) => parse_integer(raw).map(Some).ok_or_else(|| {
                 ErpError::layout(
                     page,
                     format!("data-{key} is not an integer: {:?}", short(raw)),
@@ -207,17 +219,80 @@ impl MockRow {
     }
 }
 
-/// Percent/credits/marks/SGPA values: finite and non-negative. Rust's
-/// parser happily accepts `NaN`/`inf`/negatives, none of which a page
-/// may print for these columns.
+/// Identity fields (course codes) carry no control characters; see
+/// [`MockRow::require_identity`]. `field` names the attribute for the
+/// error, never the page-controlled value.
+fn check_identity(page: &str, field: &str, value: &str) -> ErpResult<()> {
+    if value.chars().any(char::is_control) {
+        return Err(ErpError::layout(
+            page,
+            format!("{field} identity contains control characters"),
+        ));
+    }
+    Ok(())
+}
+
+/// A count as the ERP prints it: plain decimal digits only. Rust's
+/// parser also accepts a leading `+` (`+40`), which no ERP count
+/// column prints — that shape is a drifted column (an id, a signed
+/// delta), not a count to store. Overflow still fails the parse.
+fn parse_count(raw: &str) -> Option<u32> {
+    let text = raw.trim();
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// An integer amount (paise) as the ERP prints it: plain decimal
+/// digits with an optional leading `-` for the signed columns
+/// (balance/total-due credit). A leading `+` is drift, exactly as
+/// in [`parse_count`]; overflow still fails the parse.
+fn parse_integer(raw: &str) -> Option<i64> {
+    let text = raw.trim();
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Percent/credits/marks/SGPA values: finite and non-negative, in the
+/// plain decimal shape the ERP prints (`85`, `85.0`, `.5`). Rust's
+/// parser happily accepts `NaN`/`inf`/negatives — and scientific
+/// notation (`1e2` = 100) and a leading `+`, none of which a page may
+/// print for these columns: an exponent shape is a drifted column
+/// (an id or a phone number), not a percent to store at face value.
 fn parse_non_negative_f32(raw: &str) -> Option<f32> {
-    raw.trim()
-        .parse::<f32>()
+    let text = raw.trim();
+    if !is_plain_decimal(text) {
+        return None;
+    }
+    text.parse::<f32>()
         .ok()
         .filter(|value| value.is_finite() && *value >= 0.0)
         // `-0` parses to -0.0, which passes `>= 0.0` but would store
         // and render as a negative zero mark/SGPA; normalise it.
         .map(|value| if value == 0.0 { 0.0 } else { value })
+}
+
+/// `-?digits[.digits]`, `-?.digits` or `-?digits.` — one optional
+/// dot, digits on at least one side, no sign-plus, no exponent.
+fn is_plain_decimal(text: &str) -> bool {
+    let text = text.strip_prefix('-').unwrap_or(text);
+    let (int_part, frac_part) = match text.split_once('.') {
+        Some((int_part, frac_part)) => (int_part, Some(frac_part)),
+        None => (text, None),
+    };
+    let digits_only = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    match frac_part {
+        None => !int_part.is_empty() && digits_only(int_part),
+        Some(frac_part) => {
+            digits_only(int_part)
+                && digits_only(frac_part)
+                && !(int_part.is_empty() && frac_part.is_empty())
+        }
+    }
 }
 
 fn parse_bool(page: &str, key: &str, raw: &str) -> ErpResult<bool> {
@@ -788,6 +863,15 @@ pub(crate) fn mock_page_require(page: &str, html: &str, key: &str) -> ErpResult<
         .ok_or_else(|| ErpError::layout(page, format!("page missing data-mock-{key}")))
 }
 
+/// A required page-level identity (a popup's course code): present,
+/// and control-free like a row identity
+/// ([`MockRow::require_identity`]).
+pub(crate) fn mock_page_require_identity(page: &str, html: &str, key: &str) -> ErpResult<String> {
+    let value = mock_page_require(page, html, key)?;
+    check_identity(page, &format!("data-mock-{key}"), &value)?;
+    Ok(value)
+}
+
 /// A required page-level count: summary boxes defaulting to 0 when
 /// their layout drifted is exactly the silent-zero failure the drift
 /// guard exists to prevent.
@@ -811,7 +895,7 @@ pub(crate) fn mock_page_f32(page: &str, html: &str, key: &str) -> ErpResult<Opti
 pub(crate) fn mock_page_u32(page: &str, html: &str, key: &str) -> ErpResult<Option<u32>> {
     match mock_page_attr(html, key) {
         None => Ok(None),
-        Some(raw) => raw.trim().parse::<u32>().map(Some).map_err(|_| {
+        Some(raw) => parse_count(&raw).map(Some).ok_or_else(|| {
             ErpError::layout(
                 page,
                 format!("data-mock-{key} is not a count: {:?}", short(&raw)),
@@ -1049,8 +1133,16 @@ fn decode_entities(text: &str) -> String {
 /// `HH:MM` (24h) to minutes since midnight; `None` when malformed.
 pub(crate) fn parse_hhmm(raw: &str) -> Option<u16> {
     let (h, m) = raw.trim().split_once(':')?;
-    let hours: u16 = h.parse().ok()?;
-    let mins: u16 = m.parse().ok()?;
+    // Plain digits only: Rust's parser accepts `+9`, which no slot
+    // label prints — deriving minutes from it would invent a time
+    // the ERP never showed (the verbatim label is kept either way).
+    let digits = |part: &str| {
+        (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| part.parse::<u16>().ok())
+            .flatten()
+    };
+    let hours = digits(h)?;
+    let mins = digits(m)?;
     if hours > 23 || mins > 59 {
         return None;
     }

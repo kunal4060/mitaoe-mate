@@ -13,7 +13,7 @@ pub fn parse_internal_marks(html: &str, fetched_at_unix: u64) -> ErpResult<Inter
     let mut courses = Vec::new();
     for row in mock_rows(PAGE, html, "internal-marks-course", &mut budget)? {
         courses.push(InternalMarksCourse {
-            course_code: row.require(PAGE, "code")?.to_string(),
+            course_code: row.require_identity(PAGE, "code")?.to_string(),
             course_name: row.opt_string("name"),
             components: Vec::new(),
         });

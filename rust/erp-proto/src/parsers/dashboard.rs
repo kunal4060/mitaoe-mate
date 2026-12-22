@@ -10,13 +10,12 @@ use crate::error::{ErpError, ErpResult};
 use crate::parsers::exam_schedule::parse_exam_rows;
 use crate::parsers::holidays::parse_holiday_rows;
 use crate::parsers::mock_html::{
-    PageBudget, mock_page_f32, mock_page_u32, mock_rows, parse_fields, parse_slot_range, short,
+    PageBudget, mock_page_f32, mock_page_u32, mock_rows, parse_fields, parse_slot_range,
 };
 use crate::parsers::notices::parse_notice_rows;
 use crate::parsers::placement::parse_placement_rows;
-use crate::types::{
-    DashboardAttendanceRow, DashboardData, TimetableSlot, TodayTimetableEntry, Weekday,
-};
+use crate::parsers::timetable::parse_class_weekday;
+use crate::types::{DashboardAttendanceRow, DashboardData, TimetableSlot, TodayTimetableEntry};
 
 pub const PAGE: &str = "dashboard";
 
@@ -42,18 +41,15 @@ pub fn parse_dashboard(html: &str, fetched_at_unix: u64) -> ErpResult<DashboardD
     for row in mock_rows(PAGE, html, "today-timetable", &mut budget)? {
         today_timetable.push(TodayTimetableEntry {
             slot_label: row.require(PAGE, "slot")?.to_string(),
-            course_code: row.require(PAGE, "code")?.to_string(),
+            course_code: row.require_identity(PAGE, "code")?.to_string(),
         });
     }
 
     let mut class_timetable = Vec::new();
     for row in mock_rows(PAGE, html, "class-timetable", &mut budget)? {
-        let day_raw = row.require(PAGE, "day")?;
-        let weekday = Weekday::parse(day_raw).ok_or_else(|| {
-            // `short`: layout errors are displayed/logged, and the raw
-            // cell is page-controlled up to the 64 KiB attribute cap.
-            ErpError::layout(PAGE, format!("unknown weekday: {:?}", short(day_raw)))
-        })?;
+        // Same Mon–Sat grid as the timetable page: a Sunday row is
+        // drift there and here alike.
+        let weekday = parse_class_weekday(PAGE, row.require(PAGE, "day")?)?;
         let slot_label = row.require(PAGE, "slot")?.to_string();
         let (start_min, end_min) = parse_slot_range(&slot_label);
         class_timetable.push(TimetableSlot {
@@ -61,7 +57,7 @@ pub fn parse_dashboard(html: &str, fetched_at_unix: u64) -> ErpResult<DashboardD
             slot_label,
             start_min,
             end_min,
-            course_code: row.require(PAGE, "code")?.to_string(),
+            course_code: row.require_identity(PAGE, "code")?.to_string(),
             course_name: None,
             faculty: None,
             room: None,
@@ -197,6 +193,13 @@ mod tests {
                     data-fields=\"Institute=Mock Institute;City=\"></tr>";
         let data = parse_dashboard(html, 0).expect("institute row parses");
         assert_eq!(data.institute.len(), 2);
+    }
+
+    #[test]
+    fn sunday_class_timetable_row_is_drift() {
+        let html = "<!-- MOCK FIXTURE --><tr data-mock-row=\"class-timetable\" \
+                    data-day=\"Sunday\" data-slot=\"09:00-10:00\" data-code=\"MOCK301\">";
+        assert!(parse_dashboard(html, 0).is_err());
     }
 
     #[test]

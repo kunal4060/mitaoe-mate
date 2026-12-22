@@ -428,3 +428,17 @@ Loop record: round 1 critic (CI/maintenance) 2 blocker/8 major/9 minor ->
 fixed same round; design 3-loop -> P0s fixed/gated; red-team-2 4-loop ->
 6 P0s, fixes in flight; P0 critic verification: payment fully landed,
 consent/OTP gated-not-stripped (2 blocker/6 major/7 minor) -> re-loop.
+
+## Green baseline record (22 Dec 2026, Phase 0.5 gate)
+- App Build #60 (50943263736) SUCCESS at commit e3423642: detekt green,
+  full Kotlin compile, dex, APK packaged, Kotlin tests green.
+- Rust Check #27 (50933796751) SUCCESS at f18a8feb (fmt/clippy/workspace
+  tests/isolated/remote-server/cargo-deny).
+- Debug APK: mitaoe-mate-debug-e3423642.apk, 73,474,916 bytes, Drive
+  file 1M1GkO1cmXEvPwa9AK7AieJwH0KBv44zO (uploaded 22 Dec 2026).
+- Path: builds #40-#60 fixed compile layers (31->13->1->7->10->2->1...)
+  then 15+6+1 Kotlin test failures; ColorTables regenerated via manual
+  workflow_dispatch regen step (outlineVariant drift only).
+- Next per PLAN section 9: B excision+clean skeleton (D1 pending, flag
+  only), C absence audit, F login/session clean, G-I read-all data layer.
+  Payment permanently out, fees read-only.

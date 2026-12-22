@@ -16,7 +16,7 @@ pub fn parse_course_registered(
     let mut courses = Vec::new();
     for row in mock_rows(PAGE, html, "registered-course", &mut budget)? {
         courses.push(RegisteredCourse {
-            course_code: row.require(PAGE, "code")?.to_string(),
+            course_code: row.require_identity(PAGE, "code")?.to_string(),
             course_name: row.require(PAGE, "name")?.to_string(),
             credits: row.opt_f32(PAGE, "credits")?,
             is_audit: row.bool_field(PAGE, "audit")?,
