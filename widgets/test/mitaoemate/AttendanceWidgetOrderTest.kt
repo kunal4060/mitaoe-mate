@@ -39,7 +39,6 @@ class AttendanceWidgetOrderTest {
         val drifted = course("EEE", erpPercent = Float.NaN)
         val ordered = attendanceWidgetOrder(
             listOf(high, unreported, noneHeld, drifted, low),
-            insights = true,
         )
         assertEquals(
             listOf("AAA", "BBB", "CCC", "EEE", "DDD"),

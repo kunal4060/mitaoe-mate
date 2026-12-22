@@ -9,7 +9,6 @@ use futures::future::BoxFuture;
 use futures_lite::future::block_on;
 
 use super::{PageListener, PageWatch, line_fields};
-use crate::Core;
 use crate::runtime::{ManualClock, Runtime};
 use crate::sync::{PageFetcher, RunOpts, Schedule, histories_refresh_on};
 use mmate_domain::policy::page_state::{
@@ -607,26 +606,6 @@ fn page_watch_and_history_sync_share_one_in_flight_request_and_refetch_after() {
 // Every ERP request goes through the queue (`Core::page`), whoever asks.
 
 use crate::test_erp::signed_in;
-
-fn watch(core: &Arc<Core>, page: PageId) -> (Arc<PageWatch>, async_channel::Receiver<PageStatus>) {
-    watch_item(core, page, "")
-}
-
-fn watch_item(
-    core: &Arc<Core>,
-    page: PageId,
-    item: &str,
-) -> (Arc<PageWatch>, async_channel::Receiver<PageStatus>) {
-    let (heard, statuses) = async_channel::unbounded();
-    let watch = core
-        .clone()
-        .page_watch("f.open".into(), page, item.into(), Arc::new(Heard(heard)));
-    (watch, statuses)
-}
-
-fn is_ready(status: &PageStatus) -> bool {
-    matches!(status, PageStatus::Ready { .. })
-}
 
 #[test]
 fn grades_watch_reads_results_envelope_and_refuses_fetch() {

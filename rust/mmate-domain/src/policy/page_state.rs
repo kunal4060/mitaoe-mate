@@ -1,6 +1,11 @@
 //! A watched page's identity and status, with no I/O: ports of Kotlin's `PageEvent.next`,
 //! `PageActivity` and `refreshTrigger`.
 
+#![allow(
+    clippy::large_enum_variant,
+    reason = "PageContent is an FFI data enum; variant shapes are the generated Kotlin API"
+)]
+
 use super::problem::Problem;
 use crate::erp_pages::{
     ErpAcademicCalendar, ErpAttendance, ErpExamSchedule, ErpFees, ErpInternalMarks, ErpNotices,

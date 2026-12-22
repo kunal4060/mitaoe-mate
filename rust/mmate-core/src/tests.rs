@@ -1,8 +1,3 @@
-#![expect(
-    clippy::disallowed_methods,
-    reason = "tests read the session back to check it"
-)]
-
 use std::collections::HashMap;
 
 use page_client::types::AttendanceData;

@@ -55,7 +55,7 @@ fun GradesPage() {
     when (gradesDataSource(account.demo, account.username)) {
         GradesDataSource.DemoBundle -> GradesScreen(demoGrades, isDemo = true)
         GradesDataSource.Bridge -> {
-            val page = rememberPage<ErpResults>(PageId.Grades)
+            val page = rememberPage<ErpResults>(PageId.GRADES)
             PageScaffold(
                 page.state,
                 { page.refresh("pull") },

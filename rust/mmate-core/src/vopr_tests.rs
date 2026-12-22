@@ -217,7 +217,6 @@ struct NetState {
     session_seq: u64,
     active_user: String,
     present_captcha: bool,
-    attendance_override: Option<String>,
     recorded: Vec<RecordedHttp>,
 }
 
@@ -230,7 +229,6 @@ impl Default for NetState {
             session_seq: 0,
             active_user: SIM_USER.to_owned(),
             present_captcha: false,
-            attendance_override: None,
             recorded: Vec::new(),
         }
     }
@@ -263,10 +261,6 @@ impl SimNetPort {
 
     fn set_present_captcha(&self, on: bool) {
         lock(&self.state).present_captcha = on;
-    }
-
-    fn set_attendance_override(&self, html: Option<String>) {
-        lock(&self.state).attendance_override = html;
     }
 
     fn clear_faults(&self) {
@@ -599,14 +593,7 @@ impl NetPort for SimNetPort {
             }
             "/erp/academics/common/StudentTimeTable" => (200, SEMESTERS_HTML.as_bytes().to_vec()),
             "/erp/processViewTimeTable" => (200, TIMETABLE_HTML.as_bytes().to_vec()),
-            "/erp/processViewStudentAttendance" => (
-                200,
-                st.attendance_override
-                    .as_deref()
-                    .unwrap_or(ATTENDANCE_HTML)
-                    .as_bytes()
-                    .to_vec(),
-            ),
+            "/erp/processViewStudentAttendance" => (200, ATTENDANCE_HTML.as_bytes().to_vec()),
             "/erp/examinations/doStudentMarkView" => (200, MARKS_HTML.as_bytes().to_vec()),
             "/erp/getDateForSemesterPreview" => (200, CALENDAR_MONTHS_HTML.as_bytes().to_vec()),
             "/erp/processViewCalendar" => (200, CALENDAR_MONTH_HTML.as_bytes().to_vec()),

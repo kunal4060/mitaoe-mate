@@ -28,7 +28,7 @@ fun FeesPage() {
         FeesScreen(demoFees)
         return
     }
-    val page = rememberPage<ErpFees>(PageId.Fees)
+    val page = rememberPage<ErpFees>(PageId.FEES)
     PageScaffold(
         page.state,
         { page.refresh("pull") },

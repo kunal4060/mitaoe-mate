@@ -52,7 +52,7 @@ fun ProfilePage() {
     when (profileDataSource(account.demo, account.username)) {
         ProfileDataSource.DemoBundle -> ProfileScreen(demoProfile, isDemo = true)
         ProfileDataSource.Bridge -> {
-            val page = rememberPage<ErpProfile>(PageId.Profile)
+            val page = rememberPage<ErpProfile>(PageId.PROFILE)
             PageScaffold(
                 page.state,
                 { page.refresh("pull") },

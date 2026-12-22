@@ -118,6 +118,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use erp_analytics::records::{Semester, Semesters};
 use mmate_domain::client_config::page_scope;
 use mmate_domain::foundations::secret::SecretString;
+#[cfg(all(test, feature = "remote-server"))]
 use mmate_domain::policy::page_state::PageId;
 use mmate_domain::policy::problem::CoreError;
 use mmate_domain::policy::queue::RunKey;
@@ -1494,8 +1495,12 @@ impl Core {
             .is_ok_and(|current| Arc::ptr_eq(&current, slot))
     }
 
+    // Test-only: no production caller remains; the frozen remote-server backup tests
+    // still drive a fetch through this semester-cache path, so the fetch family
+    // compiles only for them.
     /// Page `spec` of the selected semester, fetched and cached at `file` (by default the
     /// spec's) under that semester.
+    #[cfg(all(test, feature = "remote-server"))]
     async fn fetch<T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static>(
         &self,
         spec: &'static PageSpec<T>,
@@ -1507,6 +1512,7 @@ impl Core {
 
     /// [`Core::fetch`] queued under `key` (a page's own [`RunKey`]) when given, else under
     /// [`Core::request_key`].
+    #[cfg(all(test, feature = "remote-server"))]
     async fn fetch_as<T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static>(
         &self,
         key: Option<RunKey>,
@@ -1523,6 +1529,7 @@ impl Core {
 
     /// Page `spec` of `semester` (empty: the selected one), fetched and cached under it. One
     /// not selected queues under `page`'s key for it, the key its page watch waits on.
+    #[cfg(all(test, feature = "remote-server"))]
     async fn fetch_in<T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static>(
         &self,
         page: PageId,
@@ -1684,7 +1691,8 @@ impl Core {
         Box::pin(self.schedule.flight.request(key, &flow, make)).await
     }
 
-    /// The queue key of a request: its page's when it has a [`PageId`] (the key a page watch
+    /// The queue key of a request: its page's when it has a
+    /// [`PageId`](mmate_domain::policy::page_state::PageId) (the key a page watch
     /// or sync fetches it under), else the spec's own.
     fn request_key(
         &self,

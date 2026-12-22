@@ -74,10 +74,6 @@ impl Fixture {
     fn page(&self, file: &str, value: &Value) {
         self.core.write(&format!("{PAGES}/AP2/{file}"), value);
     }
-
-    fn shared(&self, file: &str, value: &Value) {
-        self.core.write(&format!("{PAGES}/{file}"), value);
-    }
 }
 
 impl Drop for Fixture {

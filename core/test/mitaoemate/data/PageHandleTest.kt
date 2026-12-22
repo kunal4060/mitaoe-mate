@@ -99,7 +99,7 @@ class PageHandleTest {
     fun `page cache evicts the least recently used entry past the cap`() {
         PageMemoryCache.clear()
         try {
-            fun key(item: String) = PageCacheKey(PageId.Attendance, item, "sem-1", "student-a")
+            fun key(item: String) = PageCacheKey(PageId.ATTENDANCE, item, "sem-1", "student-a")
             for (i in 0 until 12) PageMemoryCache.put(key("i$i"), "d$i", 1L)
             // Touching i0 makes i1 the eldest; the 13th put evicts i1 only.
             assertEquals("d0", PageMemoryCache.get(key("i0"))?.data)
@@ -130,8 +130,8 @@ class PageHandleTest {
         // the next student (same page/item/semester) must not read it back.
         PageMemoryCache.clear()
         try {
-            val departed = PageCacheKey(PageId.Attendance, "", "sem-1", "student-a")
-            val next = PageCacheKey(PageId.Attendance, "", "sem-1", "student-b")
+            val departed = PageCacheKey(PageId.ATTENDANCE, "", "sem-1", "student-a")
+            val next = PageCacheKey(PageId.ATTENDANCE, "", "sem-1", "student-b")
             PageMemoryCache.put(departed, "a-data", 1L)
             assertNull(PageMemoryCache.get(next))
             assertEquals("a-data", PageMemoryCache.get(departed)?.data)
@@ -162,7 +162,7 @@ class PageHandleTest {
             assertTrue(Histories.applyArrived(Histories.generation(), emptyList()))
             // The same clear drops the page cache: a departed student's Ready
             // page must not survive sign-out in the process-local mirror.
-            val key = PageCacheKey(PageId.Attendance, "", "sem-1", "student-a")
+            val key = PageCacheKey(PageId.ATTENDANCE, "", "sem-1", "student-a")
             PageMemoryCache.put(key, "a-data", 1L)
             Histories.clear()
             assertNull(PageMemoryCache.get(key))

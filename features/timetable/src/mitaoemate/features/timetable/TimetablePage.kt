@@ -33,7 +33,7 @@ fun TimetablePage() {
     val account = AppStore.view.account
     val demoAccount = timetableDataSource(account.demo, account.username) ==
         TimetableDataSource.DemoBundle
-    val page = rememberPage<ErpTimetable>(PageId.Timetable)
+    val page = rememberPage<ErpTimetable>(PageId.TIMETABLE)
     PageScaffold(
         page.state,
         { page.refresh("pull") },

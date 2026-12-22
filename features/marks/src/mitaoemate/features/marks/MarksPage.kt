@@ -49,7 +49,7 @@ fun MarksPage() {
     when (marksDataSource(account.demo, account.username)) {
         MarksDataSource.DemoBundle -> MarksScreen(demoMarks, isDemo = true)
         MarksDataSource.Bridge -> {
-            val page = rememberPage<ErpInternalMarks>(PageId.Marks)
+            val page = rememberPage<ErpInternalMarks>(PageId.MARKS)
             PageScaffold(
                 page.state,
                 { page.refresh("pull") },

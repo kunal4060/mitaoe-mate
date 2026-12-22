@@ -50,7 +50,7 @@ fun ExamsPage() {
     when (examsDataSource(account.demo, account.username)) {
         ExamsDataSource.DemoBundle -> ExamsScreen(demoExams, isDemo = true)
         ExamsDataSource.Bridge -> {
-            val page = rememberPage<ErpExamSchedule>(PageId.Exams)
+            val page = rememberPage<ErpExamSchedule>(PageId.EXAMS)
             PageScaffold(
                 page.state,
                 { page.refresh("pull") },

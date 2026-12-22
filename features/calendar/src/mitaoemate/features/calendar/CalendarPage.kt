@@ -49,7 +49,7 @@ fun CalendarPage() {
     when (calendarDataSource(account.demo, account.username)) {
         CalendarDataSource.DemoBundle -> CalendarScreen(demoCalendar, isDemo = true)
         CalendarDataSource.Bridge -> {
-            val page = rememberPage<ErpAcademicCalendar>(PageId.Calendar)
+            val page = rememberPage<ErpAcademicCalendar>(PageId.CALENDAR)
             PageScaffold(
                 page.state,
                 { page.refresh("pull") },

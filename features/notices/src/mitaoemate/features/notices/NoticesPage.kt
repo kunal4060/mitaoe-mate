@@ -25,7 +25,7 @@ fun NoticesPage() {
         NoticesScreen(demoNotices)
         return
     }
-    val page = rememberPage<ErpNotices>(PageId.Notices)
+    val page = rememberPage<ErpNotices>(PageId.NOTICES)
     PageScaffold(
         page.state,
         { page.refresh("pull") },
@@ -44,7 +44,7 @@ fun NoticeDetailPage(item: String) {
         NoticeDetailScreen(item, demoNotices)
         return
     }
-    val page = rememberPage<ErpNotices>(PageId.Notices)
+    val page = rememberPage<ErpNotices>(PageId.NOTICES)
     PageScaffold(
         page.state,
         { page.refresh("pull") },

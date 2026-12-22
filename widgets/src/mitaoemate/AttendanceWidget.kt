@@ -68,7 +68,7 @@ object AttendanceWidget : GlanceAppWidget() {
         val courses = attendance.courses
         val insights = Settings.current.calculatedInsights
         val skips = Settings.current.effectiveSkipAdvice()
-        val ordered = attendanceWidgetOrder(courses, insights)
+        val ordered = attendanceWidgetOrder(courses)
         Log.info("widget", "attendance", f, mapOf("courses" to "${courses.size}", "insights" to "$insights"))
         ordered.map {
             // The figure is the ERP-printed percent at ERP precision
@@ -199,12 +199,11 @@ internal fun widgetUpdatedAtMs(updatedAtSeconds: Long): Long =
  * Widget order: lowest ERP-printed percent first (the widget's
  * stated job), none-held and unreported last. No at-risk ordering:
  * the threshold rule is unmeasured, so no course is ranked by a
- * verdict the app does not have. [insights] no longer changes the
- * order; it only gates the label's verdict.
+ * verdict the app does not have. The insights setting does not
+ * change the order; it only gates the label's verdict.
  */
 internal fun attendanceWidgetOrder(
     courses: List<ErpAttendanceCourse>,
-    insights: Boolean,
 ): List<ErpAttendanceCourse> =
     courses.sortedWith(
         compareBy(

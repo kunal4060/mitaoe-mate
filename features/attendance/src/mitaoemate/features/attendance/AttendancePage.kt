@@ -57,7 +57,7 @@ fun AttendancePage() {
     val account = AppStore.view.account
     val demoAccount = attendanceDataSource(account.demo, account.username) ==
         AttendanceDataSource.DemoBundle
-    val page = rememberPage<ErpAttendance>(PageId.Attendance)
+    val page = rememberPage<ErpAttendance>(PageId.ATTENDANCE)
     PageScaffold(
         page.state,
         { page.refresh("pull") },
@@ -93,7 +93,7 @@ internal fun attendanceHistoryProblem(): Problem = Problem(
  * reachable for everyone.
  */
 @Composable
-fun AttendanceDetailPage(item: String) {
+fun AttendanceDetailPage() {
     PageScaffold<AttendanceRecord>(
         PageState.Failed(attendanceHistoryProblem()),
         onRefresh = {},
