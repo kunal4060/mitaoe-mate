@@ -2,17 +2,35 @@
 //! (Kunal's decision, 22 Dec 2026: submit actions happen for real
 //! from the app; payment never does).
 //!
-//! The real form's fields were **not** captured in recon — only
-//! its menu path is known (`Academic > Attendance Management >
-//! OD Apply by Student`, docs/REAL-STRUCTURE-ANALYSIS-22DEC.md).
+//! The real form was captured 22 Dec 2026
+//! (docs/WRITE-FORM-CAPTURE-22DEC.md), at `Academic > Attendance
+//! Management > OD Apply by Student`, exactly:
+//!
+//! - `* Session` — dropdown, current session preset
+//! - `* OD / Leave Type` — dropdown: `Normal OD` | `Special OD`
+//! - `* OD Leave Type` — dropdown: `Seek Leave` | `Event/Sports` |
+//!   `Family Function/Rituals`
+//! - `* OD Event` — dropdown, **options empty at capture**
+//! - `* From Date` / `* To Date` — `dd/mm/yyyy` calendar fields
+//! - `* Reason` — text
+//! - `Upload Document` — file, not required
+//! - Buttons `Submit` | `Cancel`; no table.
+//!
+//! The capture is labels/kinds/required-ness/option labels only —
+//! no field name, option value or success wording was captured.
 //! So, exactly like the login dance ([`crate::login`]), nothing
-//! here hardcodes a field name, option, date format or success
-//! wording: the form is discovered from the served page — action,
-//! method, enctype, hidden tokens, every editable field with its
+//! here hardcodes a field name, option value or success wording:
+//! the form is discovered from the served page — action, method,
+//! enctype, hidden tokens, every editable field with its
 //! label/kind/required flag/options/prefilled value — and the app
 //! renders that discovered schema for the student to fill. The
-//! capture checklist that confirms the real form against this
-//! discovery is docs/OD-APPLY-CAPTURE-CHECKLIST.md.
+//! one captured format the app does enforce is the printed
+//! `dd/mm/yyyy` on the From/To Date text fields (a served
+//! `type="date"` field keeps the HTML-standard `yyyy-mm-dd`).
+//! `OD Event` serving no options — as captured — is an unknown
+//! required field: submission blocks loudly rather than invent
+//! an event, until the served form actually offers options
+//! (e.g. a dependent dropdown populated after OD Leave Type).
 //!
 //! Fail-closed rules, enforced by type rather than convention:
 //!
@@ -64,7 +82,7 @@ use crate::login::page_has_login_form;
 use crate::url::Origin;
 
 /// Largest OD attachment the app will send, whatever the form's
-/// own limit is (uncaptured — docs/OD-APPLY-CAPTURE-CHECKLIST.md).
+/// own limit is (the 22 Dec capture states no limit).
 /// An OD proof document is a letter/photo/scan; 5 MiB is generous
 /// for that and small enough that a mistaken video pick is refused
 /// before it leaves the phone.
@@ -339,6 +357,10 @@ enum RawElement {
         order: usize,
     },
 }
+
+/// One submit control as served, lifted out of [`RawElement`]:
+/// `(name, value, label, image, order)`.
+type RawSubmit = (Option<String>, String, Option<String>, bool, usize);
 
 /// One control as served, before radio/checkbox grouping and
 /// label resolution.
@@ -943,7 +965,7 @@ fn finalise_form(
     };
 
     let mut hidden_fields: Vec<(String, String, usize)> = Vec::new();
-    let mut submits: Vec<(Option<String>, String, Option<String>, bool, usize)> = Vec::new();
+    let mut submits: Vec<RawSubmit> = Vec::new();
     let mut raw_fields: Vec<RawField> = Vec::new();
     for element in form.elements {
         match element {
@@ -1069,13 +1091,20 @@ fn finalise_form(
             kind = OdFieldKind::Unsupported;
             required = true;
         }
-        let label = field_label.map(|text| {
-            text.trim_end_matches('*')
-                .trim()
-                .trim_end_matches(':')
-                .trim()
-                .to_string()
-        });
+        // The required asterisk may lead (`* Session`, as the
+        // 22 Dec capture prints it) or trail (`From Date *`).
+        let label = field_label
+            .map(|text| {
+                text.trim()
+                    .trim_start_matches('*')
+                    .trim()
+                    .trim_end_matches('*')
+                    .trim()
+                    .trim_end_matches(':')
+                    .trim()
+                    .to_string()
+            })
+            .filter(|text| !text.is_empty());
 
         if is_choice_input && kind != OdFieldKind::Unsupported {
             let option_value = if raw.value.is_empty() {
@@ -1174,8 +1203,17 @@ fn finalise_form(
                     .filter(|option| option.selected)
                     .map(|option| option.value.clone())
                     .collect();
+                // Browser semantics: a single-select with no
+                // `selected` option submits its first usable
+                // option — the captured Session dropdown presets
+                // the current session exactly that way. An empty
+                // placeholder value is no preset at all.
                 let prefilled = if kind == OdFieldKind::Select {
-                    chosen.first().cloned()
+                    chosen
+                        .first()
+                        .cloned()
+                        .or_else(|| usable.first().map(|option| option.value.clone()))
+                        .filter(|value| !value.is_empty())
                 } else {
                     None
                 };
@@ -1422,6 +1460,7 @@ impl OdApplyForm {
                 return Err(OdValidationError::DuplicateValue(name.clone()));
             }
         }
+        self.validate_date_range(&supplied)?;
 
         let mut parts: Vec<Part> = Vec::new();
         for (name, value, order) in &self.hidden_fields {
@@ -1465,6 +1504,40 @@ impl OdApplyForm {
             OdEnctype::Multipart => multipart_request(self.action.clone(), &parts),
         };
         Ok(request.header("Referer", self.page_url.clone()))
+    }
+
+    /// Captured From/To Date pair: To before From is refused
+    /// before anything is sent. Unparseable values are left to
+    /// the per-field format check, which names the field.
+    fn validate_date_range(
+        &self,
+        supplied: &HashMap<&str, &OdFieldValue>,
+    ) -> Result<(), OdValidationError> {
+        let effective = |role: OdDateRole| -> Option<(&OdFormField, (u32, u32, u32))> {
+            let field = self
+                .fields
+                .iter()
+                .map(|discovered| &discovered.field)
+                .find(|field| od_date_role(field) == Some(role))?;
+            let text = match supplied.get(field.name.as_str()) {
+                Some(OdFieldValue::Text(text)) => text.clone(),
+                Some(_) => return None,
+                None => field.prefilled.clone().unwrap_or_default(),
+            };
+            let parsed = match field.kind {
+                OdFieldKind::Date => parse_iso_date(text.trim()),
+                OdFieldKind::Text => parse_dd_mm_yyyy(text.trim()),
+                _ => None,
+            }?;
+            Some((field, parsed))
+        };
+        if let (Some((_, from)), Some((to_field, to))) =
+            (effective(OdDateRole::From), effective(OdDateRole::To))
+            && to < from
+        {
+            return Err(invalid(to_field, "the To Date is before the From Date"));
+        }
+        Ok(())
     }
 
     fn field_parts(
@@ -1665,11 +1738,13 @@ impl OdApplyForm {
     }
 }
 
-/// HTML-standard shape checks only — the ERP's own date format is
-/// uncaptured, so a text field's value is never reformatted or
-/// second-guessed. `type="date"` values are `yyyy-mm-dd` by the
-/// HTML standard itself, which is the one format the app may
-/// enforce without guessing ERP mechanics.
+/// HTML-standard shape checks, plus the one captured ERP format:
+/// the From/To Date fields are `dd/mm/yyyy` calendar fields
+/// (docs/WRITE-FORM-CAPTURE-22DEC.md), so a text field carrying
+/// one of those labels must hold a real `dd/mm/yyyy` date — the
+/// value is sent exactly as entered, never reformatted.
+/// `type="date"` values are `yyyy-mm-dd` by the HTML standard
+/// itself. Every other text value is never second-guessed.
 fn validate_text(field: &OdFormField, text: &str) -> Result<(), OdValidationError> {
     if field.required && text.trim().is_empty() {
         return Err(OdValidationError::MissingRequired(
@@ -1701,10 +1776,13 @@ fn validate_text(field: &OdFormField, text: &str) -> Result<(), OdValidationErro
                 !local.is_empty() && domain.contains('.') && !domain.starts_with('.')
             })
         }
+        OdFieldKind::Text if is_od_date_label(field) => parse_dd_mm_yyyy(text.trim()).is_some(),
         _ => true,
     };
     if valid {
         Ok(())
+    } else if field.kind == OdFieldKind::Text && is_od_date_label(field) {
+        Err(invalid(field, "enter the date as dd/mm/yyyy"))
     } else {
         Err(invalid(
             field,
@@ -1713,18 +1791,61 @@ fn validate_text(field: &OdFormField, text: &str) -> Result<(), OdValidationErro
     }
 }
 
-fn valid_iso_date(text: &str) -> bool {
-    let parts: Vec<&str> = text.split('-').collect();
-    if parts.len() != 3 {
-        return false;
+/// The captured From/To Date labels (asterisk already stripped at
+/// discovery), matched case/whitespace-insensitively.
+fn is_od_date_label(field: &OdFormField) -> bool {
+    matches!(
+        od_date_role(field),
+        Some(OdDateRole::From) | Some(OdDateRole::To)
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OdDateRole {
+    From,
+    To,
+}
+
+fn od_date_role(field: &OdFormField) -> Option<OdDateRole> {
+    let label = field
+        .label
+        .as_deref()?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    match label.as_str() {
+        "from date" => Some(OdDateRole::From),
+        "to date" => Some(OdDateRole::To),
+        _ => None,
     }
-    let (Some(year), Some(month), Some(day)) = (
-        parts.first().and_then(|part| part.parse::<u32>().ok()),
-        parts.get(1).and_then(|part| part.parse::<u32>().ok()),
-        parts.get(2).and_then(|part| part.parse::<u32>().ok()),
-    ) else {
-        return false;
+}
+
+/// Strict captured format: exactly `dd/mm/yyyy`, a real calendar
+/// date. Returns `(year, month, day)` for ordering.
+fn parse_dd_mm_yyyy(text: &str) -> Option<(u32, u32, u32)> {
+    let parts: Vec<&str> = text.split('/').collect();
+    let (day, month, year) = match parts.as_slice() {
+        [day, month, year]
+            if day.len() == 2
+                && month.len() == 2
+                && year.len() == 4
+                && [day, month, year]
+                    .iter()
+                    .all(|part| part.chars().all(|c| c.is_ascii_digit())) =>
+        {
+            (
+                day.parse::<u32>().ok()?,
+                month.parse::<u32>().ok()?,
+                year.parse::<u32>().ok()?,
+            )
+        }
+        _ => return None,
     };
+    valid_ymd(year, month, day).then_some((year, month, day))
+}
+
+fn valid_ymd(year: u32, month: u32, day: u32) -> bool {
     if !(1970..=2100).contains(&year) || !(1..=12).contains(&month) {
         return false;
     }
@@ -1736,6 +1857,23 @@ fn valid_iso_date(text: &str) -> bool {
         _ => 28,
     };
     (1..=days).contains(&day)
+}
+
+fn parse_iso_date(text: &str) -> Option<(u32, u32, u32)> {
+    let parts: Vec<&str> = text.split('-').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let (year, month, day) = (
+        parts.first().and_then(|part| part.parse::<u32>().ok())?,
+        parts.get(1).and_then(|part| part.parse::<u32>().ok())?,
+        parts.get(2).and_then(|part| part.parse::<u32>().ok())?,
+    );
+    valid_ymd(year, month, day).then_some((year, month, day))
+}
+
+fn valid_iso_date(text: &str) -> bool {
+    parse_iso_date(text).is_some()
 }
 
 fn valid_time(text: &str) -> bool {
@@ -2648,6 +2786,188 @@ mod tests {
             ),
             OdApplyOutcome::Unknown(OdUnknownReason::SessionExpired)
         );
+    }
+
+    /// The form exactly as captured 22 Dec 2026
+    /// (docs/WRITE-FORM-CAPTURE-22DEC.md): labels, kinds,
+    /// required flags and option labels verbatim; field names and
+    /// option values invented, because discovery must read those
+    /// from the served page. Session presets the current session
+    /// (first option, no `selected`), OD Event serves no options,
+    /// Upload Document is optional, Submit and Cancel are both
+    /// submit-type buttons.
+    const CAPTURED_FORM: &str = r#"<h3>OD Apply by Student</h3>
+    <form action="/enc-session/od-submit" method="post" enctype="multipart/form-data">
+      <input type="hidden" name="__tok" value="mock-hidden-3">
+      <label>* Session
+        <select name="x_session" required>
+          <option value="sess-cur">2026-27</option>
+          <option value="sess-prev">2025-26</option>
+        </select></label>
+      <label>* OD / Leave Type
+        <select name="x_od_type" required>
+          <option value="od-normal">Normal OD</option>
+          <option value="od-special">Special OD</option>
+        </select></label>
+      <label>* OD Leave Type
+        <select name="x_leave_type" required>
+          <option value="lt-seek">Seek Leave</option>
+          <option value="lt-event">Event/Sports</option>
+          <option value="lt-family">Family Function/Rituals</option>
+        </select></label>
+      <label>* OD Event
+        <select name="x_event" required></select></label>
+      <label>* From Date
+        <input type="text" name="x_from" placeholder="dd/mm/yyyy" required></label>
+      <label>* To Date
+        <input type="text" name="x_to" placeholder="dd/mm/yyyy" required></label>
+      <label>* Reason <input type="text" name="x_reason" required></label>
+      <label>Upload Document <input type="file" name="x_doc"></label>
+      <input type="submit" name="btnSubmit" value="Submit">
+      <input type="submit" name="btnCancel" value="Cancel">
+    </form>"#;
+
+    fn captured_values() -> Vec<(String, OdFieldValue)> {
+        vec![
+            (
+                "x_od_type".to_string(),
+                OdFieldValue::Choice("od-special".into()),
+            ),
+            (
+                "x_leave_type".to_string(),
+                OdFieldValue::Choice("lt-event".into()),
+            ),
+            (
+                "x_from".to_string(),
+                OdFieldValue::Text("09/01/2027".into()),
+            ),
+            ("x_to".to_string(), OdFieldValue::Text("10/01/2027".into())),
+            (
+                "x_reason".to_string(),
+                OdFieldValue::Text("Inter-college finals".into()),
+            ),
+        ]
+    }
+
+    #[test]
+    fn captured_form_schema_matches_capture_exactly() {
+        let form = discover(CAPTURED_FORM);
+        let schema = form.schema(3);
+        let shape: Vec<(&str, OdFieldKind, bool)> = schema
+            .fields
+            .iter()
+            .map(|field| (field.display_label(), field.kind, field.required))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("Session", OdFieldKind::Select, true),
+                ("OD / Leave Type", OdFieldKind::Select, true),
+                ("OD Leave Type", OdFieldKind::Select, true),
+                ("OD Event", OdFieldKind::Select, true),
+                ("From Date", OdFieldKind::Text, true),
+                ("To Date", OdFieldKind::Text, true),
+                ("Reason", OdFieldKind::Text, true),
+                ("Upload Document", OdFieldKind::File, false),
+            ]
+        );
+        let options = |label: &str| -> Vec<&str> {
+            schema
+                .fields
+                .iter()
+                .find(|field| field.display_label() == label)
+                .expect(label)
+                .options
+                .iter()
+                .map(|option| option.label.as_str())
+                .collect()
+        };
+        assert_eq!(options("OD / Leave Type"), ["Normal OD", "Special OD"]);
+        assert_eq!(
+            options("OD Leave Type"),
+            ["Seek Leave", "Event/Sports", "Family Function/Rituals"]
+        );
+        // Captured empty: no option is invented for OD Event.
+        assert!(options("OD Event").is_empty());
+        // Session preset: first served option, as a browser sends.
+        let session = &schema.fields[0];
+        assert_eq!(session.prefilled.as_deref(), Some("sess-cur"));
+        assert!(schema.has_attachment());
+        // Submit is the apply button; Cancel is never chosen.
+        assert_eq!(schema.submit_label.as_deref(), Some("Submit"));
+        // Empty required OD Event blocks submission loudly.
+        assert_eq!(schema.unknown_required_fields, ["OD Event"]);
+        assert!(schema.submit_blocked());
+        assert_eq!(
+            form.build_request(&OdSubmission::new(captured_values())),
+            Err(OdValidationError::UnknownRequiredFields(vec![
+                "OD Event".to_string()
+            ]))
+        );
+    }
+
+    #[test]
+    fn captured_form_builds_verbatim_once_event_options_are_served() {
+        // Same captured form, OD Event now serving options (the
+        // dependent-dropdown case): values go out exactly as
+        // served/entered, Session preset rides along unsupplied,
+        // optional Upload Document sends the empty filename part,
+        // and Cancel never appears in the body.
+        let html = CAPTURED_FORM.replace(
+            "<select name=\"x_event\" required></select>",
+            "<select name=\"x_event\" required>\
+             <option value=\"ev-1\">Mock Event One</option></select>",
+        );
+        let form = discover(&html);
+        assert!(!form.schema(1).submit_blocked());
+        let mut values = captured_values();
+        values.push(("x_event".to_string(), OdFieldValue::Choice("ev-1".into())));
+        let request = form
+            .build_request(&OdSubmission::new(values))
+            .expect("builds");
+        let body = String::from_utf8_lossy(&request.body).to_string();
+        for part in [
+            "name=\"x_session\"\r\n\r\nsess-cur",
+            "name=\"x_od_type\"\r\n\r\nod-special",
+            "name=\"x_leave_type\"\r\n\r\nlt-event",
+            "name=\"x_event\"\r\n\r\nev-1",
+            "name=\"x_from\"\r\n\r\n09/01/2027",
+            "name=\"x_to\"\r\n\r\n10/01/2027",
+            "name=\"x_reason\"\r\n\r\nInter-college finals",
+            "name=\"x_doc\"; filename=\"\"",
+            "name=\"btnSubmit\"\r\n\r\nSubmit",
+        ] {
+            assert!(body.contains(part), "{part} missing from {body}");
+        }
+        assert!(!body.contains("btnCancel"), "{body}");
+        assert!(!body.contains("Cancel"), "{body}");
+
+        // Captured dd/mm/yyyy is enforced as entered: ISO order,
+        // an impossible day, and To before From all refuse.
+        for (from, to) in [
+            ("2027-01-09", "10/01/2027"),
+            ("31/02/2027", "10/03/2027"),
+            ("9/1/2027", "10/01/2027"),
+            ("10/01/2027", "09/01/2027"),
+        ] {
+            let mut values = captured_values();
+            values.push(("x_event".to_string(), OdFieldValue::Choice("ev-1".into())));
+            for (name, value) in &mut values {
+                if name == "x_from" {
+                    *value = OdFieldValue::Text(from.into());
+                }
+                if name == "x_to" {
+                    *value = OdFieldValue::Text(to.into());
+                }
+            }
+            assert!(
+                matches!(
+                    form.build_request(&OdSubmission::new(values)),
+                    Err(OdValidationError::InvalidValue { .. })
+                ),
+                "{from}..{to} must refuse"
+            );
+        }
     }
 
     #[test]

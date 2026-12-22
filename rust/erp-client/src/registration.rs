@@ -126,8 +126,9 @@ pub enum RegistrationState {
 }
 
 /// How one option is chosen, as served.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ControlKind {
+    #[default]
     Checkbox,
     Radio,
     Select,
@@ -302,12 +303,6 @@ struct RawOption {
     row_index: Option<usize>,
 }
 
-impl Default for ControlKind {
-    fn default() -> Self {
-        Self::Checkbox
-    }
-}
-
 #[derive(Default)]
 struct RawForm {
     action: Option<String>,
@@ -419,10 +414,10 @@ pub fn discover_registration_form(
                         // the input, so assign it on close.
                         if let Some(form) = current.as_mut() {
                             for id in wrapped {
-                                if let Some(option) = form.options.get_mut(id) {
-                                    if option.label.is_none() {
-                                        option.label = Some(label.clone());
-                                    }
+                                if let Some(option) = form.options.get_mut(id)
+                                    && option.label.is_none()
+                                {
+                                    option.label = Some(label.clone());
                                 }
                             }
                         }
@@ -811,10 +806,10 @@ fn payload_pairs(form: &RegistrationForm, selection: &[usize]) -> Vec<(String, S
                 }
             }
             PayloadSlot::Option(idx) => {
-                if selection.contains(idx) {
-                    if let Some(option) = form.options.get(*idx) {
-                        pairs.push((option.field_name.clone(), option.value.clone()));
-                    }
+                if selection.contains(idx)
+                    && let Some(option) = form.options.get(*idx)
+                {
+                    pairs.push((option.field_name.clone(), option.value.clone()));
                 }
             }
             PayloadSlot::Submit => {

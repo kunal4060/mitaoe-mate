@@ -41,7 +41,7 @@ internal const val MAX_AUTO_CAPTCHA_ATTEMPTS_PER_LOGIN = 1
 
 /** Mirrors Rust `ManualReason`: why a challenge went to manual entry. None of
  * these is an error the student caused. */
-internal enum class CaptchaManualReason {
+enum class CaptchaManualReason {
     AutoDisabled,
     NotCalibrated,
     LowConfidence,
@@ -56,7 +56,7 @@ internal enum class CaptchaManualReason {
 /** Mirrors Rust `ChallengeOutcome`. [AutoFilled] is only a pre-fill the
  * student reviews/edits; it is never submitted by the solver or this UI.
  * The answer is redacted from [toString], as in Rust's `Debug`. */
-internal sealed interface CaptchaChallengeOutcome {
+sealed interface CaptchaChallengeOutcome {
     class AutoFilled(val answer: String, val confidenceMilli: Int) : CaptchaChallengeOutcome {
         override fun equals(other: Any?): Boolean =
             other is AutoFilled && answer == other.answer && confidenceMilli == other.confidenceMilli
@@ -73,7 +73,7 @@ internal sealed interface CaptchaChallengeOutcome {
 /** One fetched captcha challenge: its id (fresh per image; a refresh or a
  * wrong-captcha re-challenge carries a new id) and the image to show. Image
  * bytes stay with the gateway/Rust solver; the UI only renders. */
-internal data class CaptchaChallengeUi(
+data class CaptchaChallengeUi(
     val challengeId: Long,
     val image: ImageBitmap?,
 )
@@ -84,8 +84,15 @@ internal data class CaptchaChallengeUi(
  * budget consumed); [solve] runs the solver once for that challenge and
  * returns the pre-fill/manual decision. Neither call submits a login, and
  * neither ever receives the username or password.
+ *
+ * Public (with [CaptchaChallengeUi], [CaptchaChallengeOutcome] and
+ * [CaptchaManualReason], which its signatures expose): [LoginScreen] is the
+ * module's public entry point for the shell, so its gateway parameter type
+ * cannot be internal, and the FFI implementation will live outside this
+ * module. Everything else in this seam — gates, controller, state — stays
+ * internal.
  */
-internal interface LoginFlowGateway {
+interface LoginFlowGateway {
     suspend fun fetchChallenge(): CaptchaChallengeUi
 
     suspend fun solve(challenge: CaptchaChallengeUi): CaptchaChallengeOutcome

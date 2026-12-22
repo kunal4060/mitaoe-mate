@@ -370,10 +370,10 @@ pub fn discover_assignment_upload_form(
                 return Err(drift("form carries a password field; not an upload form"));
             }
             ("input", "submit") | ("button", "submit") | ("button", "") => {
-                if submit_field.is_none() {
-                    if let Some(name) = control.name.clone().filter(|n| valid_field_name(n)) {
-                        submit_field = Some((name, control.value.clone()));
-                    }
+                if submit_field.is_none()
+                    && let Some(name) = control.name.clone().filter(|n| valid_field_name(n))
+                {
+                    submit_field = Some((name, control.value.clone()));
                 }
             }
             ("input", "button" | "reset" | "image") => {}
@@ -569,20 +569,20 @@ fn is_payment_shaped(hint: &str) -> bool {
 /// Printed label for one control: label[for], wrapping label,
 /// aria-label, placeholder, humanised name — first that exists.
 fn control_label(form: &RawForm, control: &RawControl) -> String {
-    if !control.id.is_empty() {
-        if let Some((_, text)) = form.labels_for.iter().find(|(id, _)| id == &control.id) {
-            let label = clean_label(text);
-            if !label.is_empty() {
-                return label;
-            }
+    if !control.id.is_empty()
+        && let Some((_, text)) = form.labels_for.iter().find(|(id, _)| id == &control.id)
+    {
+        let label = clean_label(text);
+        if !label.is_empty() {
+            return label;
         }
     }
-    if let Some(name) = &control.name {
-        if let Some((_, text)) = form.wrapping_labels.iter().find(|(n, _)| n == name) {
-            let label = clean_label(text);
-            if !label.is_empty() {
-                return label;
-            }
+    if let Some(name) = &control.name
+        && let Some((_, text)) = form.wrapping_labels.iter().find(|(n, _)| n == name)
+    {
+        let label = clean_label(text);
+        if !label.is_empty() {
+            return label;
         }
     }
     for candidate in [&control.aria_label, &control.placeholder] {
@@ -858,7 +858,7 @@ fn split_sentences(text: &str) -> Vec<String> {
             if !current.trim().is_empty() {
                 sentences.push(current.trim().to_string());
             }
-            current = String::new();
+            current.clear();
         } else {
             current.push(*c);
         }
@@ -1166,12 +1166,12 @@ fn validate_file(
     if file.bytes.is_empty() {
         return Err(invalid("the chosen file is empty"));
     }
-    if let Some(printed) = form.constraints.max_bytes {
-        if file.bytes.len() > printed {
-            return Err(invalid(
-                "the chosen file is larger than the size limit printed on the ERP form",
-            ));
-        }
+    if let Some(printed) = form.constraints.max_bytes
+        && file.bytes.len() > printed
+    {
+        return Err(invalid(
+            "the chosen file is larger than the size limit printed on the ERP form",
+        ));
     }
     if file.bytes.len() > HARD_MAX_FILE_BYTES {
         return Err(invalid(
@@ -1183,12 +1183,12 @@ fn validate_file(
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase())
         .filter(|ext| !ext.is_empty() && ext.len() <= 16);
-    if let Some(ext) = &extension {
-        if HARD_DENIED_EXTENSIONS.contains(&ext.as_str()) {
-            return Err(invalid(
-                "the app never uploads executable or installer files",
-            ));
-        }
+    if let Some(ext) = &extension
+        && HARD_DENIED_EXTENSIONS.contains(&ext.as_str())
+    {
+        return Err(invalid(
+            "the app never uploads executable or installer files",
+        ));
     }
     if !form.constraints.allowed_extensions.is_empty() {
         let allowed = extension

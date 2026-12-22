@@ -74,9 +74,10 @@ phone; `ERP-MECHANICS.md` §5 option D), and any server-side solving.
 login page fetch (existing flow)
   → captcha image bytes (already fetched for display; cap 512 KiB)
   → decode to grayscale            [Kotlin shell or Rust image decode]
-  → otsu_threshold + binarize      [captcha_solver.rs, done]
-  → column_segments                [captcha_solver.rs, done]
-  → per-cell classify (template / CNN / OCR spike)   [NOT built]
+  → preprocess (Otsu + polarity)   [captcha_solver.rs, done]
+  → denoise + column_segments      [captcha_solver.rs, done, §10]
+  → per-cell classify (template built, zero templates shipped;
+    CNN / OCR spike only if capture demands it)
   → answer + confidence (per-mille, min over cells)
   → decide() policy gate           [captcha_solver.rs, done]
   → SubmitAuto (through auth::AttemptGate) OR AskManual (show image)
@@ -89,8 +90,9 @@ Known segmentation limitation, already documented in code: touching
 characters merge into one column run. If capture shows touching
 glyphs, segmentation needs the expected character count (split wide
 runs evenly) or a sequence model instead of per-cell classification.
-That choice is impossible before capture — another reason nothing
-classifier-shaped is built yet.
+That choice is impossible before capture; the template classifier
+that exists declines merged glyphs to manual rather than splitting
+them (§10.2).
 
 ## 4. Safety policy (already in code, `captcha_solver.rs`)
 
@@ -147,7 +149,7 @@ the ERP's unknown lockout policy.
 | Solver trait + `DisabledSolver` | `rust/erp-proto/src/captcha_solver.rs` | Done, no caller |
 | Confidence/attempt policy `decide()` | same | Done, pinned disabled by tests |
 | Otsu threshold, binarize, column segmentation | same | Done, synthetic-pixel tests |
-| Tests (6) | `rust/erp-proto/tests/captcha_solver_prep.rs` | Done |
+| Tests (16) | `rust/erp-proto/tests/captcha_solver_prep.rs` | Done |
 | Classifier (template/CNN/OCR) | `captcha_solver.rs` | Template classifier built, ships with **zero templates** |
 | Training/sample data | — | **None** (needs consent capture) |
 | Login-flow wiring, UI auto-fill | `login_flow.rs` + Kotlin field | Wired 22 Dec, manual fallback |
@@ -155,6 +157,7 @@ the ERP's unknown lockout policy.
 | Calibration gate | `AUTO_CAPTCHA_CALIBRATED` | **`false`** until §9 gate passes on real samples |
 | Sample format + gate tooling | `captcha_solver.rs` (§9) | Done, synthetic-tested only |
 | Calibration tests (8) | `rust/erp-proto/tests/captcha_calibration.rs` | Done |
+| Robustness tests (1 + 1 ignored diagnostic) | `rust/erp-proto/tests/captcha_robustness.rs` | Done, §10 |
 
 ## 7. Enable checklist (when Kunal says "add kar de")
 
@@ -282,3 +285,113 @@ Two deliberate properties:
 4. At ≥200 held-out: `calibrate_from_collection`, read every
    blocker, and only an eligible verdict goes to Kunal for the §7
    flip decision.
+
+## 10. Background robustness work (22 Dec 2026, 09:51 IST order)
+
+Kunal: *"app manual captcha pe chalega, auto-captcha kaam background
+chalu rakho, app mat roko."* This section is that background work.
+It touched only `captcha_solver.rs`, the `captcha_*` tests, and this
+doc. **Nothing about the shipped behaviour changed:**
+`AUTO_CAPTCHA_CALIBRATED` is still `false`, `decide()` still returns
+`AskManual` for every outcome, the shipped solver still has zero
+templates, and no real sample, login, or credential was involved.
+The app neither waits for nor depends on any of this.
+
+### 10.1 Protocol
+
+Templates train once on 6 clean canonical synthetic answers (24
+character cells, charset `ABKMXYZ0129`, 5×7 glyphs at 2×). Each
+family below is measured on **200 held-out synthetic captchas**
+(answers disjoint from training, same answer set per family,
+deterministic seeds) rendered with one distortion family: scale,
+per-glyph rotation, salt-and-pepper noise, contrast, inversion,
+stroke weight, baseline jitter, and a combined family.
+`tests/captcha_robustness.rs` prints the exact counts
+(`--nocapture`) and pins floors a little under them.
+"Submitted" = answers the confidence gate would let through
+(`decide_with_policy(true, true, …)` measured independently of the
+calibration constant, as in §5).
+
+### 10.2 What changed in the classifier
+
+1. **Polarity normalization** (`preprocess`): if the dark side of
+   the Otsu split is the majority, the render is light-on-dark and
+   binarization inverts. Before: inverted captchas were one solid
+   blob, 0/200.
+2. **Speckle denoise + pinhole fill** (`denoise_binary`, inside
+   `extract_cells`): ink components that are tiny (≤3 px) or much
+   shorter *and* smaller than the largest component are dropped;
+   background pixels with ≥7 ink neighbours become ink. Before:
+   40 salt speckles invented segments and every answer declined,
+   0/200. Noise *lines* are deliberately not removed (a line is a
+   large component; deleting large components deletes strokes) —
+   merged/touching glyphs still decline to manual.
+3. **Over-segmentation merge** (`extract_cells_expected`): when the
+   answer length is known (solver config / training label) and
+   segmentation produced too many runs (severed glyph, surviving
+   fragment), adjacent runs merge smallest-gap-first down to the
+   expected count. Under-segmentation is never split — that stays
+   a manual decline.
+4. **Area-average normalization** (`normalize_cell`): exact
+   coverage-weighted resize (ink at ≥30% box coverage) with partial
+   aspect normalization (height fills, width follows the square
+   root of the aspect change). Nearest-neighbour stretch aliased
+   off-scale glyphs below the confidence gate; full aspect
+   preservation was measured and lost (rotated bounding boxes grow
+   and shrink the glyph away from its template: rotation-15°
+   exact-match 66/200 vs 111/200 for stretch, before augmentation).
+5. **Shift-tolerant similarity**: pixel agreement maximized over
+   ±1 px shifts with a 4-per-mille-per-step penalty, computed as
+   packed-bitmask popcounts (72 per template) so thousands of
+   augmented templates still classify in milliseconds.
+6. **Training augmentation** (`train_from_labelled`): each labelled
+   cell contributes up to 17 templates — itself, ±1 px shifts,
+   1–2 px dilate/erode, ±6°/±12°/±18° rotations, 0.88×/1.12×
+   rescalings — deduplicated per cell. `TrainReport::templates`
+   counts augmented templates.
+7. **Margin-aware confidence**: confidence = winning similarity +
+   half the margin over the best different label (ambiguity cap
+   unchanged). Correct distorted cells routinely score 800–899 with
+   margins ≥60 while wrong cells score below ~850 with small
+   margins; raw agreement alone left correctly-read answers below
+   the unchanged 900 gate. This mapping is synthetic-calibrated
+   and must be re-measured on real samples at calibration time.
+
+### 10.3 Measured held-out counts (200 per family, 2,600 total)
+
+Baseline = same generator and protocol before this work
+(exact / submitted). Final per-char counts are 800/800 unless noted.
+
+| Family | Baseline exact/submitted | Final exact | Final submitted (= submitted-exact) |
+|---|---|---|---|
+| clean | 200 / 200 | 200 | 200 |
+| scale 1.2× | 200 / 0 | 200 | 58 |
+| scale 3.4× | 200 / 0 | 200 | 200 |
+| scale mixed 1.3–3.2× | 200 / 73 | 200 | 171 |
+| rotation ±8°/glyph | 189 / 28 | 200 | 151 |
+| rotation ±15°/glyph | 124 / 1 | 184 (783/800 chars) | 21 |
+| salt 40 + pepper 40 | 0 / 0 | 189 (770/800) | 70 |
+| heavy noise (salt 120, pepper 80, jitter ±25) | 0 / 0 | 194 (782/800) | 150 |
+| low contrast + jitter | 200 / 200 | 200 | 200 |
+| inverted (light on dark) | 0 / 0 | 200 | 200 |
+| bold stroke (+1 px dilation) | — * | 200 | 58 |
+| baseline jitter ±3, tight spacing | 200 / 200 | 200 | 200 |
+| combined scale+rotation±10°+noise+jitter | 1 / 0 | 190 (790/800) | 23 |
+
+\* The bold family's generator was corrected mid-work (glyph-space
+dilation closed glyph counters entirely — not a font weight); its
+baseline is not comparable and is not claimed.
+
+In every family, **submitted-exact equals submitted** (100%
+submitted accuracy on this synthetic set, above the 99% bar) — the
+gate lets through fewer answers than it reads correctly, which is
+the safe direction: the rest go to manual entry, costing nothing.
+
+Honest limits, unchanged: this is one synthetic font/charset.
+Rotation ±15° and the combined family still mostly fall back to
+manual (submitted 21/200 and 23/200) — acceptable while manual is
+the shipped flow, and exactly what real labelled samples (which
+contain the ERP's actual distortion distribution, trained with the
+same augmentation) are needed to judge. None of these numbers is
+ERP accuracy, and none of them moves the §9 gate: a synthetic
+collection still blocks on provenance alone.

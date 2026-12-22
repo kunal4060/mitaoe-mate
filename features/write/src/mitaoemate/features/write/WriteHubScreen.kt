@@ -33,20 +33,29 @@ import mitaoemate.ui.Space
 import mitaoemate.ui.StatusChip
 
 /**
- * Write-action hub: every ERP submit action the app will offer,
- * listed honestly while none can be used yet.
+ * Write-action hub: the ERP submit actions this account's menu
+ * actually carries, listed honestly while none can be used yet.
  *
- * Each row is disabled with its form-capture-pending state — the
- * ERP form behind it has not been captured, so the app neither
- * opens a guessed form nor offers a submit that cannot work.
- * Payment actions are not listed at all (see [writeActionCatalog]):
- * payment never happens in the app. When an action's form capture
- * and Rust/FFI wiring land, its row binds to that action's seam
- * and the shared confirmation-summary pattern; until then this
- * screen has no tap target, no form and no submit path.
+ * Menu-visibility gating ([visibleWriteActions]): [menuPaths] is
+ * the account's discovered ERP menu as full verbatim paths; an
+ * action absent from it is hidden, never an assumed form, and
+ * `null` (menu not discovered yet) lists nothing. Each listed row
+ * is disabled with its capture state — captured, half-captured,
+ * blank-bodied or capture-pending (docs/
+ * WRITE-FORM-CAPTURE-22DEC.md) — so the app neither opens a
+ * guessed form nor offers a submit that cannot work. Payment
+ * actions are not listed at all (see [writeActionCatalog]):
+ * payment never happens in the app. When an action's Rust/FFI
+ * wiring lands, its row binds to that action's seam and the
+ * shared confirmation-summary pattern; until then this screen
+ * has no tap target, no form and no submit path.
  */
 @Composable
-fun WriteHubScreen(catalog: List<WriteAction> = writeActionCatalog) {
+fun WriteHubScreen(
+    menuPaths: Collection<String>? = null,
+    catalog: List<WriteAction> = writeActionCatalog,
+) {
+    val visible = visibleWriteActions(menuPaths, catalog)
     val tones = AppTheme.tones
     LazyColumn(
         Modifier.fillMaxSize().testTag("write.hub_list"),
@@ -65,7 +74,20 @@ fun WriteHubScreen(catalog: List<WriteAction> = writeActionCatalog) {
                 title = "Form capture pending",
             )
         }
-        writeActionsByGroup(catalog).forEach { (group, actions) ->
+        if (visible.isEmpty()) {
+            item("write.hub_menu_empty") {
+                Callout(
+                    icon = Lucide.Info,
+                    tone = tones.warning,
+                    text = WRITE_HUB_MENU_EMPTY_NOTE,
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("write.hub_menu_empty"),
+                    title = WRITE_HUB_MENU_EMPTY_TITLE,
+                )
+            }
+        }
+        writeActionsByGroup(visible).forEach { (group, actions) ->
             item("write.group.${group.name}") {
                 ListGroup(group.title) {
                     actions.forEach { action ->
@@ -74,8 +96,8 @@ fun WriteHubScreen(catalog: List<WriteAction> = writeActionCatalog) {
                             tag = "write.action.${action.id}",
                             icon = writeActionIcon(action.id),
                             supporting = action.stateNote,
-                            // Capture pending: no open, no submit,
-                            // demo or real account alike.
+                            // Capture state pending/wiring pending:
+                            // no open, no submit, demo or real alike.
                             enabled = action.canOpen,
                             onClick = null,
                             trailing = {

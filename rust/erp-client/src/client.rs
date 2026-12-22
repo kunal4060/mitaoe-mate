@@ -161,7 +161,7 @@ fn looks_like_raster_image(bytes: &[u8]) -> bool {
         || bytes.starts_with(b"\x89PNG\r\n\x1a\n") // PNG
         || bytes.starts_with(b"GIF87a")
         || bytes.starts_with(b"GIF89a")
-        || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()))
 }
 
 /// A fetched captcha challenge awaiting the student. The image is
@@ -1040,17 +1040,17 @@ impl<T: Transport> ErpClient<T> {
         // Raster ID-photo types only: SVG is script-bearing and never
         // an avatar. A missing/generic type still has to pass the
         // magic-byte sniff below.
-        if let Some(kind) = &content_type {
-            if !matches!(
+        if let Some(kind) = &content_type
+            && !matches!(
                 kind.as_str(),
                 "image/jpeg"
                     | "image/png"
                     | "image/webp"
                     | "image/gif"
                     | "application/octet-stream"
-            ) {
-                return Ok(None);
-            }
+            )
+        {
+            return Ok(None);
         }
         if !looks_like_raster_image(&response.body) {
             return Ok(None);

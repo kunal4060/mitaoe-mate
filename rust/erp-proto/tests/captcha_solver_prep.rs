@@ -8,11 +8,11 @@
 use erp_proto::captcha_solver::{
     AUTO_CAPTCHA_CALIBRATED, AUTO_CAPTCHA_ENABLED, CaptchaDecision, CaptchaImage, CaptchaSolver,
     CellClassifier, ColumnSegment, DisabledSolver, EvalReport, GrayImage,
-    MAX_AUTO_ATTEMPTS_PER_LOGIN, MIN_CALIBRATION_SAMPLES, MIN_CONFIDENCE_MILLI,
-    MIN_EXACT_MATCH_MILLI, MIN_SUBMITTED_ACCURACY_MILLI, SolveOutcome, SolverConfig, Template,
-    TemplateCaptchaSolver, TemplateClassifier, binarize, column_segments, decide,
-    decide_with_policy, evaluate_solver, extract_cells, meets_enable_bar, otsu_threshold,
-    preprocess,
+    MAX_AUTO_ATTEMPTS_PER_LOGIN, MAX_TEMPLATES_PER_CELL, MIN_CALIBRATION_SAMPLES,
+    MIN_CONFIDENCE_MILLI, MIN_EXACT_MATCH_MILLI, MIN_SUBMITTED_ACCURACY_MILLI, SolveOutcome,
+    SolverConfig, Template, TemplateCaptchaSolver, TemplateClassifier, binarize, column_segments,
+    decide, decide_with_policy, denoise_binary, evaluate_solver, extract_cells,
+    extract_cells_expected, meets_enable_bar, otsu_threshold, preprocess,
 };
 
 // ---------------------------------------------------------------------
@@ -122,7 +122,10 @@ fn trained_solver() -> TemplateCaptchaSolver {
     let (classifier, report) = TemplateClassifier::train_from_labelled(&samples);
     assert_eq!(report.used_samples, samples.len());
     assert_eq!(report.skipped_samples, 0);
-    assert_eq!(report.templates, 24);
+    // 24 character cells, each contributing its augmentations
+    // (deduplicated per cell, so at most the per-cell maximum).
+    assert!(report.templates > 24);
+    assert!(report.templates <= 24 * MAX_TEMPLATES_PER_CELL);
     TemplateCaptchaSolver::new(
         classifier,
         SolverConfig {
@@ -465,4 +468,75 @@ fn column_segments_finds_character_runs() {
     assert!(column_segments(&[255; 12], 6, 2).is_empty());
     assert!(column_segments(&[0; 5], 6, 2).is_empty());
     assert!(column_segments(&[], 0, 0).is_empty());
+}
+
+// ---------------------------------------------------------------------
+// Robustness primitives (22 Dec 2026 background work, prep doc §10):
+// polarity, speckle denoise, over-segmentation merge. Family-level
+// held-out counts live in tests/captcha_robustness.rs.
+// ---------------------------------------------------------------------
+
+#[test]
+fn preprocess_normalizes_inverted_polarity() {
+    // Light ink (235) on dark background (25): ink must still come
+    // out as 0 and background as 255, not one solid ink blob.
+    let mut gray = vec![25u8; 100];
+    gray[44..46].copy_from_slice(&[235, 235]);
+    let binary = preprocess(&gray, 10, 10).expect("preprocess");
+    assert_eq!(binary.iter().filter(|&&p| p == 0).count(), 2);
+    assert_eq!(binary[44], 0);
+    // Normal polarity is unchanged.
+    let mut gray = vec![240u8; 100];
+    gray[44..46].copy_from_slice(&[30, 30]);
+    let binary = preprocess(&gray, 10, 10).expect("preprocess");
+    assert_eq!(binary.iter().filter(|&&p| p == 0).count(), 2);
+    assert_eq!(binary[44], 0);
+}
+
+#[test]
+fn denoise_removes_speckles_and_fills_pinholes() {
+    // 20x10: a solid 6x8 glyph block at x=2..8 with a 1px hole,
+    // plus isolated speckles far away.
+    let (w, h) = (20u32, 10u32);
+    let mut binary = vec![255u8; (w * h) as usize];
+    for y in 1..9 {
+        for x in 2..8 {
+            binary[(y * w + x) as usize] = 0;
+        }
+    }
+    binary[(5 * w + 5) as usize] = 255; // pinhole inside the block
+    binary[19] = 0; // speckle at (19, 0)
+    binary[(9 * w + 15) as usize] = 0; // speckle
+    binary[(9 * w + 16) as usize] = 0; // speckle pair
+    let cleaned = denoise_binary(&binary, w, h);
+    assert_eq!(cleaned[(5 * w + 5) as usize], 0, "pinhole filled");
+    assert_eq!(cleaned[19], 255, "speckle removed");
+    assert_eq!(cleaned[(9 * w + 15) as usize], 255, "speckle removed");
+    assert_eq!(cleaned[(9 * w + 16) as usize], 255, "speckle removed");
+    // The glyph block itself is untouched.
+    assert_eq!(cleaned[(w + 2) as usize], 0);
+    assert_eq!(cleaned[(8 * w + 7) as usize], 0);
+    // Shape mismatch returns the input unchanged.
+    assert_eq!(denoise_binary(&[0u8; 5], 10, 10), vec![0u8; 5]);
+}
+
+#[test]
+fn extract_cells_expected_merges_severed_glyph_fragments() {
+    // Two glyph blocks, the first severed by a blank column into two
+    // runs: 3 segments for a 2-character answer. With the expected
+    // count, the closest pair (the severed fragments) merges.
+    let (w, h) = (30u32, 10u32);
+    let mut binary = vec![255u8; (w * h) as usize];
+    for y in 1..9 {
+        for x in [2, 3, 5, 6, 20, 21, 22, 23] {
+            binary[(y * w + x) as usize] = 0;
+        }
+    }
+    assert_eq!(extract_cells(&binary, w, h).len(), 3);
+    assert_eq!(extract_cells_expected(&binary, w, h, Some(2)).len(), 2);
+    // Without an expected count nothing is merged or guessed.
+    assert_eq!(extract_cells_expected(&binary, w, h, None).len(), 3);
+    // Under-segmentation is never split: asking for more cells than
+    // segments returns the segments there are.
+    assert_eq!(extract_cells_expected(&binary, w, h, Some(5)).len(), 3);
 }

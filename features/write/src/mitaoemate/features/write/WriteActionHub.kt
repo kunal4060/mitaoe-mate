@@ -14,12 +14,24 @@ package mitaoemate.features.write
  * `docs/*-WRITE*.md` capture docs). This file invents no form
  * field, option or wording for any action.
  *
- * Every action is [WriteActionAvailability.FormCapturePending]:
- * no form has been captured from the real ERP yet, so nothing here
- * can be opened, filled or submitted — demo or real account alike.
- * Enabling an action means adding a new availability state after
- * its form capture and FFI wiring land, never flipping a boolean
- * on this catalog.
+ * Capture states are the 22 Dec 2026 capture
+ * (docs/WRITE-FORM-CAPTURE-22DEC.md), mirroring the Rust
+ * `WRITE_REGISTRY`: OD Apply captured whole (OD Event options
+ * empty), Feedback Submission half-captured, Student Course
+ * Registration and Grievance blank-bodied — pending, with the
+ * reason — and the rest uncaptured. Nothing here can be opened,
+ * filled or submitted yet — demo or real account alike. Enabling
+ * an action means adding a new availability state after its FFI
+ * wiring lands, never flipping a boolean on this catalog.
+ *
+ * Menu-visibility gating: the ERP menu varies by account/role —
+ * that capture's account had no Hostel Leave Apply, Assignment
+ * Upload, Apply for Bonafide Certificate or Student Elective
+ * Registration in its menu. An action is listed only when this
+ * account's discovered menu actually carries it
+ * ([visibleWriteActions]); absent from the menu means hidden,
+ * never an assumed form, and no discovered menu yet means
+ * nothing is listed.
  *
  * Payment actions are absent entirely, not disabled: there is no
  * catalog entry a payment label could bind to, and
@@ -28,7 +40,7 @@ package mitaoemate.features.write
  * Fees stay read-only display in the fees feature.
  */
 
-/** Why a write action cannot be used yet. Only one state exists. */
+/** Why a write action cannot be used yet. */
 sealed interface WriteActionAvailability {
     /**
      * The ERP form behind this action has not been captured, so the
@@ -36,6 +48,22 @@ sealed interface WriteActionAvailability {
      * submit it. The honest student-facing state.
      */
     data object FormCapturePending : WriteActionAvailability
+
+    /**
+     * Form captured (labels/kinds/required/option labels), app
+     * wiring still pending: listed honestly, still not openable
+     * or submittable from the hub.
+     */
+    data class FormCaptured(val note: String) : WriteActionAvailability
+
+    /** Capture started but the form could not be read whole. */
+    data class HalfCaptured(val reason: String) : WriteActionAvailability
+
+    /** The page served header/sidebar only, body blank. */
+    data class BlankBody(val reason: String) : WriteActionAvailability
+
+    /** Pending = listed honestly, never openable/submittable. */
+    val isPending: Boolean get() = this !is FormCaptured
 }
 
 /** Hub grouping, in display order. */
@@ -68,8 +96,17 @@ data class WriteAction(
     /** Nothing in the hub submits; there is no submit path to reach. */
     val canSubmit: Boolean get() = false
 
+    /** Full verbatim menu path: the menu-visibility gate key. */
+    val menuPathKey: String get() = "$menuPath > $menuLabel"
+
     /** Short state chip on the hub row. */
-    val stateLabel: String get() = WRITE_CAPTURE_PENDING_CHIP
+    val stateLabel: String
+        get() = when (availability) {
+            WriteActionAvailability.FormCapturePending -> WRITE_CAPTURE_PENDING_CHIP
+            is WriteActionAvailability.FormCaptured -> WRITE_FORM_CAPTURED_CHIP
+            is WriteActionAvailability.HalfCaptured -> WRITE_HALF_CAPTURED_CHIP
+            is WriteActionAvailability.BlankBody -> WRITE_BLANK_BODY_CHIP
+        }
 
     /** Honest row supporting line: where it lives, why it is off. */
     val stateNote: String
@@ -77,7 +114,13 @@ data class WriteAction(
             // The verbatim menu label rides along only when the title
             // is not already that label (grievance: "Transaction").
             val where = if (menuLabel == title) menuPath else "$menuPath > $menuLabel"
-            return "$where — $WRITE_CAPTURE_PENDING_NOTE"
+            val why = when (val state = availability) {
+                WriteActionAvailability.FormCapturePending -> WRITE_CAPTURE_PENDING_NOTE
+                is WriteActionAvailability.FormCaptured -> state.note
+                is WriteActionAvailability.HalfCaptured -> state.reason
+                is WriteActionAvailability.BlankBody -> state.reason
+            }
+            return "$where — $why"
         }
 }
 
@@ -86,10 +129,19 @@ const val WRITE_CAPTURE_PENDING_CHIP = "Capture pending"
 const val WRITE_CAPTURE_PENDING_NOTE =
     "form capture pending — this ERP form hasn't been captured yet, " +
         "so it can't be filled or submitted from the app."
+const val WRITE_FORM_CAPTURED_CHIP = "Form captured"
+const val WRITE_HALF_CAPTURED_CHIP = "Half-captured"
+const val WRITE_BLANK_BODY_CHIP = "Blank page"
 const val WRITE_HUB_INTRO =
     "These ERP forms will be submittable from the app once each form is " +
         "captured and verified. Until then every action stays disabled — " +
-        "nothing here can be opened or submitted, and no form is guessed."
+        "nothing here can be opened or submitted, and no form is guessed. " +
+        "Only actions in your account's ERP menu are listed."
+const val WRITE_HUB_MENU_EMPTY_TITLE = "Nothing in your ERP menu yet"
+const val WRITE_HUB_MENU_EMPTY_NOTE =
+    "No apply/submit action from your account's ERP menu is available " +
+        "to list. Actions your menu doesn't carry stay hidden — the app " +
+        "never guesses a form your account doesn't offer."
 const val WRITE_HUB_PAYMENT_NOTE =
     "Payment is never done in the app: fee payment stays on the ERP " +
         "portal, and no payment action is listed here."
@@ -146,6 +198,11 @@ val writeActionCatalog: List<WriteAction> = listOf(
         menuLabel = "OD Apply by Student",
         menuPath = "Academic > Attendance Management",
         group = WriteActionGroup.AttendanceAndLeave,
+        availability = WriteActionAvailability.FormCaptured(
+            "form captured 22 Dec 2026; OD Event options were empty, so " +
+                "submit stays blocked until the ERP form offers options — " +
+                "it can't be submitted from the app yet.",
+        ),
     ),
     WriteAction(
         id = "hostel-leave-apply",
@@ -160,6 +217,11 @@ val writeActionCatalog: List<WriteAction> = listOf(
         menuLabel = "Feedback Submission",
         menuPath = "Academic > FeedBack",
         group = WriteActionGroup.FeedbackAndGrievance,
+        availability = WriteActionAvailability.HalfCaptured(
+            "half-captured 22 Dec 2026 — only the identity labels and an " +
+                "empty Session dropdown could be read, so it stays pending " +
+                "and can't be filled or submitted from the app.",
+        ),
     ),
     WriteAction(
         id = "student-course-feedback",
@@ -174,6 +236,11 @@ val writeActionCatalog: List<WriteAction> = listOf(
         menuLabel = "Transaction",
         menuPath = "Administration > Grievance Redressal",
         group = WriteActionGroup.FeedbackAndGrievance,
+        availability = WriteActionAvailability.BlankBody(
+            "blank body 22 Dec 2026 — the Grievance page served " +
+                "header/sidebar only, so it stays pending and can't be " +
+                "filled or submitted from the app.",
+        ),
     ),
     WriteAction(
         id = "bonafide",
@@ -230,6 +297,11 @@ val writeActionCatalog: List<WriteAction> = listOf(
         menuLabel = "Student Course Registration",
         menuPath = "Academic > Student Related",
         group = WriteActionGroup.Registration,
+        availability = WriteActionAvailability.BlankBody(
+            "blank body 22 Dec 2026 — the Course Registration page served " +
+                "header/sidebar only, even after reload, so it stays " +
+                "pending and can't be filled or submitted from the app.",
+        ),
     ),
     WriteAction(
         id = "improvement-exam-registration",
@@ -248,6 +320,34 @@ val writeActionCatalog: List<WriteAction> = listOf(
         "write hub ids must be unique"
     }
 }
+
+/**
+ * Menu-visibility gate: the actions this account's discovered ERP
+ * menu actually carries, in catalog order. [menuPaths] are full
+ * verbatim menu paths (`"Academic > Student Related > Hostel
+ * Leave Apply"` — [WriteAction.menuPathKey]); matching ignores
+ * case and extra whitespace, but a bare label never matches, so a
+ * generic label like grievance's "Transaction" cannot leak in
+ * from another section. `null` (menu not discovered yet — demo,
+ * signed out, still loading) lists nothing: an action the menu
+ * doesn't carry is hidden, never an assumed form. Mirrors the
+ * Rust `visible_write_registry`.
+ */
+fun visibleWriteActions(
+    menuPaths: Collection<String>?,
+    catalog: List<WriteAction> = writeActionCatalog,
+): List<WriteAction> {
+    if (menuPaths == null) return emptyList()
+    val present = menuPaths.map(::normaliseMenuPath).toSet()
+    return catalog.filter { normaliseMenuPath(it.menuPathKey) in present }
+}
+
+private fun normaliseMenuPath(path: String): String =
+    path.lowercase()
+        .split(">")
+        .joinToString(" > ") { segment ->
+            segment.trim().replace(Regex("\\s+"), " ")
+        }
 
 /** Catalog grouped for display: group order, catalog order inside. */
 fun writeActionsByGroup(

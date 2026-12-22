@@ -42,13 +42,26 @@
 //!   (login-form bounce / 401 / 403 → `SessionExpired`, menu map
 //!   discarded, caches untouched).
 //! - **OD Apply submit** ([`od_apply`]): the one user-confirmed
-//!   write. The form is discovered as served (fields were not
-//!   captured in recon, so none is hardcoded), values map only
-//!   onto discovered fields, an unknown required field blocks
-//!   submission loudly, one confirmation = one POST through
+//!   write. The form was captured 22 Dec 2026
+//!   (docs/WRITE-FORM-CAPTURE-22DEC.md: Session preset, OD/Leave
+//!   Type, OD Leave Type, OD Event with empty options, From/To
+//!   Date `dd/mm/yyyy`, Reason, optional Upload Document,
+//!   Submit/Cancel) and is still discovered as served — no field
+//!   name or option value is hardcoded — values map only onto
+//!   discovered fields, an unknown required field (OD Event
+//!   serving no options, as captured) blocks submission loudly,
+//!   one confirmation = one POST through
 //!   [`od_apply::OdSubmitGate`], unknown success wording =
 //!   unknown outcome with no auto-retry, attachments capped by
 //!   size/type. Payment is never involved.
+//! - **Menu-visibility gating** ([`write::WRITE_REGISTRY`]): a
+//!   write action is offered only when this account's discovered
+//!   menu actually carries it — the 22 Dec account's menu lacked
+//!   Hostel Leave Apply, Assignment Upload, Apply for Bonafide
+//!   Certificate and Student Elective Registration, so those stay
+//!   hidden there, never an assumed form. Feedback Submission is
+//!   half-captured and Student Course Registration / Grievance
+//!   served a blank body: both stay pending, with the reason.
 //! - **Write actions** ([`write`]): bonafide, document upload,
 //!   scholarship (apply + registration) and branch change as
 //!   real submits — form discovered as served, one confirmation

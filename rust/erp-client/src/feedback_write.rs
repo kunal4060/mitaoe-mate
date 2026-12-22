@@ -682,13 +682,13 @@ fn collect_forms(html: &str) -> Vec<RawForm> {
                         if let Some(control) = form.controls.get_mut(idx) {
                             control.value.push_str(text);
                         }
-                    } else if let Some(idx) = pending_following {
-                        if let Some(control) = form.controls.get_mut(idx) {
-                            if !control.following_text.is_empty() && !collapsed.is_empty() {
-                                control.following_text.push(' ');
-                            }
-                            control.following_text.push_str(&collapsed);
+                    } else if let Some(idx) = pending_following
+                        && let Some(control) = form.controls.get_mut(idx)
+                    {
+                        if !control.following_text.is_empty() && !collapsed.is_empty() {
+                            control.following_text.push(' ');
                         }
+                        control.following_text.push_str(&collapsed);
                     }
                 }
                 if !collapsed.is_empty() && open_option.is_none() {
@@ -797,9 +797,9 @@ fn role_for(label: &str, kind: FeedbackFieldKind) -> FeedbackFieldRole {
         FeedbackFieldRole::Course
     } else if has(&["faculty", "teacher"]) {
         FeedbackFieldRole::Faculty
-    } else if has(&["remark", "comment", "suggestion"]) {
-        FeedbackFieldRole::Remarks
-    } else if kind == FeedbackFieldKind::Text && has(&["feedback"]) {
+    } else if has(&["remark", "comment", "suggestion"])
+        || (kind == FeedbackFieldKind::Text && has(&["feedback"]))
+    {
         FeedbackFieldRole::Remarks
     } else {
         FeedbackFieldRole::Question

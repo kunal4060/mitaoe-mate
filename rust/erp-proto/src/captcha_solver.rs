@@ -29,15 +29,28 @@
 //!   reviews/edits the pre-filled answer and taps sign-in themselves.
 //!   No retry loop, no challenge-farming, no silent submission.
 //!
+//! Kunal's follow-up the same day (09:51 IST): the app ships on
+//! manual captcha and auto-captcha work continues in the background
+//! without blocking it. The §10 robustness work is that background
+//! work; it changes no constant and no decision — manual entry is
+//! still the only flow that can submit.
+//!
 //! What is here (all pure, no I/O, no network):
 //! - the [`CaptchaSolver`] trait + [`decide`]/[`decide_with_policy`]
 //!   policy gate;
 //! - the classifier pipeline that trains/calibrates the moment samples
-//!   exist: grayscale → [`otsu_threshold`] → [`binarize`] →
-//!   [`column_segments`] → [`normalize_cell`] → [`TemplateClassifier`]
-//!   (nearest-template per cell, confidence = minimum over cells),
-//!   trained from labelled whole-captcha samples via
-//!   [`TemplateClassifier::train_from_labelled`];
+//!   exist: grayscale → [`preprocess`] (Otsu + polarity normalization)
+//!   → [`denoise_binary`] (speckle removal, pinhole fill) →
+//!   [`column_segments`] (+ over-segmentation merge when the answer
+//!   length is known) → [`normalize_cell`] (area-average, partial
+//!   aspect normalization) → [`TemplateClassifier`]
+//!   (nearest-template per cell with ±1 px shift tolerance,
+//!   confidence = minimum over cells of similarity + half the
+//!   runner-up margin), trained with deterministic augmentation from
+//!   labelled whole-captcha samples via
+//!   [`TemplateClassifier::train_from_labelled`]. Robustness of this
+//!   pipeline on held-out synthetic noise/rotation/scale families is
+//!   measured in prep doc §10 — synthetic only, never ERP accuracy;
 //! - the evaluation harness ([`evaluate_solver`], [`meets_enable_bar`])
 //!   implementing the prep doc's measurement protocol;
 //! - calibration tooling ([`SampleCollection`], [`calibration_gate`],
@@ -115,6 +128,12 @@ pub const MAX_DECODED_PIXELS: usize = 1_048_576;
 /// confidence is capped below [`MIN_CONFIDENCE_MILLI`] — the student
 /// types it instead of the app guessing between two glyphs.
 pub const AMBIGUITY_MARGIN_MILLI: u32 = 20;
+
+/// Most templates one labelled character cell contributes in
+/// [`TemplateClassifier::train_from_labelled`]: the cell itself plus
+/// its deterministic augmentations (shifts, dilate/erode, rotations,
+/// rescalings), before per-cell deduplication.
+pub const MAX_TEMPLATES_PER_CELL: usize = 17;
 
 /// A captcha image handed to a solver. Bytes stay with the caller; the
 /// solver only ever sees pixels the login flow already fetched for
@@ -356,6 +375,16 @@ pub fn binarize(gray: &[u8], threshold: u8) -> Vec<u8> {
 /// Grayscale → binarized (ink = 0), or `None` when the shape is wrong,
 /// over the decoded cap, or the image is uniform (no ink/background
 /// separation exists — a blank or solid image is not a captcha).
+///
+/// Polarity is normalized: a captcha's background is the majority
+/// class, so if the dark side of the Otsu split covers more than half
+/// the image the render must be light ink on a dark background and
+/// the binarization is inverted. Without this an inverted captcha
+/// binarizes to one solid ink blob with no segmentable characters.
+/// (A hypothetical captcha whose glyphs genuinely cover >50% of the
+/// strip would be misread as inverted; glyph coverage that high
+/// leaves no background to segment against anyway, and the
+/// expected-length/charset checks decline it to manual.)
 pub fn preprocess(gray: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     let expected = (width as usize).checked_mul(height as usize)?;
     if width == 0 || height == 0 || gray.len() != expected || expected > MAX_DECODED_PIXELS {
@@ -367,7 +396,131 @@ pub fn preprocess(gray: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
         return None;
     }
     let threshold = otsu_threshold(gray)?;
-    Some(binarize(gray, threshold))
+    let dark = gray.iter().filter(|&&p| p <= threshold).count();
+    if dark * 2 > gray.len() {
+        // Light ink on dark background: ink is the bright minority.
+        Some(
+            gray.iter()
+                .map(|&p| if p > threshold { 0 } else { 255 })
+                .collect(),
+        )
+    } else {
+        Some(binarize(gray, threshold))
+    }
+}
+
+/// Remove speckle noise from a binarized image (ink = 0) and fill
+/// pinholes, so salt noise cannot invent character segments and
+/// pepper noise cannot sever glyph strokes:
+///
+/// - an ink connected component (8-connectivity) is dropped when it
+///   is tiny in absolute terms (≤3 px), or when it is much shorter
+///   than the tallest component (<¼ of its height) *and* much
+///   smaller than the largest (<⅛ of its area) — the shape of a
+///   speckle cluster next to real glyphs. A separated glyph fragment
+///   (e.g. a punched-off crossbar) keeps most of a glyph's area and
+///   survives; a detached dot (the dot of an `i`) is dropped, which
+///   the remaining stem still classifies from.
+/// - a background pixel with ≥7 ink neighbours (of 8) becomes ink,
+///   closing single-pixel holes punched inside strokes.
+///
+/// Shape mismatch returns the input unchanged. Pure and
+/// deterministic; applied by [`extract_cells`] so training and
+/// solving always see the same cleaned image. It deliberately does
+/// not try to remove noise *lines* through the text — a line is a
+/// large component, and guessing which large components are not
+/// glyphs is how real strokes get deleted; touching/merged glyphs
+/// still decline to manual via the expected-length check.
+pub fn denoise_binary(binary: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || binary.len() != w.saturating_mul(h) {
+        return binary.to_vec();
+    }
+    let ink = |x: usize, y: usize| binary.get(y * w + x) == Some(&0);
+    // Connected components of ink, 8-connectivity.
+    let mut component_of = vec![usize::MAX; w * h];
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    for start in 0..w * h {
+        if binary.get(start) != Some(&0) || component_of.get(start) != Some(&usize::MAX) {
+            continue;
+        }
+        let id = components.len();
+        let mut stack = vec![start];
+        if let Some(slot) = component_of.get_mut(start) {
+            *slot = id;
+        }
+        let mut members = Vec::new();
+        while let Some(idx) = stack.pop() {
+            members.push(idx);
+            let (x, y) = (idx % w, idx / w);
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                    if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                        continue;
+                    }
+                    let nidx = ny as usize * w + nx as usize;
+                    if binary.get(nidx) == Some(&0) && component_of.get(nidx) == Some(&usize::MAX) {
+                        if let Some(slot) = component_of.get_mut(nidx) {
+                            *slot = id;
+                        }
+                        stack.push(nidx);
+                    }
+                }
+            }
+        }
+        components.push(members);
+    }
+    if components.is_empty() {
+        return binary.to_vec();
+    }
+    let stats: Vec<(usize, usize)> = components
+        .iter()
+        .map(|members| {
+            let min_y = members.iter().map(|i| i / w).min().unwrap_or(0);
+            let max_y = members.iter().map(|i| i / w).max().unwrap_or(0);
+            (members.len(), max_y - min_y + 1)
+        })
+        .collect();
+    let max_area = stats.iter().map(|s| s.0).max().unwrap_or(0);
+    let max_height = stats.iter().map(|s| s.1).max().unwrap_or(0);
+    let mut out = binary.to_vec();
+    for (members, &(area, comp_height)) in components.iter().zip(&stats) {
+        let speckle = area <= 3 || (comp_height * 4 < max_height && area * 8 < max_area);
+        if speckle {
+            for &idx in members {
+                if let Some(slot) = out.get_mut(idx) {
+                    *slot = 255;
+                }
+            }
+        }
+    }
+    // Pinhole fill, judged on the speckle-cleaned snapshot.
+    let snapshot = out.clone();
+    let snap_ink = |x: i32, y: i32| {
+        x >= 0
+            && y >= 0
+            && x < w as i32
+            && y < h as i32
+            && snapshot.get(y as usize * w + x as usize) == Some(&0)
+    };
+    for y in 0..h {
+        for x in 0..w {
+            if ink(x, y) || out.get(y * w + x) == Some(&0) {
+                continue;
+            }
+            let neighbours = (-1i32..=1)
+                .flat_map(|dy| (-1i32..=1).map(move |dx| (dx, dy)))
+                .filter(|&(dx, dy)| (dx, dy) != (0, 0) && snap_ink(x as i32 + dx, y as i32 + dy))
+                .count();
+            if neighbours >= 7
+                && let Some(slot) = out.get_mut(y * w + x)
+            {
+                *slot = 0;
+            }
+        }
+    }
+    out
 }
 
 /// One vertical slice of a binarized image: a run of columns that
@@ -434,8 +587,24 @@ impl BinaryCell {
 }
 
 /// Crop one segment out of a binarized image, trim blank rows, and
-/// resize nearest-neighbour to template size. `None` when the segment
-/// holds no ink or the shape is wrong.
+/// resize to template size. `None` when the segment holds no ink or
+/// the shape is wrong.
+///
+/// The resize uses exact area-average sampling — a template pixel
+/// becomes ink when ≥30% of its source box is ink — with partial
+/// aspect normalization: height always fills the template, width
+/// follows the square root of the aspect-ratio change (centred,
+/// background padding). The earlier nearest-neighbour stretch
+/// aliased badly off the training scale: a correctly-read glyph at
+/// 1.2× or 3.4× scored below the confidence gate on sampling
+/// artefacts alone. Full aspect preservation was measured too and
+/// lost: a rotated glyph's bounding box grows, so fit-inside
+/// shrinks the glyph itself away from its template. The square-root
+/// compromise keeps some width discrimination (a narrow `1` stays
+/// narrower than an `M`) without letting bounding-box growth shrink
+/// rotated glyphs. Training and solving share this function, so
+/// templates and challenge cells always live in the same normalized
+/// space. (Measured comparison: prep doc §10.)
 pub fn normalize_cell(
     binary: &[u8],
     width: u32,
@@ -463,15 +632,38 @@ pub fn normalize_cell(
         }
     }
     let y0 = y0?;
-    let (src_w, src_h) = (x1 - x0 + 1, y1 - y0 + 1);
+    let (src_w, src_h) = ((x1 - x0 + 1) as f64, (y1 - y0 + 1) as f64);
     let (dst_w, dst_h) = (TEMPLATE_WIDTH as usize, TEMPLATE_HEIGHT as usize);
+    let aspect_ratio = (src_w / src_h) / (dst_w as f64 / dst_h as f64);
+    let out_w = ((dst_w as f64 * aspect_ratio.sqrt()).round() as usize).clamp(1, dst_w);
+    let out_h = dst_h;
+    let (off_x, off_y) = ((dst_w - out_w) / 2, (dst_h - out_h) / 2);
     let mut pixels = vec![255u8; dst_w * dst_h];
-    for dy in 0..dst_h {
-        let sy = y0 + dy * src_h / dst_h;
-        for dx in 0..dst_w {
-            let sx = x0 + dx * src_w / dst_w;
-            if ink_at(sx, sy)
-                && let Some(slot) = pixels.get_mut(dy * dst_w + dx)
+    for dy in 0..out_h {
+        // Source box this template row covers, in image coordinates.
+        let box_y0 = y0 as f64 + dy as f64 * src_h / out_h as f64;
+        let box_y1 = y0 as f64 + (dy + 1) as f64 * src_h / out_h as f64;
+        for dx in 0..out_w {
+            let box_x0 = x0 as f64 + dx as f64 * src_w / out_w as f64;
+            let box_x1 = x0 as f64 + (dx + 1) as f64 * src_w / out_w as f64;
+            // Exact ink coverage of the box (overlap-area weighted).
+            let mut ink_area = 0.0f64;
+            let mut sy = box_y0.floor() as usize;
+            while (sy as f64) < box_y1 {
+                let overlap_y = (box_y1.min(sy as f64 + 1.0) - box_y0.max(sy as f64)).max(0.0);
+                let mut sx = box_x0.floor() as usize;
+                while (sx as f64) < box_x1 {
+                    let overlap_x = (box_x1.min(sx as f64 + 1.0) - box_x0.max(sx as f64)).max(0.0);
+                    if ink_at(sx, sy) {
+                        ink_area += overlap_x * overlap_y;
+                    }
+                    sx += 1;
+                }
+                sy += 1;
+            }
+            let coverage = ink_area / ((box_x1 - box_x0) * (box_y1 - box_y0));
+            if coverage >= 0.30
+                && let Some(slot) = pixels.get_mut((off_y + dy) * dst_w + off_x + dx)
             {
                 *slot = 0;
             }
@@ -480,12 +672,60 @@ pub fn normalize_cell(
     Some(BinaryCell { pixels })
 }
 
-/// Segment + normalize every character cell in a binarized image,
-/// left to right. Empty when nothing segmentable is present.
+/// Denoise ([`denoise_binary`]), then segment + normalize every
+/// character cell in a binarized image, left to right. Empty when
+/// nothing segmentable is present.
 pub fn extract_cells(binary: &[u8], width: u32, height: u32) -> Vec<BinaryCell> {
-    column_segments(binary, width, height)
+    extract_cells_expected(binary, width, height, None)
+}
+
+/// [`extract_cells`] with the expected character count, when known
+/// (solver config, or a training label's length). Over-segmentation
+/// — a glyph severed by pepper noise or a thin rotated stroke into
+/// two column runs, or a surviving noise fragment — is repaired by
+/// repeatedly merging the adjacent pair with the smallest blank gap
+/// until the count matches: fragments of one glyph sit closer to
+/// each other than to the next glyph. Under-segmentation (touching
+/// glyphs merged into one run) is deliberately NOT repaired by
+/// splitting: where one glyph ends inside a merged blob is a guess,
+/// and the solver declines those to manual instead.
+pub fn extract_cells_expected(
+    binary: &[u8],
+    width: u32,
+    height: u32,
+    expected: Option<usize>,
+) -> Vec<BinaryCell> {
+    let cleaned = denoise_binary(binary, width, height);
+    let mut segments = column_segments(&cleaned, width, height);
+    if let Some(expected) = expected {
+        while segments.len() > expected && segments.len() >= 2 {
+            // Adjacent pair with the smallest blank gap between runs.
+            let mut merge_at = 0usize;
+            let mut smallest_gap = u32::MAX;
+            for (i, pair) in segments.windows(2).enumerate() {
+                let (Some(left), Some(right)) = (pair.first(), pair.get(1)) else {
+                    continue;
+                };
+                let gap = right.x_start.saturating_sub(left.x_end).saturating_sub(1);
+                if gap < smallest_gap {
+                    smallest_gap = gap;
+                    merge_at = i;
+                }
+            }
+            let (Some(left), Some(right)) = (segments.get(merge_at), segments.get(merge_at + 1))
+            else {
+                break;
+            };
+            let merged = ColumnSegment {
+                x_start: left.x_start,
+                x_end: right.x_end,
+            };
+            segments.splice(merge_at..=merge_at + 1, [merged]);
+        }
+    }
+    segments
         .into_iter()
-        .filter_map(|segment| normalize_cell(binary, width, height, segment))
+        .filter_map(|segment| normalize_cell(&cleaned, width, height, segment))
         .collect()
 }
 
@@ -510,8 +750,9 @@ pub struct TrainReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClassifiedCell {
     pub label: char,
-    /// Per-mille similarity to the winning template, capped below
-    /// [`MIN_CONFIDENCE_MILLI`] when a different label is within
+    /// Per-mille confidence: winning similarity plus half the margin
+    /// over the best different label, capped below
+    /// [`MIN_CONFIDENCE_MILLI`] when that margin is within
     /// [`AMBIGUITY_MARGIN_MILLI`] (ambiguous glyph).
     pub confidence_milli: u32,
     /// Best similarity among templates of a different label, if any.
@@ -536,11 +777,32 @@ pub trait CellClassifier {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TemplateClassifier {
     templates: Vec<Template>,
+    /// Packed ink bitmasks per template (see [`pack_cell`]), one
+    /// packing per vertical shift (−1, 0, +1), parallel to
+    /// `templates`. Cached at construction so the shift-tolerant
+    /// similarity in `classify` is 72 popcounts instead of per-pixel
+    /// compares — with augmented templates a calibrated classifier
+    /// holds thousands of exemplars and must still classify in
+    /// milliseconds.
+    template_rows: Vec<[PackedCell; 3]>,
 }
 
 impl TemplateClassifier {
     pub fn new(templates: Vec<Template>) -> Self {
-        Self { templates }
+        let template_rows = templates
+            .iter()
+            .map(|t| {
+                [
+                    pack_cell(&t.cell, -1),
+                    pack_cell(&t.cell, 0),
+                    pack_cell(&t.cell, 1),
+                ]
+            })
+            .collect();
+        Self {
+            templates,
+            template_rows,
+        }
     }
 
     pub fn template_count(&self) -> usize {
@@ -553,9 +815,22 @@ impl TemplateClassifier {
 
     /// Train from labelled whole-captcha samples `(image, answer)` —
     /// the calibration path once consented capture exists. A sample
-    /// contributes one template per character only when its segment
-    /// count equals the answer length; otherwise it is skipped and
-    /// counted in the report.
+    /// contributes templates only when its segment count equals the
+    /// answer length; otherwise it is skipped and counted in the
+    /// report.
+    ///
+    /// Each character cell contributes up to
+    /// [`MAX_TEMPLATES_PER_CELL`] templates: itself plus deterministic
+    /// augmentations (±1 px shifts, one/two-pixel dilate/erode for
+    /// stroke weight and pepper/salt damage, ±6°/±12°/±18°
+    /// rotations, 0.88×/1.12×
+    /// rescalings), deduplicated per cell. Real labelled samples will
+    /// already vary, but a calibration set is small and the next
+    /// challenge's rotation/scale/noise draw is not in it; measured
+    /// on held-out synthetic families (prep doc §10) augmentation is
+    /// what moves rotated/noisy/bold glyphs from "read correctly but
+    /// below the confidence gate" to submittable, without touching
+    /// the gate. `TrainReport::templates` counts augmented templates.
     pub fn train_from_labelled(samples: &[(GrayImage, String)]) -> (Self, TrainReport) {
         let mut templates = Vec::new();
         let mut used = 0usize;
@@ -563,7 +838,14 @@ impl TemplateClassifier {
         for (image, answer) in samples {
             let labels: Vec<char> = answer.chars().collect();
             let cells = preprocess(image.pixels(), image.width(), image.height())
-                .map(|binary| extract_cells(&binary, image.width(), image.height()))
+                .map(|binary| {
+                    extract_cells_expected(
+                        &binary,
+                        image.width(),
+                        image.height(),
+                        Some(labels.len()),
+                    )
+                })
                 .unwrap_or_default();
             if labels.is_empty() || cells.len() != labels.len() {
                 skipped += 1;
@@ -571,7 +853,12 @@ impl TemplateClassifier {
             }
             used += 1;
             for (label, cell) in labels.into_iter().zip(cells) {
-                templates.push(Template { label, cell });
+                for variant in augmented_cells(&cell) {
+                    templates.push(Template {
+                        label,
+                        cell: variant,
+                    });
+                }
             }
         }
         let report = TrainReport {
@@ -579,40 +866,223 @@ impl TemplateClassifier {
             skipped_samples: skipped,
             templates: templates.len(),
         };
-        (Self { templates }, report)
+        (Self::new(templates), report)
     }
 }
 
-fn similarity_milli(a: &[u8], b: &[u8]) -> u32 {
-    if a.is_empty() || a.len() != b.len() {
-        return 0;
+/// Pixel-agreement similarity (per-mille) between two normalized
+/// cells, maximized over ±1 px shifts of `b` with a small penalty
+/// per shift step. A glyph rendered a pixel off the training grid —
+/// different scale, slight rotation, baseline jitter — is the same
+/// glyph, but exact-position agreement scores it as if strokes had
+/// moved to different places; the shift search prices a 1 px
+/// registration error at a few per-mille instead of a whole stroke
+/// width. The penalty keeps an exact registration strictly better
+/// than a shifted one, so confidence still distinguishes them, and
+/// the ambiguity margin in `classify` is judged on the same
+/// shift-tolerant scores for winner and runner-up alike.
+/// Deterministic augmentations of one normalized cell for training
+/// (see [`TemplateClassifier::train_from_labelled`]). Variants that
+/// come out empty, solid, or identical to one already produced for
+/// this cell are dropped — an eroded thin glyph that vanishes must
+/// not become a blank template that matches every faint cell.
+fn augmented_cells(cell: &BinaryCell) -> Vec<BinaryCell> {
+    let (w, h) = (TEMPLATE_WIDTH as i32, TEMPLATE_HEIGHT as i32);
+    let ink = |pixels: &[u8], x: i32, y: i32| {
+        x >= 0 && y >= 0 && x < w && y < h && pixels.get((y * w + x) as usize) == Some(&0)
+    };
+    let build = |f: &dyn Fn(i32, i32) -> bool| {
+        let mut pixels = vec![255u8; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                if f(x, y)
+                    && let Some(slot) = pixels.get_mut((y * w + x) as usize)
+                {
+                    *slot = 0;
+                }
+            }
+        }
+        BinaryCell { pixels }
+    };
+    let src = cell.pixels();
+    let (cx, cy) = ((w - 1) as f64 / 2.0, (h - 1) as f64 / 2.0);
+    let mut variants = vec![cell.clone()];
+    // ±1 px shifts (registration).
+    for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        variants.push(build(&|x, y| ink(src, x - dx, y - dy)));
     }
-    let matches = a.iter().zip(b.iter()).filter(|(x, y)| x == y).count();
-    u32::try_from(matches.saturating_mul(1000) / a.len()).unwrap_or(1000)
+    // Dilate / erode by one and two pixels, 4-neighbourhood (stroke
+    // weight, salt-thickened and pepper-thinned glyphs). Two-pixel
+    // variants matter: a bold render's normalized stroke is roughly
+    // twice the training stroke, which one dilation does not reach.
+    let dilate = |pixels: &[u8]| {
+        build(&|x, y| {
+            ink(pixels, x, y)
+                || ink(pixels, x - 1, y)
+                || ink(pixels, x + 1, y)
+                || ink(pixels, x, y - 1)
+                || ink(pixels, x, y + 1)
+        })
+    };
+    let erode = |pixels: &[u8]| {
+        build(&|x, y| {
+            ink(pixels, x, y)
+                && ink(pixels, x - 1, y)
+                && ink(pixels, x + 1, y)
+                && ink(pixels, x, y - 1)
+                && ink(pixels, x, y + 1)
+        })
+    };
+    let dilated = dilate(src);
+    let eroded = erode(src);
+    variants.push(dilate(dilated.pixels()));
+    variants.push(dilated);
+    variants.push(erode(eroded.pixels()));
+    variants.push(eroded);
+    // Rotations about the centre, nearest-neighbour inverse map.
+    for degrees in [6.0f64, -6.0, 12.0, -12.0, 18.0, -18.0] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        variants.push(build(&|x, y| {
+            let (dx, dy) = (f64::from(x) - cx, f64::from(y) - cy);
+            let sx = (dx * cos + dy * sin + cx).round() as i32;
+            let sy = (-dx * sin + dy * cos + cy).round() as i32;
+            ink(src, sx, sy)
+        }));
+    }
+    // Rescalings about the centre.
+    for factor in [0.88f64, 1.12] {
+        variants.push(build(&|x, y| {
+            let sx = ((f64::from(x) - cx) / factor + cx).round() as i32;
+            let sy = ((f64::from(y) - cy) / factor + cy).round() as i32;
+            ink(src, sx, sy)
+        }));
+    }
+    let mut kept: Vec<BinaryCell> = Vec::new();
+    for variant in variants {
+        let ink_count = variant.pixels().iter().filter(|&&p| p == 0).count();
+        if ink_count == 0 || ink_count == variant.pixels().len() {
+            continue;
+        }
+        if !kept.contains(&variant) {
+            kept.push(variant);
+        }
+    }
+    kept
+}
+
+/// A normalized cell packed for popcount similarity: 24 rows in
+/// eight `u64`s, three rows per word in 20-bit fields (16 ink bits +
+/// 4 guard bits, so a ±1 column shift never bleeds into the next
+/// row once masked with [`PACKED_FIELD_MASK`]).
+type PackedCell = [u64; 8];
+
+const PACKED_FIELD_MASK: u64 = 0xFFFF | (0xFFFF << 20) | (0xFFFF << 40);
+
+/// Pack `cell` shifted vertically by `dy` (packed row y = cell row
+/// y − dy, background outside). Cells are always
+/// [`TEMPLATE_WIDTH`] × [`TEMPLATE_HEIGHT`] by construction; a
+/// malformed cell packs as blank and therefore matches nothing
+/// well, which declines to manual.
+fn pack_cell(cell: &BinaryCell, dy: i32) -> PackedCell {
+    let mut packed = [0u64; 8];
+    for y in 0..TEMPLATE_HEIGHT as i32 {
+        let src_y = y - dy;
+        if src_y < 0 || src_y >= TEMPLATE_HEIGHT as i32 {
+            continue;
+        }
+        let mut row = 0u64;
+        for x in 0..TEMPLATE_WIDTH as usize {
+            if cell
+                .pixels()
+                .get(src_y as usize * TEMPLATE_WIDTH as usize + x)
+                == Some(&0)
+            {
+                row |= 1u64 << x;
+            }
+        }
+        let word = y as usize / 3;
+        let field = (y as usize % 3) * 20;
+        if let Some(slot) = packed.get_mut(word) {
+            *slot |= row << field;
+        }
+    }
+    packed
+}
+
+fn similarity_milli(a: &PackedCell, b_by_dy: &[PackedCell; 3]) -> u32 {
+    let total = (TEMPLATE_WIDTH * TEMPLATE_HEIGHT) as usize;
+    let mut best = 0u32;
+    for (dy_index, b) in b_by_dy.iter().enumerate() {
+        let dy = dy_index as i32 - 1;
+        for dx in -1i32..=1 {
+            let mut disagreements = 0usize;
+            for (a_word, b_word) in a.iter().zip(b.iter()) {
+                // Template pixel at (x - dx, y - dy): shifting the
+                // template by +dx moves its ink to higher columns.
+                let shifted = match dx {
+                    1 => (b_word << 1) & PACKED_FIELD_MASK,
+                    -1 => (b_word >> 1) & PACKED_FIELD_MASK,
+                    _ => *b_word,
+                };
+                disagreements += (a_word ^ shifted).count_ones() as usize;
+            }
+            let agreement =
+                u32::try_from((total - disagreements).saturating_mul(1000) / total).unwrap_or(1000);
+            let penalty = 4 * (dx.unsigned_abs() + dy.unsigned_abs());
+            best = best.max(agreement.saturating_sub(penalty));
+        }
+    }
+    best
 }
 
 impl CellClassifier for TemplateClassifier {
     fn classify(&self, cell: &BinaryCell) -> Option<ClassifiedCell> {
-        let mut best: Option<(char, u32)> = None;
-        for template in &self.templates {
-            let score = similarity_milli(cell.pixels(), template.cell.pixels());
-            if best.is_none_or(|(_, best_score)| score > best_score) {
-                best = Some((template.label, score));
+        let cell_rows = pack_cell(cell, 0);
+        // Single pass: best score per label, from which both the
+        // winner and the best different-label runner-up fall out.
+        let mut per_label: Vec<(char, u32)> = Vec::new();
+        for (template, rows) in self.templates.iter().zip(&self.template_rows) {
+            let score = similarity_milli(&cell_rows, rows);
+            match per_label
+                .iter_mut()
+                .find(|(label, _)| *label == template.label)
+            {
+                Some((_, best)) => *best = (*best).max(score),
+                None => per_label.push((template.label, score)),
             }
         }
-        let (label, score) = best?;
-        let runner_up = self
-            .templates
+        // First label wins ties (deterministic; the ambiguity cap
+        // below keeps a tied winner from ever being submitted).
+        let mut winner: Option<(char, u32)> = None;
+        for &(label, score) in &per_label {
+            if winner.is_none_or(|(_, best)| score > best) {
+                winner = Some((label, score));
+            }
+        }
+        let (label, score) = winner?;
+        let runner_up = per_label
             .iter()
-            .filter(|t| t.label != label)
-            .map(|t| similarity_milli(cell.pixels(), t.cell.pixels()))
+            .filter(|(l, _)| *l != label)
+            .map(|&(_, s)| s)
             .max();
-        let ambiguous =
-            runner_up.is_some_and(|runner| score.saturating_sub(runner) < AMBIGUITY_MARGIN_MILLI);
+        let margin = score.saturating_sub(runner_up.unwrap_or(score));
+        let ambiguous = runner_up.is_some() && margin < AMBIGUITY_MARGIN_MILLI;
+        // Confidence combines absolute agreement with the margin
+        // over the best different label. Raw agreement alone
+        // under-rates a distorted-but-unmistakable glyph: on held-out
+        // synthetic families (prep doc §10) correct cells routinely
+        // score 800–899 with margins ≥60, while wrong cells score
+        // below ~850 with small margins. `score + margin/2` lets the
+        // former cross the unchanged 900 gate and keeps the latter
+        // below it; the ambiguity cap still forces manual entry
+        // whenever two labels are genuinely close, however high the
+        // score. This mapping is synthetic-calibrated only and must
+        // be re-measured on real samples at calibration time — the
+        // gate it feeds stays shut until then.
         let confidence_milli = if ambiguous {
             score.min(MIN_CONFIDENCE_MILLI - 1)
         } else {
-            score
+            (score + margin / 2).min(1000)
         };
         Some(ClassifiedCell {
             label,
@@ -671,15 +1141,17 @@ impl<C: CellClassifier> TemplateCaptchaSolver<C> {
         let Some(binary) = preprocess(gray, width, height) else {
             return SolveOutcome::Unsupported;
         };
-        let cells = extract_cells(&binary, width, height);
+        let cells = extract_cells_expected(&binary, width, height, self.config.expected_len);
         if cells.is_empty() {
             return SolveOutcome::Unsupported;
         }
         if let Some(expected) = self.config.expected_len
             && cells.len() != expected
         {
-            // Touching glyphs merged, or noise split a glyph:
-            // guessing a split would spend credential budget.
+            // Touching glyphs merged into fewer runs than the answer
+            // length (over-segmentation is already repaired by
+            // merging): guessing a split would spend credential
+            // budget.
             return SolveOutcome::LowConfidence;
         }
         let mut answer = String::new();

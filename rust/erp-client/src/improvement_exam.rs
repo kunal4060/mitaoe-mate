@@ -641,10 +641,10 @@ pub(crate) fn discover(
                     }
                     if let Some(form) = current.as_mut() {
                         for idx in control_idxs {
-                            if let Some(control) = form.controls.get_mut(idx) {
-                                if control.wrapping_label.is_empty() {
-                                    control.wrapping_label = text.clone();
-                                }
+                            if let Some(control) = form.controls.get_mut(idx)
+                                && control.wrapping_label.is_empty()
+                            {
+                                control.wrapping_label = text.clone();
                             }
                         }
                     }
@@ -668,19 +668,18 @@ pub(crate) fn discover(
                     anchor.text.push_str(text);
                     anchor.text.push(' ');
                 }
-                if let Some(form) = current.as_mut() {
-                    if !collapsed.is_empty() {
-                        form.text.push_str(&collapsed);
-                        form.text.push(' ');
-                        if let Some(idx) = awaiting_following.take() {
-                            if let Some(control) = form.controls.get_mut(idx) {
-                                if control.following_text.is_empty() {
-                                    control.following_text = collapsed.clone();
-                                }
-                            }
-                        }
-                        last_text = collapsed;
+                if let Some(form) = current.as_mut()
+                    && !collapsed.is_empty()
+                {
+                    form.text.push_str(&collapsed);
+                    form.text.push(' ');
+                    if let Some(idx) = awaiting_following.take()
+                        && let Some(control) = form.controls.get_mut(idx)
+                        && control.following_text.is_empty()
+                    {
+                        control.following_text = collapsed.clone();
                     }
+                    last_text = collapsed;
                 }
             }
             Event::StartTag { name, .. } => {
@@ -733,16 +732,16 @@ pub(crate) fn discover(
                     }
                     "select" => {
                         finish_option(&mut open_select, &mut open_option);
-                        if let Some(old) = open_select.take() {
-                            if let Some(form) = current.as_mut() {
-                                form.controls.push(old);
-                            }
+                        if let Some(old) = open_select.take()
+                            && let Some(form) = current.as_mut()
+                        {
+                            form.controls.push(old);
                         }
                         open_select = Some(control);
-                        if let Some((_, _, idxs)) = open_label.as_mut() {
-                            if let Some(form) = current.as_ref() {
-                                idxs.push(form.controls.len());
-                            }
+                        if let Some((_, _, idxs)) = open_label.as_mut()
+                            && let Some(form) = current.as_ref()
+                        {
+                            idxs.push(form.controls.len());
                         }
                     }
                     "option" => {
@@ -756,10 +755,10 @@ pub(crate) fn discover(
                     }
                     "textarea" => {
                         open_textarea = Some(control);
-                        if let Some((_, _, idxs)) = open_label.as_mut() {
-                            if let Some(form) = current.as_ref() {
-                                idxs.push(form.controls.len());
-                            }
+                        if let Some((_, _, idxs)) = open_label.as_mut()
+                            && let Some(form) = current.as_ref()
+                        {
+                            idxs.push(form.controls.len());
                         }
                     }
                     "button" => {
@@ -793,10 +792,10 @@ pub(crate) fn discover(
                     "a" => open_anchor.take(),
                     _ => None,
                 };
-                if let Some(control) = finished {
-                    if let Some(form) = current.as_mut() {
-                        form.controls.push(control);
-                    }
+                if let Some(control) = finished
+                    && let Some(form) = current.as_mut()
+                {
+                    form.controls.push(control);
                 }
             }
         }
@@ -1063,12 +1062,11 @@ fn named(control: &RawControl) -> Result<String, ErpError> {
 }
 
 fn control_label(control: &RawControl, label_for: &HashMap<String, String>) -> Option<String> {
-    if !control.id.is_empty() {
-        if let Some(label) = label_for.get(&control.id) {
-            if !label.is_empty() {
-                return Some(label.clone());
-            }
-        }
+    if !control.id.is_empty()
+        && let Some(label) = label_for.get(&control.id)
+        && !label.is_empty()
+    {
+        return Some(label.clone());
     }
     for candidate in [
         control.wrapping_label.as_str(),
@@ -1085,12 +1083,11 @@ fn control_label(control: &RawControl, label_for: &HashMap<String, String>) -> O
 }
 
 fn option_label(control: &RawControl, label_for: &HashMap<String, String>) -> String {
-    if !control.id.is_empty() {
-        if let Some(label) = label_for.get(&control.id) {
-            if !label.is_empty() {
-                return label.clone();
-            }
-        }
+    if !control.id.is_empty()
+        && let Some(label) = label_for.get(&control.id)
+        && !label.is_empty()
+    {
+        return label.clone();
     }
     for candidate in [
         control.wrapping_label.as_str(),
@@ -1107,12 +1104,11 @@ fn option_label(control: &RawControl, label_for: &HashMap<String, String>) -> St
 }
 
 fn field_label(control: &RawControl, label_for: &HashMap<String, String>, name: &str) -> String {
-    if !control.id.is_empty() {
-        if let Some(label) = label_for.get(&control.id) {
-            if !label.is_empty() {
-                return label.clone();
-            }
-        }
+    if !control.id.is_empty()
+        && let Some(label) = label_for.get(&control.id)
+        && !label.is_empty()
+    {
+        return label.clone();
     }
     for candidate in [
         control.wrapping_label.as_str(),
@@ -1146,10 +1142,10 @@ fn group_label(control: &RawControl, label_for: &HashMap<String, String>, name: 
 /// hidden field is a fee step); hidden *values* never are
 /// (session tokens can contain any substring).
 fn payment_scan(form: &RawForm) -> Option<PaymentFlag> {
-    if let Some(action) = form.action.as_deref() {
-        if let Some(matched) = payment_signal(action) {
-            return Some(PaymentFlag::new(PaymentSignal::FormAction, matched, None));
-        }
+    if let Some(action) = form.action.as_deref()
+        && let Some(matched) = payment_signal(action)
+    {
+        return Some(PaymentFlag::new(PaymentSignal::FormAction, matched, None));
     }
     for control in &form.controls {
         let is_submitish = matches!(control.input_type.as_str(), "submit" | "button" | "reset")
@@ -1215,14 +1211,12 @@ fn payment_scan(form: &RawForm) -> Option<PaymentFlag> {
             }
         }
         // A submit/button's served value is its printed label.
-        if is_submitish {
-            if let Some(matched) = payment_signal(&control.value) {
-                return Some(PaymentFlag::new(
-                    PaymentSignal::SubmitControl,
-                    matched,
-                    Some(collapse(&control.value)),
-                ));
-            }
+        if is_submitish && let Some(matched) = payment_signal(&control.value) {
+            return Some(PaymentFlag::new(
+                PaymentSignal::SubmitControl,
+                matched,
+                Some(collapse(&control.value)),
+            ));
         }
         for option in &control.options {
             for text in [option.label.as_str(), option.value.as_str()] {
@@ -1248,10 +1242,15 @@ fn payment_scan(form: &RawForm) -> Option<PaymentFlag> {
 /// confirmation summary plus the exact POST pairs (served field
 /// order, chosen values in served option order, hidden/fixed
 /// verbatim, submit control last as a browser sends it).
+/// What [`validate_and_build`] hands back: the confirmation summary
+/// the student reads, the exact POST pairs in served order, and the
+/// digest binding the one confirmation to those pairs.
+pub(crate) type ValidatedImprovement = (ImprovementConfirmationSummary, Vec<(String, String)>, u64);
+
 pub(crate) fn validate_and_build(
     form: &InternalForm,
     selections: &[ImprovementSelection],
-) -> Result<(ImprovementConfirmationSummary, Vec<(String, String)>, u64), ErpError> {
+) -> Result<ValidatedImprovement, ErpError> {
     let invalid = |detail: String| ErpError::InvalidArgument(detail);
     let mut seen: Vec<&str> = Vec::new();
     for selection in selections {
@@ -1389,13 +1388,13 @@ pub(crate) fn validate_and_build(
                         field.name, field.label
                     )));
                 }
-                if let Some(max) = max_length {
-                    if value.chars().count() > *max {
-                        return Err(invalid(format!(
-                            "field {} exceeds the served maxlength {max}",
-                            field.name
-                        )));
-                    }
+                if let Some(max) = max_length
+                    && value.chars().count() > *max
+                {
+                    return Err(invalid(format!(
+                        "field {} exceeds the served maxlength {max}",
+                        field.name
+                    )));
                 }
                 pairs.push((field.name.clone(), value.clone()));
                 lines.push(ImprovementSummaryLine {

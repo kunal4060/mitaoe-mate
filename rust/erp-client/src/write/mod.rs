@@ -63,6 +63,23 @@
 //! form and a fresh confirmation), and only a never-sent failure
 //! is [`WriteOutcome::NotSent`].
 //!
+//! ## Menu-visibility gating + capture states
+//!
+//! [`WRITE_REGISTRY`] is the full inventory (all 14 hub actions,
+//! including the ones with their own modules) with each action's
+//! capture state from the 22 Dec 2026 capture
+//! (docs/WRITE-FORM-CAPTURE-22DEC.md): OD Apply captured,
+//! Feedback Submission half-captured, Student Course
+//! Registration and Grievance blank-bodied (pending, with the
+//! reason), the rest uncaptured. The menu varies by account/role
+//! — that capture's account had no Hostel Leave Apply, Assignment
+//! Upload, Apply for Bonafide Certificate or Student Elective
+//! Registration in its menu — so an action is offered only when
+//! the account's discovered menu carries it
+//! ([`visible_write_registry`], [`visible_write_action_seams`]).
+//! Absent from the menu means hidden, never an assumed form; no
+//! discovered menu means nothing is visible yet.
+//!
 //! ## Demo is disabled
 //!
 //! Write actions never run in demo mode: preparing with
@@ -89,6 +106,7 @@ use erp_proto::pagespec::is_excluded_menu_label;
 
 use crate::html::{Event, scan};
 use crate::login::page_has_login_form;
+use crate::menu::MenuMap;
 use crate::transport::{TransportError, TransportErrorKind};
 use crate::url::Origin;
 
@@ -163,18 +181,17 @@ impl WriteActionDescriptor {
 
 /// Byte-wise string equality usable in `const` context.
 const fn const_str_eq(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
+    let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
+    while let (Some((&a_first, a_rest)), Some((&b_first, b_rest))) =
+        (a.split_first(), b.split_first())
+    {
+        if a_first != b_first {
             return false;
         }
-        i += 1;
+        a = a_rest;
+        b = b_rest;
     }
-    true
+    a.is_empty() && b.is_empty()
 }
 
 /// Marker trait: one implementor per action, in its own module.
@@ -2071,10 +2088,8 @@ fn validate_text_format<A: WriteActionKind>(
                 return Err(violated("served as a date field (YYYY-MM-DD)"));
             }
         }
-        "email" => {
-            if !text.contains('@') {
-                return Err(violated("served as an email field"));
-            }
+        "email" if !text.contains('@') => {
+            return Err(violated("served as an email field"));
         }
         _ => {}
     }
@@ -2134,6 +2149,240 @@ pub const WRITE_ACTION_SEAMS: &[WriteActionSeam] = &[
         read_back: "re-open Apply for Branch Change and show its served status",
     },
 ];
+
+/// How far one write action's form capture got (22 Dec 2026,
+/// docs/WRITE-FORM-CAPTURE-22DEC.md). Anything but
+/// [`WriteCaptureState::FormCaptured`] is pending: the action may
+/// be listed (when the account's menu carries it) but never
+/// opened as an assumed form, filled or submitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteCaptureState {
+    /// Form captured (labels/kinds/required/option labels). The
+    /// seam still discovers the served form verbatim — capture
+    /// never becomes hardcoded field names or values.
+    FormCaptured { note: &'static str },
+    /// Capture started but the form could not be read whole.
+    HalfCaptured { reason: &'static str },
+    /// The page served header/sidebar only, body blank.
+    BlankBody { reason: &'static str },
+    /// No capture yet.
+    NotCaptured,
+}
+
+impl WriteCaptureState {
+    /// Pending = listed honestly, never openable/submittable.
+    pub fn is_pending(&self) -> bool {
+        !matches!(self, WriteCaptureState::FormCaptured { .. })
+    }
+
+    /// Why it is pending (or the capture note), for the UI.
+    pub fn reason(&self) -> Option<&'static str> {
+        match self {
+            WriteCaptureState::FormCaptured { note } => Some(note),
+            WriteCaptureState::HalfCaptured { reason }
+            | WriteCaptureState::BlankBody { reason } => Some(reason),
+            WriteCaptureState::NotCaptured => None,
+        }
+    }
+}
+
+/// One row of the full write registry: every ERP write action the
+/// app knows, its verbatim menu path, and its capture state. The
+/// five actions with a seam in this module also appear in
+/// [`WRITE_ACTION_SEAMS`]; the rest have their own modules
+/// ([`crate::od_apply`], [`crate::hostel_leave`],
+/// [`crate::assignment_upload`], [`crate::feedback_write`],
+/// [`crate::grievance`], [`crate::registration`],
+/// [`crate::improvement_exam`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteRegistryEntry {
+    pub id: &'static str,
+    pub descriptor: WriteActionDescriptor,
+    pub capture_state: WriteCaptureState,
+}
+
+impl WriteRegistryEntry {
+    /// Menu-visibility gate: offered only when this account's
+    /// discovered menu actually carries the item. The menu
+    /// varies by account/role (22 Dec 2026 capture: Hostel Leave
+    /// Apply, Assignment Upload, Apply for Bonafide Certificate
+    /// and Student Elective Registration were absent from that
+    /// account's menu) — absent means hidden, never an assumed
+    /// form. No discovered menu yet means nothing is visible.
+    pub fn visible_in(&self, menu: &MenuMap) -> bool {
+        menu.contains(
+            self.descriptor.menu_section,
+            self.descriptor.menu_subsection,
+            self.descriptor.menu_label,
+        )
+    }
+}
+
+impl WriteActionSeam {
+    /// Same menu-visibility gate as [`WriteRegistryEntry`].
+    pub fn visible_in(&self, menu: &MenuMap) -> bool {
+        menu.contains(
+            self.descriptor.menu_section,
+            self.descriptor.menu_subsection,
+            self.descriptor.menu_label,
+        )
+    }
+}
+
+const fn registry_entry(
+    id: &'static str,
+    section: &'static str,
+    subsection: &'static str,
+    label: &'static str,
+    capture_state: WriteCaptureState,
+) -> WriteRegistryEntry {
+    WriteRegistryEntry {
+        id,
+        descriptor: WriteActionDescriptor::new(id, section, subsection, label),
+        capture_state,
+    }
+}
+
+/// The full write registry, in hub display order (mirrors the
+/// `features/write` catalog ids). Capture states are the 22 Dec
+/// 2026 capture (docs/WRITE-FORM-CAPTURE-22DEC.md): OD Apply
+/// captured whole (OD Event options empty), Feedback Submission
+/// half-captured, Student Course Registration and Grievance
+/// blank-bodied, everything else uncaptured. Visibility is
+/// per-account via [`visible_write_registry`] — this list alone
+/// never offers an action.
+pub const WRITE_REGISTRY: &[WriteRegistryEntry] = &[
+    registry_entry(
+        "od-apply",
+        "Academic",
+        "Attendance Management",
+        "OD Apply by Student",
+        WriteCaptureState::FormCaptured {
+            note: "form captured 22 Dec 2026; OD Event options were empty, \
+                   so submit stays blocked until the served form offers options",
+        },
+    ),
+    registry_entry(
+        "hostel-leave-apply",
+        "Academic",
+        "Student Related",
+        "Hostel Leave Apply",
+        WriteCaptureState::NotCaptured,
+    ),
+    registry_entry(
+        "feedback-submission",
+        "Academic",
+        "FeedBack",
+        "Feedback Submission",
+        WriteCaptureState::HalfCaptured {
+            reason: "half-captured 22 Dec 2026: Student ID/Name, Session, Scheme, \
+                     Semester labels and an empty Session dropdown only; no submit \
+                     button or table before Session is selected",
+        },
+    ),
+    registry_entry(
+        "student-course-feedback",
+        "Academic",
+        "Student Related",
+        "Student Course Feedback",
+        WriteCaptureState::NotCaptured,
+    ),
+    registry_entry(
+        "grievance",
+        "Administration",
+        "Grievance Redressal",
+        "Transaction",
+        WriteCaptureState::BlankBody {
+            reason: "blank body 22 Dec 2026: Grievance Transaction served \
+                     header/sidebar only, no form to capture",
+        },
+    ),
+    registry_entry(
+        "bonafide",
+        "Academic",
+        "Student Related",
+        "Apply for Bonafide Certificate",
+        WriteCaptureState::NotCaptured,
+    ),
+    registry_entry(
+        "document-upload",
+        "Academic",
+        "Student Related",
+        "Document Upload",
+        WriteCaptureState::NotCaptured,
+    ),
+    registry_entry(
+        "assignment-upload",
+        "Academic",
+        "Student Related",
+        "Assignment Upload",
+        WriteCaptureState::NotCaptured,
+    ),
+    registry_entry(
+        "scholarship-apply",
+        "Academic",
+        "Student Related",
+        "Apply for Scholarship",
+        WriteCaptureState::NotCaptured,
+    ),
+    registry_entry(
+        "scholarship-registration",
+        "Academic",
+        "Student Related",
+        "Scholarship Registration",
+        WriteCaptureState::NotCaptured,
+    ),
+    registry_entry(
+        "branch-change",
+        "Academic",
+        "Student Related",
+        "Apply for Branch Change",
+        WriteCaptureState::NotCaptured,
+    ),
+    registry_entry(
+        "elective-registration",
+        "Academic",
+        "Student Related",
+        "Student Elective Registration",
+        WriteCaptureState::NotCaptured,
+    ),
+    registry_entry(
+        "course-registration",
+        "Academic",
+        "Student Related",
+        "Student Course Registration",
+        WriteCaptureState::BlankBody {
+            reason: "blank body 22 Dec 2026: Student Course Registration served \
+                     header/sidebar only, even after reload, no form to capture",
+        },
+    ),
+    registry_entry(
+        "improvement-exam-registration",
+        "Examination",
+        "Student Related",
+        "Improvement Exam Registration",
+        WriteCaptureState::NotCaptured,
+    ),
+];
+
+/// The write actions this account's menu actually offers, in
+/// registry order. An action absent from the discovered menu is
+/// hidden — never listed on assumption, never an assumed form.
+pub fn visible_write_registry(menu: &MenuMap) -> Vec<&'static WriteRegistryEntry> {
+    WRITE_REGISTRY
+        .iter()
+        .filter(|entry| entry.visible_in(menu))
+        .collect()
+}
+
+/// The seam rows this account's menu actually offers (e.g.
+/// bonafide is hidden on an account whose menu lacks it).
+pub fn visible_write_action_seams(menu: &MenuMap) -> Vec<&'static WriteActionSeam> {
+    WRITE_ACTION_SEAMS
+        .iter()
+        .filter(|seam| seam.visible_in(menu))
+        .collect()
+}
 
 /// Mock session + invented fixtures for the write modules' tests.
 /// No network, no real field names: every fixture field is an
@@ -2265,6 +2514,170 @@ mod tests {
         assert!(EXCLUDED_WRITE_LABELS.contains(&"Apply for Exam Fees"));
         assert!(is_excluded_menu_label("Academic", "Apply for Exam Fees"));
         assert!(!labels.contains(&"Apply for Exam Fees"));
+    }
+
+    /// Menu shaped like the 22 Dec 2026 capture account: OD,
+    /// Feedback, Course Registration and Grievance present;
+    /// Hostel Leave Apply, Assignment Upload, Apply for Bonafide
+    /// Certificate and Student Elective Registration absent.
+    fn captured_account_menu(extra_student_related: &str) -> MenuMap {
+        let html = format!(
+            r#"<html><body>
+            <div>Academic</div>
+            <div>Student Related</div>
+            <a href="/enc/student-profile-update">Student Profile Update</a>
+            <a href="/enc/course-registration">Student Course Registration</a>
+            <a href="/enc/document-upload">Document Upload</a>
+            <a href="/enc/scholarship-apply">Apply for Scholarship</a>
+            <a href="/enc/scholarship-registration">Scholarship Registration</a>
+            <a href="/enc/branch-change">Apply for Branch Change</a>
+            {extra_student_related}
+            <div>FeedBack</div>
+            <a href="/enc/feedback-submission">Feedback Submission</a>
+            <div>Attendance Management</div>
+            <a href="/enc/od-apply">OD Apply by Student</a>
+            <div>Administration</div>
+            <div>Grievance Redressal</div>
+            <a href="/enc/grievance">Transaction</a>
+            </body></html>"#
+        );
+        MenuMap::discover(&html, PAGE_URL, &Origin::erp())
+    }
+
+    #[test]
+    fn menu_gating_hides_actions_absent_from_this_account() {
+        let menu = captured_account_menu("");
+        let visible: Vec<&str> = visible_write_registry(&menu)
+            .iter()
+            .map(|entry| entry.id)
+            .collect();
+        // Present in this account's menu: listed (pending or not).
+        for id in [
+            "od-apply",
+            "feedback-submission",
+            "grievance",
+            "course-registration",
+            "document-upload",
+            "scholarship-apply",
+            "scholarship-registration",
+            "branch-change",
+        ] {
+            assert!(visible.contains(&id), "{id} in {visible:?}");
+        }
+        // Absent from this account's menu (22 Dec capture): hidden,
+        // never an assumed form.
+        for id in [
+            "hostel-leave-apply",
+            "assignment-upload",
+            "bonafide",
+            "elective-registration",
+            "student-course-feedback",
+            "improvement-exam-registration",
+        ] {
+            assert!(!visible.contains(&id), "{id} must hide in {visible:?}");
+        }
+        // The seam list gates the same way: bonafide hidden here.
+        let seams: Vec<&str> = visible_write_action_seams(&menu)
+            .iter()
+            .map(|seam| seam.descriptor.id)
+            .collect();
+        assert!(!seams.contains(&"bonafide"), "{seams:?}");
+        assert_eq!(seams.len(), 4, "{seams:?}");
+
+        // Another account whose menu does carry them: visible.
+        let menu = captured_account_menu(
+            r#"<a href="/enc/hostel-leave">Hostel Leave Apply</a>
+               <a href="/enc/assignment-upload">Assignment Upload</a>
+               <a href="/enc/bonafide">Apply for Bonafide Certificate</a>
+               <a href="/enc/elective">Student Elective Registration</a>"#,
+        );
+        let visible: Vec<&str> = visible_write_registry(&menu)
+            .iter()
+            .map(|entry| entry.id)
+            .collect();
+        for id in [
+            "hostel-leave-apply",
+            "assignment-upload",
+            "bonafide",
+            "elective-registration",
+        ] {
+            assert!(visible.contains(&id), "{id} in {visible:?}");
+        }
+        assert_eq!(visible_write_action_seams(&menu).len(), 5);
+
+        // No discovered menu yet: nothing is assumed visible.
+        assert!(visible_write_registry(&MenuMap::default()).is_empty());
+        assert!(visible_write_action_seams(&MenuMap::default()).is_empty());
+    }
+
+    #[test]
+    fn registry_capture_states_match_22dec_capture() {
+        assert_eq!(WRITE_REGISTRY.len(), 14);
+        let state = |id: &str| {
+            WRITE_REGISTRY
+                .iter()
+                .find(|entry| entry.id == id)
+                .unwrap_or_else(|| panic!("{id}"))
+                .capture_state
+        };
+        // OD captured whole; the empty OD Event options ride in
+        // the note, submit blocked at the seam, not here.
+        assert!(matches!(
+            state("od-apply"),
+            WriteCaptureState::FormCaptured { .. }
+        ));
+        assert!(!state("od-apply").is_pending());
+        assert!(
+            state("od-apply")
+                .reason()
+                .is_some_and(|note| note.contains("OD Event"))
+        );
+        // Feedback half-captured: pending, with the reason.
+        assert!(matches!(
+            state("feedback-submission"),
+            WriteCaptureState::HalfCaptured { .. }
+        ));
+        assert!(state("feedback-submission").is_pending());
+        assert!(
+            state("feedback-submission")
+                .reason()
+                .is_some_and(|reason| reason.contains("half-captured"))
+        );
+        // Blank-body pages: pending, with the reason.
+        for id in ["course-registration", "grievance"] {
+            assert!(
+                matches!(state(id), WriteCaptureState::BlankBody { .. }),
+                "{id}"
+            );
+            assert!(state(id).is_pending(), "{id}");
+            assert!(
+                state(id)
+                    .reason()
+                    .is_some_and(|reason| reason.contains("blank body")),
+                "{id}"
+            );
+        }
+        // The menu-absent four are uncaptured, not assumed.
+        for id in [
+            "hostel-leave-apply",
+            "assignment-upload",
+            "bonafide",
+            "elective-registration",
+        ] {
+            assert_eq!(state(id), WriteCaptureState::NotCaptured, "{id}");
+            assert!(state(id).is_pending(), "{id}");
+        }
+        // No payment action can enter the registry either.
+        assert!(
+            WRITE_REGISTRY
+                .iter()
+                .all(|entry| !entry.descriptor.is_payment_excluded())
+        );
+        assert!(
+            !WRITE_REGISTRY
+                .iter()
+                .any(|entry| EXCLUDED_WRITE_LABELS.contains(&entry.descriptor.menu_label))
+        );
     }
 
     #[test]

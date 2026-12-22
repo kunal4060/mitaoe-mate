@@ -331,6 +331,33 @@ impl MenuMap {
             })
     }
 
+    /// True when this account's discovered menu actually carries
+    /// the item at `section > subsection > label` — the
+    /// menu-visibility gate for features (docs/
+    /// WRITE-FORM-CAPTURE-22DEC.md: the menu varies by
+    /// account/role, so a feature whose menu item is absent is
+    /// hidden, never an assumed form). Same path matching as
+    /// [`MenuMap::resolve`] (exact path, section-only, then
+    /// unique-label fallback) but exposes no href. Payment and
+    /// heading labels are never present, by construction.
+    pub fn contains(&self, section: &str, subsection: &str, label: &str) -> bool {
+        if is_excluded_menu_label(section, label) || is_menu_heading(label) {
+            return false;
+        }
+        let label_key = normalise_label(label);
+        self.by_path.contains_key(&(
+            normalise_label(section),
+            normalise_label(subsection),
+            label_key.clone(),
+        )) || self.by_path.contains_key(&(
+            normalise_label(section),
+            String::new(),
+            label_key.clone(),
+        )) || self
+            .by_path
+            .contains_key(&(String::new(), String::new(), label_key))
+    }
+
     /// True when this page carries the signed-in menu: at least two
     /// known menu/tab labels among its anchors. One stray label
     /// (a footer link, a help page mentioning "ADMIT CARD") is not

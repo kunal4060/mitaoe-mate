@@ -7,20 +7,137 @@ import kotlin.test.assertTrue
 
 class WriteActionHubTest {
     @Test
-    fun everyActionIsCapturePendingAndCannotOpenOrSubmit() {
+    fun everyActionCannotOpenOrSubmit() {
         assertTrue(writeActionCatalog.isNotEmpty())
         for (action in writeActionCatalog) {
+            assertFalse(action.canOpen, action.id)
+            assertFalse(action.canSubmit, action.id)
+            assertTrue(action.stateNote.contains(action.menuPath), action.id)
+            assertTrue(action.stateLabel.isNotBlank(), action.id)
+        }
+    }
+
+    @Test
+    fun captureStatesMatch22DecCapture() {
+        val byId = writeActionCatalog.associateBy { it.id }
+        // OD captured whole; empty OD Event options in the note.
+        val od = byId.getValue("od-apply")
+        assertTrue(od.availability is WriteActionAvailability.FormCaptured)
+        assertFalse(od.availability.isPending)
+        assertEquals(WRITE_FORM_CAPTURED_CHIP, od.stateLabel)
+        assertTrue(od.stateNote.contains("OD Event"), od.stateNote)
+        // Feedback half-captured: pending, with the reason.
+        val feedback = byId.getValue("feedback-submission")
+        assertTrue(feedback.availability is WriteActionAvailability.HalfCaptured)
+        assertTrue(feedback.availability.isPending)
+        assertEquals(WRITE_HALF_CAPTURED_CHIP, feedback.stateLabel)
+        assertTrue(feedback.stateNote.contains("half-captured"), feedback.stateNote)
+        // Blank-body pages: pending, with the reason.
+        for (id in listOf("course-registration", "grievance")) {
+            val action = byId.getValue(id)
+            assertTrue(
+                action.availability is WriteActionAvailability.BlankBody,
+                id,
+            )
+            assertTrue(action.availability.isPending, id)
+            assertEquals(WRITE_BLANK_BODY_CHIP, action.stateLabel, id)
+            assertTrue(action.stateNote.contains("blank body"), action.stateNote)
+        }
+        // Everything else still capture-pending, including the
+        // four absent from the captured account's menu.
+        for (id in listOf(
+            "hostel-leave-apply",
+            "assignment-upload",
+            "bonafide",
+            "elective-registration",
+            "student-course-feedback",
+            "document-upload",
+            "scholarship-apply",
+            "scholarship-registration",
+            "branch-change",
+            "improvement-exam-registration",
+        )) {
+            val action = byId.getValue(id)
             assertEquals(
                 WriteActionAvailability.FormCapturePending,
                 action.availability,
-                action.id,
+                id,
             )
-            assertFalse(action.canOpen, action.id)
-            assertFalse(action.canSubmit, action.id)
-            assertEquals(WRITE_CAPTURE_PENDING_CHIP, action.stateLabel, action.id)
-            assertTrue(action.stateNote.contains("form capture pending"), action.id)
-            assertTrue(action.stateNote.contains(action.menuPath), action.id)
+            assertTrue(action.availability.isPending, id)
+            assertEquals(WRITE_CAPTURE_PENDING_CHIP, action.stateLabel, id)
+            assertTrue(
+                action.stateNote.contains("form capture pending"),
+                action.stateNote,
+            )
         }
+    }
+
+    @Test
+    fun menuGatingHidesActionsAbsentFromThisAccount() {
+        // The 22 Dec 2026 capture account's menu (write-relevant
+        // paths): OD, Feedback, Course Registration, Grievance
+        // present; Hostel Leave, Assignment Upload, Bonafide and
+        // Elective absent.
+        val capturedMenu = listOf(
+            "Academic > Attendance Management > OD Apply by Student",
+            "Academic > FeedBack > Feedback Submission",
+            "Academic > Student Related > Student Course Registration",
+            "Administration > Grievance Redressal > Transaction",
+            "Academic > Student Related > Document Upload",
+        )
+        val visible = visibleWriteActions(capturedMenu).map { it.id }
+        assertEquals(
+            listOf(
+                "od-apply",
+                "feedback-submission",
+                "grievance",
+                "document-upload",
+                "course-registration",
+            ),
+            visible,
+        )
+        for (id in listOf(
+            "hostel-leave-apply",
+            "assignment-upload",
+            "bonafide",
+            "elective-registration",
+        )) {
+            assertFalse(id in visible, id)
+        }
+        // Another account whose menu carries them: listed.
+        val fullerMenu = capturedMenu + listOf(
+            "Academic > Student Related > Hostel Leave Apply",
+            "Academic > Student Related > Assignment Upload",
+            "Academic > Student Related > Apply for Bonafide Certificate",
+            "Academic > Student Related > Student Elective Registration",
+        )
+        val fuller = visibleWriteActions(fullerMenu).map { it.id }
+        for (id in listOf(
+            "hostel-leave-apply",
+            "assignment-upload",
+            "bonafide",
+            "elective-registration",
+        )) {
+            assertTrue(id in fuller, id)
+        }
+        // No discovered menu yet: nothing assumed visible.
+        assertTrue(visibleWriteActions(null).isEmpty())
+        assertTrue(visibleWriteActions(emptyList()).isEmpty())
+        // A bare label or the wrong section never matches: the
+        // generic "Transaction" cannot leak grievance in.
+        assertTrue(visibleWriteActions(listOf("Transaction")).isEmpty())
+        assertTrue(
+            visibleWriteActions(
+                listOf("Academic > Student Related > Transaction"),
+            ).isEmpty(),
+        )
+        // Case/whitespace drift in the served menu still matches.
+        assertEquals(
+            listOf("od-apply"),
+            visibleWriteActions(
+                listOf(" academic  >  attendance management > od apply by student "),
+            ).map { it.id },
+        )
     }
 
     @Test

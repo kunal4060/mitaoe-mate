@@ -10,7 +10,7 @@
 
 use erp_proto::captcha_solver::{
     AUTO_CAPTCHA_CALIBRATED, CalibrationGateInput, CalibrationSample, CaptchaDecision, EvalReport,
-    GateBlocker, GrayImage, MIN_CALIBRATION_SAMPLES, MIN_EXACT_MATCH_MILLI,
+    GateBlocker, GrayImage, MAX_TEMPLATES_PER_CELL, MIN_CALIBRATION_SAMPLES, MIN_EXACT_MATCH_MILLI,
     MIN_SUBMITTED_ACCURACY_MILLI, SampleCollection, SampleConsent, SampleFormatError, SampleSource,
     SampleSplit, SolveOutcome, SolverConfig, calibrate_from_collection, calibration_gate, decide,
     deterministic_split, evaluate_collection_gate,
@@ -571,9 +571,11 @@ fn synthetic_200_held_out_perfect_run_is_still_not_calibration() {
             charset: Some(CHARSET.to_string()),
         },
     );
-    // Trained on the train split only (6 samples x 4 chars):
+    // Trained on the train split only (6 samples x 4 chars, each
+    // cell augmented):
     assert_eq!(train_report.used_samples, train_answers.len());
-    assert_eq!(train_report.templates, train_answers.len() * 4);
+    assert!(train_report.templates > train_answers.len() * 4);
+    assert!(train_report.templates <= train_answers.len() * 4 * MAX_TEMPLATES_PER_CELL);
     // Measured on the held-out split only, perfectly (synthetic):
     assert_eq!(eval_report.total, 200);
     assert_eq!(eval_report.exact_match, 200);
