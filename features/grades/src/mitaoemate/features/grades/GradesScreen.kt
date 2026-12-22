@@ -46,7 +46,7 @@ import mitaoemate.ui.nums
  * demo bundle only on the explicit demo account.
  */
 @Composable
-fun GradesScreen(data: GradesRecord, isDemo: Boolean) {
+internal fun GradesScreen(data: GradesRecord, isDemo: Boolean) {
     Column(Modifier.fillMaxSize()) {
         if (isDemo) {
             DemoDataLabel(

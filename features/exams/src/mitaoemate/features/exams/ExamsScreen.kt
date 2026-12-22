@@ -37,7 +37,7 @@ import mitaoemate.ui.StatusChip
  * (ImprovementExamSeam.kt).
  */
 @Composable
-fun ExamsScreen(data: ExamsRecord, isDemo: Boolean) {
+internal fun ExamsScreen(data: ExamsRecord, isDemo: Boolean) {
     val account = AppStore.view.account
     Column(Modifier.fillMaxSize()) {
         if (isDemo) {

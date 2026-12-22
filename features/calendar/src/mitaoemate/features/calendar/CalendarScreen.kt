@@ -33,7 +33,7 @@ import mitaoemate.ui.StatusChip
  * account.
  */
 @Composable
-fun CalendarScreen(data: CalendarRecord, isDemo: Boolean) {
+internal fun CalendarScreen(data: CalendarRecord, isDemo: Boolean) {
     Column(Modifier.fillMaxSize()) {
         if (isDemo) {
             DemoDataLabel(

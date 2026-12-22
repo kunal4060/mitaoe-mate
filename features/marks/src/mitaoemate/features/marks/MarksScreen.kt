@@ -43,7 +43,7 @@ import mitaoemate.ui.UpdatedFooter
  * account.
  */
 @Composable
-fun MarksScreen(data: MarksRecord, isDemo: Boolean) {
+internal fun MarksScreen(data: MarksRecord, isDemo: Boolean) {
     // Expansion is keyed to the account (the saveable-state holder
     // outlives sign-out, so unkeyed state would restore the previous
     // account's expanded course codes under the next sign-in).

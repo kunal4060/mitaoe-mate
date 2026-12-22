@@ -54,7 +54,7 @@ import mitaoemate.ui.tappable
  * absent: a field the ERP did not print draws no row.
  */
 @Composable
-fun ProfileScreen(data: ProfileRecord, isDemo: Boolean) {
+internal fun ProfileScreen(data: ProfileRecord, isDemo: Boolean) {
     // Presence counts only: never a name, PRN or enrolment value.
     LaunchedEffect(data) {
         StateRegistry.report(
