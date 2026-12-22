@@ -47,21 +47,6 @@ pub struct AttendanceData {
     pub update_time: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BiometricRecord {
-    pub serial: String,
-    pub punch_date: String,
-    pub punch_time: String,
-    pub venue: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BiometricData {
-    pub records: Vec<BiometricRecord>,
-    pub requested_date: String,
-    pub update_time: u64,
-}
-
 /// One row of the student profile: ERP's label and its value, as shown.
 /// `Debug` hides the value: a profile row can be an Aadhaar, PAN,
 /// passport or bank-account number, and a mentor row a private message.

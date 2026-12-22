@@ -2,14 +2,14 @@
 //!
 //! After a quick page fetch (the session is live and the network good), at most once every
 //! `SweepCooldown` minutes, while the app is shown and Auto Refresh is on, pages not on screen
-//! that are older than `SweepMaxAge` hours are fetched one by one (attendance, timetable, marks,
-//! exams and the semester list), then the calendar when a day old, then mismatched attendance
-//! histories one at a time. It doesn't start on a slow link, waits while anything else talks to
+//! that are older than `SweepMaxAge` hours are fetched one by one (the
+//! semester list), then the calendar when a day old. Attendance and marks
+//! ride the bridge envelope and their fetches refuse until the transport
+//! lands, so they are not candidates and no history sweep runs. It doesn't start on a slow link, waits while anything else talks to
 //! ERP plus [`QUIET_MS`], takes [`super::Flight`]'s lanes at the lowest priority and stops at the
 //! first failure, slow or dropped page so it never competes with the student.
 //! Flow `sync.stale`, log src `sync.stale`.
 
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -41,9 +41,6 @@ impl SweepCandidate {
 
     fn label(&self) -> &'static str {
         match &self.0 {
-            Some(PageId::Attendance) => "Refreshing attendance",
-            Some(PageId::Timetable) => "Refreshing timetable",
-            Some(PageId::Marks) => "Refreshing marks",
             Some(PageId::Exams) => "Refreshing exams",
             _ => "Refreshing semesters",
         }
@@ -61,13 +58,12 @@ impl SweepCandidate {
     }
 }
 
-const SWEEP_CANDIDATES: [SweepCandidate; 5] = [
-    SweepCandidate(Some(PageId::Attendance)),
-    SweepCandidate(Some(PageId::Timetable)),
-    SweepCandidate(Some(PageId::Marks)),
-    SweepCandidate(Some(PageId::Exams)),
-    SweepCandidate(None),
-];
+// Attendance, timetable, exams and marks are not candidates: they
+// ride the bridge envelope now (fees/notices pattern) and their
+// fetches refuse until the Phase F transport lands, so sweeping
+// them would stop every sweep. Re-add them when the transport can
+// fetch them.
+const SWEEP_CANDIDATES: [SweepCandidate; 1] = [SweepCandidate(None)];
 
 /// How far a sweep got: on to the next page, or stopped for a reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -438,55 +434,7 @@ async fn sweep_pages(fetcher: &Arc<dyn PageFetcher>, flow: &str, fetched: &mut u
             .calendar_if_old(fetcher, &semester, "sync", true)
             .await;
     }
-    if !fetcher
-        .schedule()
-        .flight
-        .is_shown(PageId::Attendance.name())
-    {
-        // A duplicated course key would be fetched twice in a row.
-        let mut seen_histories = HashSet::new();
-        for key in fetcher.mismatched_attendance_details(flow) {
-            if !seen_histories.insert(key.clone()) {
-                continue;
-            }
-            let id = format!("history.{key}");
-            let Some(at) = due(fetcher.as_ref(), &id, None) else {
-                continue;
-            };
-            let flight_key = fetcher.run_key(PageId::AttendanceDetail, &key);
-            let still_due = |fetcher: &dyn PageFetcher| {
-                !fetcher
-                    .schedule()
-                    .flight
-                    .is_shown(PageId::Attendance.name())
-                    && fetcher.mismatched_attendance_details(flow).contains(&key)
-            };
-            let fetcher_fetch = fetcher.clone();
-            let key_fetch = key.clone();
-            let flow_fetch = flow.to_owned();
-            let fetch = move || {
-                fetcher_fetch
-                    .fetch_page(PageId::AttendanceDetail, &key_fetch, flow_fetch)
-                    .map(|res| res.map(drop))
-                    .boxed()
-            };
-            let step = run_step(
-                fetcher,
-                flow,
-                flight_key,
-                &id,
-                "Refreshing class history",
-                at,
-                fetched,
-                &still_due,
-                fetch,
-            )
-            .await;
-            if let Step::Stop(reason) = step {
-                return Step::Stop(reason);
-            }
-        }
-    }
+    // Class histories are not swept: no bridge history record yet.
     Step::Continue
 }
 

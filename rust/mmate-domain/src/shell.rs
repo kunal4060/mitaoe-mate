@@ -1,7 +1,6 @@
-//! App shell snapshot (`ShellView`, `shell_boot`) and OTP prompt view models.
+//! App shell snapshot (`ShellView`, `shell_boot`).
 
 use std::collections::BTreeMap;
-use std::fmt;
 
 use crate::account::{AccountStatus, SemesterState};
 use crate::activity::ActivityEntry;
@@ -10,10 +9,8 @@ use crate::client_config::ClientConfigView;
 use crate::forwarding::Forwarding;
 use crate::foundations::docs::Doc;
 use crate::foundations::session_phase::AppPhase;
-use crate::gmail::GmailAccount;
 #[cfg(feature = "remote-server")]
 use crate::policy::consent::ConsentAsk;
-use crate::policy::otp_autofill::AutofillState;
 use crate::policy::settings_rows::Settings;
 use crate::policy::sync_health::SyncHealth;
 
@@ -89,67 +86,6 @@ impl FeatureFlags {
     }
 }
 
-/// The security-OTP challenge the app's sheet shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
-pub struct OtpChallenge {
-    /// The prompt's: the same while it stays open, through a resent code or a fresh sign-in.
-    pub id: u64,
-    /// ERP's text.
-    pub message: String,
-    /// When the current code was mailed (unix seconds): ERP's time for it, else when the
-    /// challenge began or the code was resent. Auto-fill takes mail from then on.
-    pub issued_at: u64,
-}
-
-/// What the OTP sheet draws.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
-pub struct OtpEntryView {
-    /// Seconds the code stays good.
-    pub remaining: u32,
-    pub submitting: bool,
-    pub resending: bool,
-    pub can_resend: bool,
-    /// A 6-digit code can be submitted now.
-    pub takes_code: bool,
-    /// ERP took a code.
-    pub done: bool,
-    /// The code expiring asks ERP for a new one by itself.
-    pub will_auto_resend: bool,
-    pub message: String,
-    pub error: Option<String>,
-    /// When the current code was mailed (unix seconds).
-    pub issued_at: u64,
-    /// Bumps on each resent code.
-    pub round: u32,
-    /// What filled in the code, or what auto-fill watches for it.
-    pub source: Option<String>,
-}
-
-/// What OTP auto-fill asks of the sheet.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
-pub enum AutofillStep {
-    /// It watches the mail: the sheet stays its pill until a code comes or the wait ends.
-    Watching,
-    /// Put `code` in the field and submit it.
-    Fill { code: String },
-    /// It stopped watching this round. `open`: nothing more will come by itself, so the sheet
-    /// opens for the student to type the code.
-    Ended { open: bool },
-}
-
-impl fmt::Debug for AutofillStep {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Watching => f.write_str("Watching"),
-            Self::Fill { .. } => f.debug_struct("Fill").field("code", &"[REDACTED]").finish(),
-            Self::Ended { open } => f.debug_struct("Ended").field("open", open).finish(),
-        }
-    }
-}
-
 /// What the shell shows of the core, as one snapshot.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
@@ -179,16 +115,10 @@ pub struct ShellView {
     /// absent from the default (local-only) build, pending D1 delete-vs-freeze.
     #[cfg(feature = "remote-server")]
     pub consent: ConsentAsk,
-    /// The OTP prompt open now.
-    pub otp: Option<OtpChallenge>,
     /// Every document in the Docs library, in saved order.
     pub docs: Vec<Doc>,
-    /// The connected Gmail BYOK account, if any.
-    pub gmail: Option<GmailAccount>,
     /// This phone's mail-forwarding address and setup state.
     pub forwarding: Forwarding,
-    /// Computed OTP auto-fill state (derived from `settings`, `forwarding` and `gmail`).
-    pub autofill: AutofillState,
     /// Optional Backup-AP secondary backup source status.
     pub backup: BackupBackup,
     /// Live Discord invite URL pushed by Convex `access:check` and cached in `access.json`.
@@ -218,11 +148,8 @@ pub fn shell_boot(settings: Settings) -> ShellView {
         unseen_changes: 0,
         #[cfg(feature = "remote-server")]
         consent: ConsentAsk::None,
-        otp: None,
         docs: Vec::new(),
-        gmail: None,
         forwarding: Forwarding::default(),
-        autofill: AutofillState::default(),
         backup: BackupBackup::default(),
         discord_url: None,
         invite_message: None,
@@ -234,7 +161,7 @@ pub fn shell_boot(settings: Settings) -> ShellView {
 }
 
 impl ShellView {
-    /// `settings`, and the sync health + auto-fill state they hold.
+    /// `settings`, and the sync health they hold.
     pub fn set_settings(&mut self, settings: Settings) {
         self.sync_health = settings.sync_health.clone();
         self.sync_paused = match &self.sync_health {
@@ -242,57 +169,24 @@ impl ShellView {
             SyncHealth::Active { .. } => None,
         };
         self.settings = settings;
-        self.refresh_autofill();
-    }
-
-    pub fn set_gmail(&mut self, gmail: Option<GmailAccount>) {
-        self.gmail = gmail;
-        self.refresh_autofill();
     }
 
     pub fn set_forwarding(&mut self, forwarding: Forwarding) {
         self.forwarding = forwarding;
-        self.refresh_autofill();
     }
 
     pub fn set_features(&mut self, features: FeatureFlags) {
         self.features = features;
-        self.refresh_autofill();
     }
 
     pub fn set_client_config(&mut self, config: ClientConfigView) {
         self.client_config = config;
-    }
-
-    fn refresh_autofill(&mut self) {
-        self.autofill = AutofillState::from_parts(
-            self.settings.otp_source,
-            self.forwarding.uses(),
-            self.gmail.as_ref(),
-            self.features.mail_forwarding,
-        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn autofill_step_debug_redacts_otp_code() {
-        let secret = "739204";
-        let step = AutofillStep::Fill {
-            code: secret.to_owned(),
-        };
-        let rendered = format!("{step:?}");
-        assert!(!rendered.contains(secret), "leaked OTP: {rendered}");
-        assert!(rendered.contains("[REDACTED]"));
-        assert_eq!(format!("{:?}", AutofillStep::Watching), "Watching");
-        assert_eq!(
-            format!("{:?}", AutofillStep::Ended { open: true }),
-            "Ended { open: true }"
-        );
-    }
 
     #[test]
     fn feature_flags_resolve_server_invite_and_kill_switch() {

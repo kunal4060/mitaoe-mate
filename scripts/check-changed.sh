@@ -715,15 +715,13 @@ if [ ${#pkgs[@]} -gt 0 ]; then
   run rust "${fmt[@]}"
   touches_any page-proto erp-analytics mmate-domain &&
     run rust cargo check --locked -p mmate-domain -p erp-analytics
-  touches_any page-proto erp-analytics page-client page-proof mmate-shared convex-client mmate-domain mmate-core erp-proto backup-proto &&
+  touches_any page-proto erp-analytics page-client mmate-shared convex-client mmate-domain mmate-core erp-proto backup-proto &&
     run rust cargo check --locked -p mmate-core --no-default-features
   touches_any page-proto mmate-shared page-client &&
     run rust cargo check --locked -p page-client --no-default-features
-  touches_any page-proto page-proof &&
-    run rust cargo check --locked -p page-proof --no-default-features
   touches_any mmate-server &&
     run rust cargo check --locked -p mmate-server --no-default-features
-  touches_any page-proto erp-analytics page-client page-proof mmate-shared convex-client mmate-domain mmate-core mmate-ffi erp-proto backup-proto &&
+  touches_any page-proto erp-analytics page-client mmate-shared convex-client mmate-domain mmate-core mmate-ffi erp-proto backup-proto &&
     run rust cargo check --locked -p mmate-ffi --no-default-features
   run rust cargo clippy --locked "${pkgs[@]}" --all-targets -- -D warnings
   run rust cargo test --locked "${pkgs[@]}"

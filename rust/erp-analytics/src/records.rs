@@ -585,5 +585,18 @@ pub fn epoch_day(date: &str) -> Option<i32> {
     i32::try_from(dates::day_number(day, month, year)).ok()
 }
 
+/// An epoch day as `Sat 10 Oct` (`EEE d MMM`), `10 Oct` (`d MMM`) or
+/// with the year (`EEE d MMM yyyy`); any other pattern reads as the first.
+pub fn format_day(day: i32, pattern: &str) -> String {
+    let (year, month, date) = dates::civil_date(i64::from(day));
+    let weekday = dates::weekday(i64::from(day)).short();
+    let month = dates::month_short(month).unwrap_or_default();
+    match pattern {
+        "d MMM" => format!("{date} {month}"),
+        "EEE d MMM yyyy" => format!("{weekday} {date} {month} {year}"),
+        _ => format!("{weekday} {date} {month}"),
+    }
+}
+
 #[cfg(test)]
 mod tests;

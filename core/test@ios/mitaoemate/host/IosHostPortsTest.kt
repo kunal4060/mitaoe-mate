@@ -418,7 +418,6 @@ class IosHostPortsTest {
         assertEquals(PlatformCleanup.entries.toList(), kinds)
         assertNull(IosCookiePort.cookie(ERP))
         IosSystemPort { error("cleanup") }.onPlatformCleanup(PlatformCleanup.STUDENT_FORGOTTEN)
-        system.openUrl("tel:100")
     }
 
     // --- HTTP ---

@@ -26,7 +26,6 @@ dependencies:
   - //features/marks: exported
   - //features/exams: exported
   - //features/fees: exported
-  - //features/coursepage: exported
   - //features/docs: exported
   - //features/grades: exported
   - //features/notices: exported

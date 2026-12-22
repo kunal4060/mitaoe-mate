@@ -16,7 +16,7 @@ use mmate_shared::base64::{Engine as _, engine::general_purpose::STANDARD};
 use tracing::warn;
 
 use crate::Core;
-use crate::events::{SecretBox, SecretError, UrlOpener};
+use crate::events::{SecretBox, SecretError};
 use crate::remote::account_proof::{ProofFrame, ProofOpened};
 #[cfg(feature = "remote-server")]
 use crate::remote::account_proof::{ProofNetwork, ProofSocket, ProofSocketOpened};
@@ -67,9 +67,8 @@ pub trait SecretPort: Send + Sync {
     fn open(&self, alias: String, sealed: Vec<u8>) -> SecretOpen;
 }
 
-/// OS integration port: browser launch, network capabilities, system trust roots, cleanup hooks.
+/// OS integration port: network capabilities, system trust roots, cleanup hooks.
 pub trait SystemPort: Send + Sync {
-    fn open_url(&self, url: String);
     fn connectivity(&self) -> ProofConnectivity;
     fn trust_roots(&self) -> Vec<Vec<u8>>;
     fn on_platform_cleanup(&self, kind: PlatformCleanup);
@@ -247,14 +246,6 @@ impl ConvexNetwork for ConvexAdapter {
 #[cfg(feature = "remote-server")]
 struct ProofAdapter {
     net: Arc<dyn NetPort>,
-    #[cfg_attr(
-        not(feature = "proof"),
-        expect(
-            dead_code,
-            reason = "only read by BurnProver when feature \"proof\" is on"
-        )
-    )]
-    system: Arc<dyn SystemPort>,
 }
 
 #[cfg(feature = "remote-server")]
@@ -277,10 +268,6 @@ impl ProofNetwork for ProofAdapter {
                 Ok(ProofSocketOpened::Refused { status, body })
             }
         }
-    }
-
-    fn trust_roots(&self) -> Vec<Vec<u8>> {
-        self.system.trust_roots()
     }
 }
 
@@ -434,25 +421,14 @@ impl SecretBox for SecretBoxAdapter {
     }
 }
 
-struct UrlAdapter(Arc<dyn SystemPort>);
-
-impl UrlOpener for UrlAdapter {
-    fn open(&self, url: String) {
-        self.0.open_url(url);
-    }
-}
-
 #[cfg(feature = "remote-server")]
 pub(crate) fn convex_network(net: Arc<dyn NetPort>, ws: Arc<WsHub>) -> Arc<dyn ConvexNetwork> {
     Arc::new(ConvexAdapter { net, ws })
 }
 
 #[cfg(feature = "remote-server")]
-pub(crate) fn proof_network(
-    net: Arc<dyn NetPort>,
-    system: Arc<dyn SystemPort>,
-) -> Arc<dyn ProofNetwork> {
-    Arc::new(ProofAdapter { net, system })
+pub(crate) fn proof_network(net: Arc<dyn NetPort>) -> Arc<dyn ProofNetwork> {
+    Arc::new(ProofAdapter { net })
 }
 
 pub(crate) fn password_cipher(secrets: Arc<dyn SecretPort>) -> Arc<dyn PasswordCipher> {
@@ -473,10 +449,6 @@ pub(crate) fn secret_box_with_fs(
         data_dir,
         fs,
     })
-}
-
-pub(crate) fn url_opener(system: Arc<dyn SystemPort>) -> Arc<dyn UrlOpener> {
-    Arc::new(UrlAdapter(system))
 }
 
 #[cfg(test)]

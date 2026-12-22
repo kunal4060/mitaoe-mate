@@ -8,7 +8,7 @@ use mmate_shared::base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use super::{
     ACCOUNT_PASSWORD_ALIAS, CookiePort, NetPort, PlatformCleanup, PlatformConfig, SecretOpen,
-    SecretPort, SystemPort, WsHub, password_cipher, secret_box, url_opener,
+    SecretPort, SystemPort, WsHub, password_cipher, secret_box,
 };
 #[cfg(feature = "remote-server")]
 use super::{convex_network, proof_network};
@@ -197,7 +197,6 @@ impl CookiePort for FakeCookiePort {
 }
 
 struct FakeSystemPort {
-    opened_urls: Mutex<Vec<String>>,
     cleanups: Mutex<Vec<PlatformCleanup>>,
     roots: Vec<Vec<u8>>,
     conn: ProofConnectivity,
@@ -206,7 +205,6 @@ struct FakeSystemPort {
 impl FakeSystemPort {
     fn new() -> Self {
         Self {
-            opened_urls: Mutex::new(Vec::new()),
             cleanups: Mutex::new(Vec::new()),
             roots: vec![vec![0x30, 0x82]],
             conn: ProofConnectivity {
@@ -219,10 +217,6 @@ impl FakeSystemPort {
 }
 
 impl SystemPort for FakeSystemPort {
-    fn open_url(&self, url: String) {
-        self.opened_urls.lock().unwrap().push(url);
-    }
-
     fn connectivity(&self) -> ProofConnectivity {
         self.conn
     }
@@ -413,7 +407,7 @@ async fn net_cookie_and_system_adapters_forward_to_ports() {
             vec!["open", "closed:done"]
         );
 
-        let proof = proof_network(net.clone(), system.clone());
+        let proof = proof_network(net.clone());
         assert!(matches!(
             proof
                 .open("wss://example.test/proof".into(), Vec::new(), 1000)
@@ -459,7 +453,6 @@ async fn net_cookie_and_system_adapters_forward_to_ports() {
             ]
         );
         assert_eq!(*net.proof_shutdowns.lock().unwrap(), vec![42]);
-        assert_eq!(proof.trust_roots(), vec![vec![0x30, 0x82]]);
     }
 
     cookies.set_cookies("https://erp.test".into(), vec!["a=1".into()]);
@@ -472,12 +465,6 @@ async fn net_cookie_and_system_adapters_forward_to_ports() {
     cookies.clear();
     assert_eq!(cookies.cookie("https://erp.test".into()), None);
 
-    let urls = url_opener(system.clone());
-    urls.open("https://accounts.google.com".into());
-    assert_eq!(
-        *system.opened_urls.lock().unwrap(),
-        vec!["https://accounts.google.com"]
-    );
     assert!(system.connectivity().unmetered);
     system.on_platform_cleanup(PlatformCleanup::ClearWebViewCookies);
     system.on_platform_cleanup(PlatformCleanup::RescheduleBackgroundSync);

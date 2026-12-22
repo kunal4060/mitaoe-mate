@@ -2,7 +2,7 @@ package mitaoemate.platform
 
 /**
  * Confinement for the generic opener/share paths ([PlatformActions.openUrl],
- * [PlatformActions.shareFile] and friends, and the Rust-facing system port).
+ * [PlatformActions.shareFile] and friends).
  *
  * These entry points take a bare string, so any caller — including one fed by remote
  * config or ERP page content — could otherwise hand the OS an arbitrary scheme
@@ -14,8 +14,8 @@ package mitaoemate.platform
  *   localhost/single-label/intranet name, no non-443 port), and never payment-like —
  *   payment is permanently out of the app, with no external hand-off either.
  *   Provenance allowlists stay at the callers that serve remote-derived destinations
- *   ([isTrustedRemoteConfigUrl] for remote config, the Gmail OAuth host for the system
- *   port); a link the student tapped in ERP to an ordinary https page still opens.
+ *   ([isTrustedRemoteConfigUrl] for remote config); a link the student tapped in ERP
+ *   to an ordinary https page still opens.
  * - Contact links are not the generic opener's business: [isSafeContactUrl] is only for
  *   the ERP WebView's tapped `mailto:`/`tel:` hand-off, strictly parsed.
  * - Files: only a regular file the app itself staged under a caller-supplied staged
@@ -309,10 +309,6 @@ fun isPaymentLikeHostAndPath(host: String, path: String, bareGatewayIsPayment: B
  */
 fun isSafeExternalUrl(raw: String): Boolean =
     httpsHostAndPath(raw) != null && !isPaymentLikeExternalUrl(raw)
-
-/** The host of a safe external URL, for a caller's own allowlist; null when not safe. */
-fun safeExternalHost(raw: String): String? =
-    if (isSafeExternalUrl(raw)) httpsHostAndPath(raw)?.first else null
 
 /**
  * True for a strictly parsed tapped contact link: `mailto:` with one plain address, or

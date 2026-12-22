@@ -390,19 +390,6 @@ impl Core {
         })
     }
 
-    /// Marks `id` as the mess menu, the only one (the others stay plain files), or unmarks it.
-    pub fn doc_set_mess_menu(
-        &self,
-        flow: String,
-        id: String,
-        on: bool,
-    ) -> Result<Vec<Doc>, CoreError> {
-        traced_sync("doc_set_mess_menu", &flow, || {
-            let (docs, ()) = self.mutate_index(true, |index| (index.set_mess_menu(&id, on), ()))?;
-            Ok(docs)
-        })
-    }
-
     /// Records `now_ms` as when `id` was last opened.
     pub fn doc_opened(&self, flow: String, id: String, now_ms: i64) -> Result<Vec<Doc>, CoreError> {
         traced_sync("doc_opened", &flow, || {
@@ -437,19 +424,6 @@ impl Core {
             })?;
             Ok(removed)
         })
-    }
-
-    /// The mess menu in use ([`active_mess_menu`]).
-    pub fn docs_active_mess_menu(&self, flow: String) -> Option<Doc> {
-        if self.is_demo_preview() {
-            return None;
-        }
-        traced_sync("docs_active_mess_menu", &flow, || {
-            self.ensure_index_loaded();
-            Ok(self.shared.docs().index.active_mess_menu())
-        })
-        .ok()
-        .flatten()
     }
 
     /// Remaps document URIs after a download-folder move (`old_uri -> new_uri`).

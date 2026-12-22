@@ -723,6 +723,46 @@ fn attendance_percent_change_reaches_the_inbox() {
 }
 
 #[test]
+fn core_sweep_persists_its_changes_into_the_clean_inbox() {
+    // erp_sweep owns persistence now: the report's changes land in
+    // the namespace inbox as ErpInboxChange records, unseen, and a
+    // repeat sweep over the same payload adds nothing.
+    let clock = crate::runtime::ManualClock::default();
+    clock.advance(10 * 86_400_000);
+    let (core, _erp) = crate::test_erp::signed_in("sweep-inbox-persist", &clock);
+    let mut transport = MockTransport::default();
+    let report = core
+        .erp_sweep(CacheNamespace::Real, &mut transport, &request(NOW))
+        .unwrap();
+    assert!(report.changes.is_empty(), "first fetch primes");
+    assert!(core.changes("t".into()).is_empty());
+
+    let moved = fixture("attendance")
+        .replace(
+            "data-mock-summary-percent=\"81.11\"",
+            "data-mock-summary-percent=\"82.0\"",
+        )
+        .replace("data-percent=\"85.0\"", "data-percent=\"90.0\"");
+    transport.script("attendance", Ok(moved));
+    let report = core
+        .erp_sweep(
+            CacheNamespace::Real,
+            &mut transport,
+            &request(NOW + 7 * HOUR),
+        )
+        .unwrap();
+    assert_eq!(report.changes.len(), 2);
+    let inbox = core.changes("t".into());
+    assert_eq!(inbox.len(), 2, "{inbox:?}");
+    assert_eq!(core.unseen_changes("t".into()), 2);
+    assert!(
+        inbox
+            .iter()
+            .all(|change| change.kind() == mmate_domain::erp_pages::ErpInboxKind::Attendance)
+    );
+}
+
+#[test]
 fn session_expired_aborts_the_sweep_without_replaying() {
     let fs = InMemoryFs::new();
     let cache = cache(&fs);

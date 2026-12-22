@@ -21,7 +21,7 @@ class OffMainTest {
     }
 
     @Test
-    fun `offMain rethrows CancellationException and non-LinkageError Error`() = runBlocking {
+    fun `offMain rethrows CancellationException and non-LinkageError Error`() = runBlocking<Unit> {
         assertFailsWith<CancellationException> {
             offMain<String>("test", "cancelled") { throw CancellationException("stop") }
         }

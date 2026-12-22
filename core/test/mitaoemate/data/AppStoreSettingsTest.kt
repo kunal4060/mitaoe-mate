@@ -5,7 +5,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import mitaoemate.core.OtpSource
 import mitaoemate.core.SyncHealth
 
 class AppStoreSettingsTest {
@@ -45,32 +44,5 @@ class AppStoreSettingsTest {
         assertEquals(SyncHealth.Active(3u), next.syncHealth)
         // Health back to Active must not leave a stale paused label behind.
         assertNull(next.syncPaused)
-    }
-
-    @Test
-    fun `autofill pick follows otp source only while forwarding is enabled`() {
-        val initial = initialBootView()
-        val picked = OtpSource.entries.first()
-        val other = OtpSource.entries.last()
-        assertTrue(picked != other)
-        val settings = initial.settings.copy(otpSource = other)
-
-        val forwardingOn = initial.copy(
-            features = initial.features.copy(mailForwarding = true),
-            autofill = initial.autofill.copy(picked = picked),
-        )
-        assertEquals(other, withSettings(forwardingOn, settings).autofill.picked)
-
-        // Forwarding off: Rust forces the Gmail pick, which the last push
-        // already set; a settings publish must not override it.
-        val forwardingOff = forwardingOn.copy(
-            features = initial.features.copy(mailForwarding = false),
-        )
-        assertEquals(picked, withSettings(forwardingOff, settings).autofill.picked)
-
-        // Forwarding on with no OTP source in the new settings clears the pick
-        // rather than leaving the previous source selected.
-        val noSource = initial.settings.copy(otpSource = null)
-        assertNull(withSettings(forwardingOn, noSource).autofill.picked)
     }
 }

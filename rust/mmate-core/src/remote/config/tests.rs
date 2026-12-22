@@ -17,7 +17,6 @@ use crate::runtime::{ManualClock, Runtime};
 use crate::store::fs::InMemoryFs;
 use crate::{Core, Shared};
 use convex_client::{CallError, Served};
-use erp_analytics::outing::OutingKind;
 use mmate_domain::account::SignIn;
 use mmate_domain::activity::{SyncKind, SyncOutcome};
 use mmate_domain::client_config::{
@@ -381,11 +380,20 @@ fn page_switch_blocks_only_that_fetch_and_keeps_its_cached_copy() {
     assert_eq!(paused_scope(refused), "page:attendance");
     assert_eq!(erp.asked().len(), asked, "ERP was not asked");
     assert!(core.cached_attendance("f".into()).is_some());
-    block_on(core.fetch_timetable("f".into())).unwrap();
+    // Another page is not blocked by attendance's switch: timetable
+    // (clean bridge page) refuses only for the unwired transport,
+    // never as paused.
+    let timetable = block_on(core.fetch_timetable("f".into()));
+    assert_eq!(
+        timetable.unwrap_err(),
+        CoreError::Other {
+            reason: "erp transport not wired yet: timetable".into(),
+        }
+    );
 }
 
 #[test]
-fn erp_all_blocks_sign_in_relogin_pages_writes_and_background_sync() {
+fn erp_all_blocks_sign_in_relogin_pages_and_background_sync() {
     let clock = ManualClock::at(NOW_MS);
     let (core, erp) = crate::test_erp::signed_in("config-all", &clock);
     core.set_client_config_for_test(wire(payload(json!([{ "scope": "erp_all" }]), json!([]))));
@@ -394,13 +402,11 @@ fn erp_all_blocks_sign_in_relogin_pages_writes_and_background_sync() {
         paused_scope(block_on(core.fetch_timetable("f".into()))),
         "erp_all"
     );
+    // Writes pause with everything else (no ERP write is left to refuse:
+    // the outing forms were the only ones, and they are gone).
     assert_eq!(
-        paused_scope(block_on(core.cancel_outing(
-            "f".into(),
-            OutingKind::Weekend,
-            "123".into()
-        ))),
-        "erp_all"
+        core.paused_for("erp_writes").map(|p| p.scope),
+        Some("erp_all".to_owned())
     );
     let slot = core.current().unwrap();
     let seen = block_on(slot.read()).logins;
@@ -420,11 +426,19 @@ fn erp_all_blocks_sign_in_relogin_pages_writes_and_background_sync() {
     assert_eq!((synced.outcome, synced.fetched), (SyncOutcome::Done, 0));
     assert!(erp.asked().is_empty(), "{:?}", erp.asked());
 
-    // A writes-only switch leaves reads alone.
+    // A writes-only switch leaves reads alone: timetable refuses
+    // only for the unwired transport, not as paused.
     core.set_client_config_for_test(wire(payload(json!([{ "scope": "erp_writes" }]), json!([]))));
-    let refused = block_on(core.cancel_outing("f".into(), OutingKind::General, "1".into()));
-    assert_eq!(paused_scope(refused), "erp_writes");
-    block_on(core.fetch_timetable("f".into())).unwrap();
+    assert_eq!(
+        core.paused_for("erp_writes").map(|p| p.scope),
+        Some("erp_writes".to_owned())
+    );
+    assert_eq!(
+        block_on(core.fetch_timetable("f".into())).unwrap_err(),
+        CoreError::Other {
+            reason: "erp transport not wired yet: timetable".into(),
+        }
+    );
 }
 
 #[test]

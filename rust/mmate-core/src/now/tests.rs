@@ -1,5 +1,4 @@
 use super::*;
-use erp_analytics::outing::{OutingKind, OutingWhen};
 
 /// 2026-10-01, a Thursday.
 const D: i32 = 20_727;
@@ -55,7 +54,6 @@ fn inputs() -> Inputs {
             class_mode: true,
             ..Settings::default()
         },
-        mess_menu: true,
     }
 }
 
@@ -83,7 +81,6 @@ fn a_class_on_now_shows_live_silences_and_wakes_on_the_tick() {
     );
     assert_eq!((live.from_ms, live.to_ms), (at(D, 540), at(D, 590)));
     assert_eq!(now.quiet.as_deref(), Some("Maths"));
-    assert_eq!(now.tab, NowTab::Menu);
     assert_eq!(now.wake_at_ms, Some(at(D, 565)));
     let ahead = now.papers_ahead.unwrap();
     assert_eq!(ahead.iter().map(|p| p.day).collect::<Vec<_>>(), [D, D + 2]);
@@ -95,26 +92,12 @@ fn an_exam_takes_over_from_an_hour_before_and_in_class_from_reporting() {
     let exam = now.exam_now.unwrap();
     assert_eq!((exam.from_ms, exam.paper.end), (at(D, 780), Some(930)));
     assert_eq!(now.live_class, None);
-    assert_eq!(now.tab, NowTab::Exams);
     assert_eq!(now.quiet, None);
     assert_eq!(now.wake_at_ms, Some(at(D, 805)));
     assert_eq!(
         now_of(at(D, 825), &inputs()).quiet.as_deref(),
         Some("CAT-I, Chem")
     );
-    // 20 minutes into the paper the tab is back to the mess; lunch is on.
-    let lunch = now_of(at(D, 860), &inputs());
-    assert_eq!(lunch.tab, NowTab::Menu);
-    assert_eq!(
-        now_of(at(D, 730), &inputs()).tab,
-        NowTab::Meal { meal: Meal::Lunch }
-    );
-    // Without a mess menu the tab stays the Mess screen, which asks for one.
-    let no_menu = Inputs {
-        mess_menu: false,
-        ..inputs()
-    };
-    assert_eq!(now_of(at(D, 730), &no_menu).tab, NowTab::Menu);
 }
 
 #[test]
@@ -137,16 +120,12 @@ fn an_exam_whose_end_equals_its_start_still_silences() {
 }
 
 #[test]
-fn after_the_last_class_the_next_day_is_up_and_breakfast_is_tomorrow() {
+fn after_the_last_class_the_next_day_is_up() {
     let now = now_of(at(D, 1300), &inputs());
     let ClassUp::Up { day, on_now, .. } = now.class_up else {
         panic!("no class up");
     };
     assert_eq!((day, on_now), (D + 1, false));
-    assert_eq!(
-        (now.meal.meal, now.meal.day, now.meal.started),
-        (Meal::Breakfast, D + 1, false)
-    );
     // The live update wakes 30 minutes before tomorrow's first class.
     assert_eq!(now.wake_at_ms, Some(at(D + 1, 450)));
     let empty = Inputs {
@@ -155,67 +134,6 @@ fn after_the_last_class_the_next_day_is_up_and_breakfast_is_tomorrow() {
         ..inputs()
     };
     assert_eq!(now_of(at(D, 600), &empty).class_up, ClassUp::NoTimetable);
-}
-
-#[test]
-fn outings_show_while_pending_and_once_decided() {
-    let request = |key: &str, standing, highlight: Option<&str>| OutingRequest {
-        key: key.into(),
-        kind: OutingKind::General,
-        place: "Vijayawada".into(),
-        purpose: String::new(),
-        status: String::new(),
-        standing,
-        status_label: String::new(),
-        when: vec![OutingWhen {
-            label: None,
-            text: "Sat".into(),
-        }],
-        highlight: highlight.map(str::to_owned),
-        pass_id: None,
-        cancel_id: None,
-    };
-    let (first, seen) = outing_updates(
-        None,
-        vec![
-            request("1", OutingStanding::Pending, Some("TOMORROW")),
-            request("2", OutingStanding::Pending, None),
-        ],
-        true,
-    );
-    assert!(
-        matches!(&first[..], [OutingUpdate::Show { key, .. }, OutingUpdate::Hide { .. }] if key == "general.1")
-    );
-    let (next, _) = outing_updates(
-        Some(seen.clone()),
-        vec![request("1", OutingStanding::Approved, Some("TOMORROW"))],
-        true,
-    );
-    assert!(
-        matches!(&next[..], [OutingUpdate::Show { .. }, OutingUpdate::Hide { key }] if key == "general.2")
-    );
-
-    // Outing Live updates off: every one goes, also one just decided, and the look is kept.
-    let (off, kept) = outing_updates(
-        Some(seen),
-        vec![request("1", OutingStanding::Approved, Some("TOMORROW"))],
-        false,
-    );
-    let hidden: Vec<&str> = off
-        .iter()
-        .map(|u| match u {
-            OutingUpdate::Hide { key } => key.as_str(),
-            OutingUpdate::Show { .. } => panic!("shown while off"),
-        })
-        .collect();
-    assert_eq!(hidden, ["general.1", "general.2"]);
-    // On again, the outcome seen while off isn't replayed.
-    let (again, _) = outing_updates(
-        Some(kept),
-        vec![request("1", OutingStanding::Approved, Some("TOMORROW"))],
-        true,
-    );
-    assert!(again.is_empty());
 }
 
 fn with_live_off(off: &[LiveUpdateKind]) -> Inputs {
@@ -230,7 +148,7 @@ fn with_live_off(off: &[LiveUpdateKind]) -> Inputs {
 }
 
 #[test]
-fn class_live_updates_off_keeps_exams_in_class_and_the_tab() {
+fn class_live_updates_off_keeps_exams_and_in_class() {
     let off = with_live_off(&[LiveUpdateKind::Timetable]);
     // Mid-class: no class update, but In class still silences and wakes at the class's end.
     let now = now_of(at(D, 560), &off);
@@ -247,10 +165,9 @@ fn class_live_updates_off_keeps_exams_in_class_and_the_tab() {
         ..with_live_off(&[LiveUpdateKind::Timetable])
     };
     assert_eq!(now_of(at(D, 560), &no_quiet).wake_at_ms, Some(at(D, 780)));
-    // The exam still shows, with its tab.
+    // The exam still shows.
     let exam = now_of(at(D, 800), &off);
     assert!(exam.exam_now.is_some());
-    assert_eq!(exam.tab, NowTab::Exams);
     assert_eq!(exam.wake_at_ms, Some(at(D, 805)));
 }
 
@@ -259,8 +176,7 @@ fn exam_live_updates_off_hands_the_paper_time_back_to_classes() {
     let off = with_live_off(&[LiveUpdateKind::Exams]);
     let now = now_of(at(D, 800), &off);
     assert_eq!(now.exam_now, None);
-    // The tab and papers ahead don't depend on Live updates.
-    assert_eq!(now.tab, NowTab::Exams);
+    // Papers ahead don't depend on Live updates.
     assert!(now.papers_ahead.is_some());
     // No paper wake: the next is tomorrow's class, 30 minutes before.
     let none_quiet = Inputs {
@@ -449,57 +365,55 @@ fn calendar_events_keep_parallel_classes_zero_end_exams_and_drop_far_future() {
 }
 
 #[test]
-fn no_counted_class_shows_no_advice() {
-    // A corrupt cache (positive total, nothing counted) must not surface
-    // drifted advice on the live update, however alarming safe/can_skip
-    // read; neither may a drifted can_skip of 1–2 at total 0. A counted
-    // course keeps its advice.
+fn unknown_rule_shows_no_advice() {
+    // While MITAOE's threshold and OD rule are unmeasured the clean
+    // record carries no planner verdict, so the live update shows
+    // no skip/attend advice — however the counts read. A record
+    // that does carry a verdict (measured rule, one day) keeps the
+    // old danger/skip surfacing.
     let settings = Settings {
         calculated_insights: true,
         show_skip_advice: true,
         ..Settings::default()
     };
-    let course = |total: i32, sessions_held: i32, safe: bool, can_skip: i32, advice: &str| {
-        AttendanceCourse {
-            key: "CSE1001.theory".into(),
-            course_id: String::new(),
-            course_type: String::new(),
-            code: "CSE1001".into(),
-            name: "Course".into(),
-            kind: ClassKind::Theory,
-            category: String::new(),
-            faculty: String::new(),
-            attended: 0,
-            total,
-            counted: total,
-            sessions_attended: 0,
-            sessions_held,
-            sessions_unposted: 0,
-            percent: 75.0,
-            reported_percent: None,
-            safe,
-            can_skip,
-            must_attend: 0,
-            advice: advice.into(),
-            debarred: false,
-            debar: None,
-            debar_line: None,
-            raw_debar_status: String::new(),
+    let course = |total: u32, skippable: Option<u32>, needed: Option<u32>| {
+        crate::erp_bridge::ErpAttendanceCourse {
+            course_code: "CSE1001".into(),
+            course_name: "Course".into(),
+            course_type: "Theory".into(),
+            component: None,
+            faculty_name: None,
+            classes_total: total,
+            classes_present: 0,
+            classes_absent: total,
+            classes_od: None,
+            erp_percent: None,
+            computed_percent: None,
+            counts_add_up: true,
+            skippable,
+            classes_needed: needed,
         }
     };
-    for corrupt in [
-        course(4, 0, false, 0, "Attend 2"),
-        course(4, 0, true, 0, "Don't skip"),
-        course(4, 0, true, 2, "Can skip 2"),
-        course(0, 0, true, 1, "Can skip 1"),
+    for unknown in [
+        course(4, None, None),
+        course(0, None, None),
+        course(0, Some(1), Some(0)),
     ] {
-        assert_eq!(advice(&settings, Some(&corrupt)), None);
+        assert_eq!(advice(&settings, Some(&unknown)), None);
     }
-    let counted = course(4, 4, true, 0, "Don't skip");
+    let counted = course(4, Some(0), Some(0));
     assert_eq!(
         advice(&settings, Some(&counted)),
         Some(ClassAdvice {
             text: "Don't skip".into(),
+            danger: true,
+        })
+    );
+    let behind = course(40, Some(0), Some(3));
+    assert_eq!(
+        advice(&settings, Some(&behind)),
+        Some(ClassAdvice {
+            text: "Attend 3".into(),
             danger: true,
         })
     );
@@ -508,8 +422,7 @@ fn no_counted_class_shows_no_advice() {
 #[test]
 fn corrupt_class_and_paper_times_never_show_live_or_wake_in_the_past() {
     // A cache slot with an unbounded end and a paper starting past
-    // midnight: neither is live, the tab is not Exams, and no wake is
-    // in the past or days out.
+    // midnight: neither is live, and no wake is in the past or days out.
     let mut bad = class(540, "Maths");
     bad.end = i32::MAX;
     let mut late = paper("Chem", D, Some(1500));
@@ -525,7 +438,6 @@ fn corrupt_class_and_paper_times_never_show_live_or_wake_in_the_past() {
     let now = now_of(at(D, 1430), &inputs);
     assert_eq!(now.live_class, None);
     assert_eq!(now.exam_now, None);
-    assert_ne!(now.tab, NowTab::Exams);
     assert!(now.papers_ahead.unwrap().is_empty());
     assert!(now.wake_at_ms.is_none_or(|w| w > at(D, 1430)));
 }
@@ -546,33 +458,6 @@ fn tomorrows_first_class_after_midnight_wakes_at_midnight_not_in_the_past() {
     let now = now_of(at(D, 1430), &inputs);
     assert_eq!(now.live_class, None);
     assert_eq!(now.wake_at_ms, Some(at(D, DAY)));
-}
-
-#[test]
-fn duplicate_outing_requests_emit_one_update_per_key() {
-    let request = |standing, highlight: Option<&str>| OutingRequest {
-        key: "1".into(),
-        kind: OutingKind::General,
-        place: String::new(),
-        purpose: String::new(),
-        status: String::new(),
-        standing,
-        status_label: String::new(),
-        when: Vec::new(),
-        highlight: highlight.map(str::to_owned),
-        pass_id: None,
-        cancel_id: None,
-    };
-    // The same key twice, disagreeing: only the last copy speaks.
-    let (updates, _) = outing_updates(
-        None,
-        vec![
-            request(OutingStanding::Pending, Some("TOMORROW")),
-            request(OutingStanding::Pending, None),
-        ],
-        true,
-    );
-    assert!(matches!(&updates[..], [OutingUpdate::Hide { key }] if key == "general.1"));
 }
 
 #[test]

@@ -63,11 +63,26 @@ fun App() {
     host.ReportAppDrawn { session !is AppPhase.Booting && session !is AppPhase.LoadingAccount }
     val user = session.user
     val nav = rememberNav()
-    // Real-login gateway for the login screen: wired and passed in, but
+    // Real-login gateway for the login screen: wired over the core
+    // session owner's login exports (fetchLoginChallenge /
+    // refreshLoginCaptcha / submitLogin) and passed in, but
     // REAL_ERP_LOGIN_ENABLED (features/login) is still false, so the form
     // stays unreachable and this build remains demo-only. Constructing it
-    // touches nothing; its FFI handle resolves lazily on first use.
+    // touches nothing; the core resolves lazily on first use.
     val loginFlow = remember { FfiLoginFlowGateway() }
+    // A sign-in the core has already installed (demo, real submit, or an
+    // AlreadySignedIn challenge fetch): the signed-in screen itself comes
+    // from the core phase transition below (SignedOut gives way to
+    // PickingSemester/Onboarding/Ready as Rust pushes), never from
+    // navigation here. This only resets the stack to the root tab, so a
+    // FlowLog pushed over the login screen — or a restored deep stack —
+    // does not resurface inside the new session.
+    val onSignedIn: () -> Unit = remember(nav) {
+        {
+            Log.info("ui.shell", "signed in; resetting to root tab")
+            nav.goTab(navTabs.first())
+        }
+    }
     // Reset to the root tab on entering SignedOut, keyed on that phase itself: keying on
     // signed-in-ness missed the cold-start Booting -> SignedOut transition (no user in
     // either), so a restored deep stack survived boot and resurfaced after sign-in.
@@ -211,9 +226,11 @@ fun App() {
                     AppPhase.Booting, is AppPhase.LoadingAccount -> {}
                     is AppPhase.BootFailed -> EmptyState(Lucide.TriangleAlert, "Couldn't start", Modifier.align(Alignment.Center), message = s.message)
                     AppPhase.SignedOut -> {
-                        // Rust's status moves the app on once signed in; addresses a sign-out couldn't
-                        // leave (offline) are left now, not at the next start.
-                        LoginScreen(loginFlow = loginFlow) {}
+                        // The core phase transition moves the app on once signed in (the
+                        // session is installed in Rust before onSignedIn fires; it only
+                        // resets the nav stack). Addresses a sign-out couldn't leave
+                        // (offline) are left now, not at the next start.
+                        LoginScreen(loginFlow = loginFlow, onSignedIn = onSignedIn)
                         (nav.top as? Route.FlowLog)?.let {
                             host.HostBackHandler { nav.pop() }
                             FlowScreen(it.flow)

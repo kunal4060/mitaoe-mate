@@ -130,14 +130,13 @@ jobs:
           bash scripts/ci-annotate.sh maint-erp-client-fmt cargo fmt --manifest-path rust/erp-client/Cargo.toml --check
           bash scripts/ci-annotate.sh maint-public-fmt cargo fmt --manifest-path rust/public-proto/Cargo.toml --check
           bash scripts/ci-annotate.sh maint-mcp-fmt cargo fmt --manifest-path rust/mmate-mcp/Cargo.toml --check
-          # Feature-isolation checks: parity with rust-check.yml (same seven
+          # Feature-isolation checks: parity with rust-check.yml (same six
           # invocations, manifest-path form) so a maintenance commit is
           # verified against everything Rust Check would run on it.
           bash scripts/ci-annotate.sh maint-check-domain cargo check --locked --manifest-path rust/Cargo.toml -p mmate-domain -p erp-analytics
           bash scripts/ci-annotate.sh maint-check-core cargo check --locked --manifest-path rust/Cargo.toml -p mmate-core --no-default-features
           bash scripts/ci-annotate.sh maint-check-client cargo check --locked --manifest-path rust/Cargo.toml -p page-client --no-default-features
           bash scripts/ci-annotate.sh maint-check-erp-client cargo check --locked --manifest-path rust/Cargo.toml -p erp-client --no-default-features
-          bash scripts/ci-annotate.sh maint-check-proof cargo check --locked --manifest-path rust/Cargo.toml -p page-proof --no-default-features
           bash scripts/ci-annotate.sh maint-check-server cargo check --locked --manifest-path rust/Cargo.toml -p mmate-server --no-default-features
           bash scripts/ci-annotate.sh maint-check-ffi cargo check --locked --manifest-path rust/Cargo.toml -p mmate-ffi --no-default-features
           bash scripts/ci-annotate.sh maint-clippy cargo clippy --locked --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings

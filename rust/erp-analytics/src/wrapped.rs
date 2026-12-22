@@ -3,24 +3,18 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use page_proto::types::{
-    AcademicCalendarData, AttendanceData, GeneralOutingData, SemesterData, TimetableData,
-    WeekendOutingData,
-};
+use page_proto::types::{AcademicCalendarData, AttendanceData, SemesterData, TimetableData};
 
-use crate::biometric::{BiometricDay, Punch, PunchKind};
 use crate::calendar::{SemesterCalendar, exam_name};
 use crate::exams::Exams;
 use crate::grades_plan::{
     GradeCount, GradeHistory, GradeSession, Grades, counts, grade_points, semester_summary,
 };
 use crate::marks::{Assessment, Marks, ScoreBand};
-use crate::outing::{self, OutingStanding};
 use crate::records::{
     self, Attendance, AttendanceCourse, AttendedClass, ClassKind, ClassSlot, ClassStatus, Timetable,
 };
 
-mod campus;
 mod classes;
 mod days;
 mod ffcs;
@@ -28,7 +22,6 @@ mod mixtape;
 mod results;
 mod titles;
 
-use campus::*;
 use classes::*;
 use days::*;
 use ffcs::*;
@@ -45,7 +38,7 @@ pub struct WrappedReport {
     pub first_day: i32,
     /// The last "Instructional Day" in the calendar.
     pub last_day: i32,
-    /// The calendar's last entry: the outing window's end.
+    /// The calendar's last entry: the story window's end.
     pub window_end: i32,
     pub courses: i32,
     pub class_day_count: i32,
@@ -80,10 +73,6 @@ pub struct WrappedReport {
     pub cgpa: Option<WrappedCgpa>,
     pub degree: Option<WrappedDegree>,
     pub roi: Option<WrappedRoi>,
-    pub outings: Option<WrappedOutings>,
-    pub campus: Option<WrappedCampus>,
-    pub hostel: Option<WrappedHostel>,
-    pub moves: Option<WrappedMoves>,
     pub previous: Option<WrappedPrevious>,
     /// Every title the facts earn, the strongest first, ending with The Steady Cruiser; the
     /// title is the first one the share's privacy choices leave.
@@ -95,10 +84,7 @@ pub struct WrappedReport {
     pub mixtape: Option<WrappedMixtape>,
     /// The mixtape when Hide grades is on.
     pub mixtape_without_grades: Option<WrappedMixtape>,
-    /// The mixtape when Hide hostel and outings is on, and when both are.
-    pub mixtape_without_hostel: Option<WrappedMixtape>,
-    pub mixtape_without_either: Option<WrappedMixtape>,
-    /// Every instructional day, for the campus fetch.
+    /// Every instructional day.
     pub class_days: Vec<i32>,
 }
 
@@ -333,10 +319,6 @@ pub struct WrappedTraps {
     pub trapped: i32,
     /// Every absence.
     pub absences: i32,
-    /// Of `trapped`, on days with a cached biometric copy, and of those, with a class punch from
-    /// [`PUNCH_EARLY`] minutes before the class to its end.
-    pub checked: i32,
-    pub punched: i32,
     /// The courses with the most, up to 3, most first; `percent` is the count.
     pub by_course: Vec<WrappedCourse>,
 }
@@ -629,7 +611,6 @@ pub enum WrappedTrackSlot {
     Opener,
     Attendance,
     Grind,
-    Campus,
     Exams,
     Wildcard,
     Results,
@@ -646,70 +627,6 @@ pub enum WrappedMixtapeTone {
     Success,
     Lab,
     Danger,
-}
-
-/// Approved requests starting inside the window.
-#[derive(Debug, Clone, Default, PartialEq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
-pub struct WrappedOutings {
-    pub leaves: i32,
-    pub weekends: i32,
-    pub top_place: Option<String>,
-    pub longest_leave_days: Option<i32>,
-    pub days_away: i32,
-    pub longest_stay_days: i32,
-}
-
-/// From the class days with a cached biometric copy.
-#[derive(Debug, Clone, Default, PartialEq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
-pub struct WrappedCampus {
-    pub days_cached: i32,
-    pub days_total: i32,
-    /// "7:12 AM".
-    pub earliest_entry: Option<String>,
-    pub latest_return: Option<String>,
-    pub days_on_campus: i32,
-}
-
-/// A hosteller's class days, from hostel gate punches (`MH2-FACE-OUT-3`): out is each OUT to the
-/// next IN that day.
-#[derive(Debug, Clone, Default, PartialEq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
-pub struct WrappedHostel {
-    /// Class days with an OUT and an IN after it.
-    pub days: i32,
-    /// Hours out on an average one of those days, in tenths (94 is 9.4 hours).
-    pub out_tenths: i32,
-    /// Half hours from 6:00 to 24:00, each out on at least half of `days`; 36 long.
-    pub out_by_half_hour: Vec<bool>,
-    /// Trips back to the hostel between two class punches.
-    pub naps: i32,
-    /// 0 = Monday, with the most naps; none without a nap.
-    pub nap_weekday: Option<i32>,
-}
-
-/// From class punches (`CB-214-FACE`), in time order each class day.
-#[derive(Debug, Clone, Default, PartialEq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
-pub struct WrappedMoves {
-    /// Each day's first floor and every rise after it; a room in another block counts from
-    /// that block's ground floor.
-    pub floors: i32,
-    /// Distinct block and room.
-    pub rooms: i32,
-    /// The most block changes in a day, and the earliest such day.
-    pub most_hops: i32,
-    pub most_hops_day: i32,
-    /// Up to 3, most rooms first, then by name.
-    pub blocks: Vec<WrappedBlock>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
-pub struct WrappedBlock {
-    pub block: String,
-    pub rooms: i32,
 }
 
 /// The week's timetable graded: four parts of 25 points, each from one fact.
@@ -789,9 +706,8 @@ pub struct WrappedStale {
 pub struct WrappedTrait {
     pub title: WrappedTitle,
     pub score: i32,
-    /// Left out with Hide grades, and with Hide hostel and outings.
+    /// Left out with Hide grades.
     pub grades: bool,
-    pub hostel: bool,
 }
 
 /// Against the next older semester; only the halves that improved.
@@ -818,8 +734,6 @@ pub enum WrappedTitle {
     Regular,
     ClubCaptain,
     LabRat,
-    Explorer,
-    Stairmaster,
     NightOwl,
     /// Nothing else matched.
     #[default]
@@ -848,17 +762,13 @@ pub struct WrappedInputs<'a> {
     pub previous_attendance: Option<&'a AttendanceData>,
     pub exams: Option<&'a Exams>,
     pub marks: Option<&'a Marks>,
-    pub general_outing: Option<&'a GeneralOutingData>,
-    pub weekend_outing: Option<&'a WeekendOutingData>,
-    /// Cached biometric days by epoch day (complete days are used by `build`).
-    pub biometric_days: &'a HashMap<i32, BiometricDay>,
 }
 
 /// Builds the selected semester's [`WrappedReport`]; none until its classes are over (`today`
 /// past `last_day + 1`) or without instructional days in the calendar.
 pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
     // A cached page that names another semester (or, for the grade
-    // history and outings, another student) is not this story's data:
+    // history, another student) is not this story's data:
     // a stale cache must not lend the previous semester's — or the
     // previous student's — facts to this report. A blank identity is
     // unknown, not a mismatch, so older caches still count.
@@ -886,23 +796,13 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
     let history = inputs
         .grade_history
         .filter(|history| same_id(&history.reg_no, inputs.regno));
-    // The student the outing pages must belong to: the caller's regno,
-    // else the (already checked) grade history's.
+    // The student the story belongs to: the caller's regno, else the
+    // (already checked) grade history's.
     let regno = if inputs.regno.trim().is_empty() {
         history.map_or("", |history| history.reg_no.as_str())
     } else {
         inputs.regno
     };
-    let general_outing = inputs.general_outing.filter(|data| {
-        data.student
-            .as_ref()
-            .is_none_or(|student| same_id(&student.registration_number, regno))
-    });
-    let weekend_outing = inputs.weekend_outing.filter(|data| {
-        data.student
-            .as_ref()
-            .is_none_or(|student| same_id(&student.registration_number, regno))
-    });
     // The previous semester's attendance is the one page that must
     // *not* name this semester: comparing the semester to itself
     // would invent an improvement out of rounding.
@@ -990,16 +890,6 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
             grades.as_ref().map(|g| g.gpa).zip(gpa_before),
         )
     });
-    let biometric: Vec<BiometricDay> = class_days
-        .iter()
-        .filter_map(|&day| {
-            inputs
-                .biometric_days
-                .get(&day)
-                .filter(|day| day.complete)
-                .cloned()
-        })
-        .collect();
     // The timetable verdict is not an FFCS-choice verdict: every semester with a
     // timetable gets it, first semester and missing grade history included.
     let mut course_codes: Vec<String> = codes.iter().cloned().collect();
@@ -1023,7 +913,7 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
         never_missed: never_missed(&courses),
         comeback: comeback(&classes),
         close_call: close_call(&classes),
-        traps: traps(&classes, &biometric),
+        traps: traps(&classes),
         habits: habits(&classes, slots),
         day_half: day_half(&classes),
         time: time(&classes),
@@ -1040,40 +930,20 @@ pub fn build(inputs: &WrappedInputs<'_>) -> Option<WrappedReport> {
         roi: roi(&courses, own_grades, marks_data),
         grades,
         cgpa,
-        outings: outings(
-            general_outing,
-            weekend_outing,
-            first_day,
-            window_end.min(inputs.today.saturating_sub(1)),
-            inputs.today,
-            &inputs
-                .biometric_days
-                .iter()
-                .filter(|(_, day)| day.complete && !day.punches.is_empty())
-                .map(|(&day, _)| day)
-                .collect(),
-        ),
-        campus: campus(&biometric, class_days.len() as i32),
-        hostel: hostel(&biometric),
-        moves: moves(&biometric),
         previous,
         traits: Vec::new(),
         title: WrappedTitle::SteadyCruiser,
         title_without_grades: WrappedTitle::SteadyCruiser,
         mixtape: None,
         mixtape_without_grades: None,
-        mixtape_without_hostel: None,
-        mixtape_without_either: None,
         class_days,
     };
     report.traits = traits(&report);
-    report.title = title(&report.traits, true, true);
-    report.title_without_grades = title(&report.traits, false, true);
+    report.title = title(&report.traits, true);
+    report.title_without_grades = title(&report.traits, false);
     // The tape's seed: the student and semester, so it plays the same every time.
-    report.mixtape = mixtape(&report, regno, true, true);
-    report.mixtape_without_grades = mixtape(&report, regno, false, true);
-    report.mixtape_without_hostel = mixtape(&report, regno, true, false);
-    report.mixtape_without_either = mixtape(&report, regno, false, false);
+    report.mixtape = mixtape(&report, regno, true);
+    report.mixtape_without_grades = mixtape(&report, regno, false);
     Some(report)
 }
 
@@ -1093,20 +963,6 @@ pub fn wrapped_stale(
         grades: stale(grades_updated_at, report.is_none_or(|r| r.grades.is_none())),
         grade_history: stale(history_updated_at, report.is_none_or(|r| r.cgpa.is_none())),
     }
-}
-
-/// The selected semester's class days up to `today` without a complete cached biometric copy.
-pub fn missing_biometric_days(
-    calendar: Option<&AcademicCalendarData>,
-    today: i32,
-    biometric_days: &HashMap<i32, BiometricDay>,
-) -> Vec<i32> {
-    let class_days = calendar.map_or_default(|data| SemesterCalendar::of(data).class_days());
-    class_days
-        .into_iter()
-        .filter(|&day| day <= today)
-        .filter(|&day| biometric_days.get(&day).is_none_or(|d| !d.complete))
-        .collect()
 }
 
 /// The semester after `picked` in ERP's list (newest first): its id and name.

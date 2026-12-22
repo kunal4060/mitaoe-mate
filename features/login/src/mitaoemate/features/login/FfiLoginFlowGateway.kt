@@ -2,107 +2,154 @@ package mitaoemate.features.login
 
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import mitaoemate.core.Core
-import mitaoemate.core.ErpLoginFlow
+import mitaoemate.core.CoreError
 import mitaoemate.core.LoginCaptchaOutcome
 import mitaoemate.core.LoginChallengeView
 import mitaoemate.core.LoginFailureKind as FfiLoginFailureKind
 import mitaoemate.core.LoginFetch
 import mitaoemate.core.LoginManualReason
-import mitaoemate.core.LoginSubmitOutcome
+import mitaoemate.core.SignIn
 import mitaoemate.data.AppCore
 import mitaoemate.observability.Log
+import mitaoemate.observability.flow
 import mitaoemate.platform.isMissingPlatformApi
 
 /**
- * [LoginFlowGateway] over the Rust `ErpLoginFlow` FFI exports
- * (`rust/mmate-ffi/src/login.rs`), which drive the MasterSoft
- * `erp-client` login dance over the host NetPort: form discovered as
- * served, manual captcha always, one attempt-gate permit = one POST.
+ * [LoginFlowGateway] over the core session owner's login exports
+ * (`rust/mmate-ffi/src/account.rs`): [Core.fetchLoginChallenge] holds
+ * the typed credentials in the core's pending session and returns the
+ * manual-captcha challenge (or `AlreadySignedIn`, when the core has
+ * already installed and saved the session), [Core.refreshLoginCaptcha]
+ * re-fetches just the image, and [Core.submitLogin] sends the one
+ * gated attempt — on success the core installs and saves the session
+ * itself, so the shell moves on through its phase transition, with no
+ * separate adoption step here. This replaces the standalone
+ * `ErpLoginFlow` exports (`rust/mmate-ffi/src/login.rs`), whose
+ * successful submit authenticated only that handle; nothing in the
+ * Kotlin login path references them any more.
  *
  * Wired but unreachable while [REAL_ERP_LOGIN_ENABLED] is false: the
  * shell constructs and passes this gateway, and [LoginScreen] calls it
- * only behind that gate. Constructing it touches nothing — the FFI
- * handle is resolved lazily on first use, and the Rust client behind
- * it is process-wide, so the attempt gate's budget/cooldown survive
- * handle and gateway recreation.
+ * only behind that gate. Constructing it touches nothing — the core is
+ * resolved lazily on first use. The attempt gate (budget/cooldown,
+ * persisted by the core) lives in the core pending session, so it
+ * survives gateway recreation and a fresh challenge fetch alike;
+ * there is deliberately no reset here.
  *
- * Auto-captcha is not used: the FFI layer hands `erp-client` a solver
- * that always declines (uncalibrated — no labelled ERP captcha sample
- * exists), and this gateway additionally maps any auto-filled outcome
+ * Failures arrive as the core's thrown [CoreError], exactly as
+ * `signIn` returns them, and are mapped to the coarse
+ * [LoginFailureKind] the UI branches on. That mapping is lossy by
+ * design of the core surface: captcha-wrong, gate cooldown/lockout,
+ * attempt-in-flight, outcome-unknown, layout-changed and
+ * password-expired all collapse into [LoginFailureKind.Other] (the
+ * core folds them into `CoreError.Other`), and no ERP wording or
+ * typed credential is ever surfaced or logged. Structured login
+ * failure kinds from the core are a gate-flip prerequisite if the UI
+ * is to tell those apart again (see CaptchaChallenge.kt).
+ *
+ * Auto-captcha is not used: the core surfaces no auto-solver pre-fill
+ * (its solver is uncalibrated and declines, so every challenge is
+ * manual), and this gateway additionally maps any auto-filled outcome
  * to manual entry, so no auto answer can reach the field or a submit
- * even if the Rust side changes first. [submit] passes
- * `userInitiated = true` and may therefore be called only from the
- * student's sign-in tap; there is no retry here or below.
+ * even if the Rust side changes first. [submit] may be called only
+ * from the student's sign-in tap; there is no retry here or below.
  */
 class FfiLoginFlowGateway(
     private val core: suspend () -> Core = { AppCore.await() },
 ) : LoginFlowGateway {
-    private val handleLock = Mutex()
-    private var handle: ErpLoginFlow? = null
+    override suspend fun fetchChallenge(username: String, password: String): LoginFetchResult =
+        mapFetch("login.fetch_challenge") { core, flowId ->
+            core.fetchLoginChallenge(flowId, username, password)
+        }
 
-    private suspend fun handle(): ErpLoginFlow = handleLock.withLock {
-        handle ?: core().loginFlow()?.also { handle = it }
-            ?: error("login flow unavailable before core start")
+    override suspend fun refreshChallenge(): LoginFetchResult = try {
+        // The core answers a bare challenge view here (no
+        // AlreadySignedIn arm: refreshing presupposes a pending
+        // challenge); failure is a thrown CoreError.
+        val challenge = flow("login.refresh_captcha") { flowId ->
+            core().refreshLoginCaptcha(flowId)
+        }
+        LoginFetchResult.Challenge(challenge.toUi())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        LoginFetchResult.Failed(failureKindOf(e, "captcha refresh"))
     }
 
-    override suspend fun fetchChallenge(): LoginFetchResult =
-        mapFetch { it.fetchChallenge() }
-
-    override suspend fun refreshChallenge(): LoginFetchResult =
-        mapFetch { it.refreshChallenge() }
-
     override suspend fun submit(
-        username: String,
-        password: String,
         captchaAnswer: String,
         rememberMe: Boolean,
     ): LoginSubmitResult = try {
-        when (val outcome = handle().submit(username, password, captchaAnswer, rememberMe, userInitiated = true)) {
-            LoginSubmitOutcome.Success -> LoginSubmitResult.Success
-            is LoginSubmitOutcome.Failed -> LoginSubmitResult.Failed(
-                kind = outcome.kind.toUi(),
-                retryAfterSecs = outcome.retryAfterSecs?.toLong(),
-                untilUnix = outcome.untilUnix?.toLong(),
-            )
+        when (flow("login.submit") { flowId -> core().submitLogin(flowId, captchaAnswer, rememberMe) }) {
+            is SignIn.Done -> LoginSubmitResult.Success
+            is SignIn.NeedsOtp -> {
+                // MasterSoft sign-in has no emailed OTP and the core's
+                // submit never answers this; if it ever does, it is a
+                // plain failure here, never an OTP prompt invented by
+                // the UI. The message/issued-at are not surfaced.
+                Log.warn("ui.login", "core submit answered NeedsOtp; treating as failure")
+                LoginSubmitResult.Failed(LoginFailureKind.Other)
+            }
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
-        // An FFI/platform LinkageError is a gateway failure like any
-        // Exception; other Errors still escape. The exception text is
-        // never logged or shown: it could embed typed credentials.
-        if (e !is Exception && !e.isMissingPlatformApi()) throw e
-        Log.warn("ui.login", "login submit gateway failed: ${e::class.simpleName}")
-        LoginSubmitResult.Failed(LoginFailureKind.Other)
+        LoginSubmitResult.Failed(failureKindOf(e, "login submit"))
     }
 
-    override suspend fun resetForNewLogin() {
-        try {
-            handle().resetForNewLogin()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            if (e !is Exception && !e.isMissingPlatformApi()) throw e
-            Log.warn("ui.login", "login reset gateway failed: ${e::class.simpleName}")
-        }
-    }
-
-    private suspend fun mapFetch(call: suspend (ErpLoginFlow) -> LoginFetch): LoginFetchResult = try {
-        when (val fetch = call(handle())) {
+    private suspend fun mapFetch(
+        flowName: String,
+        call: suspend (Core, String) -> LoginFetch,
+    ): LoginFetchResult = try {
+        when (val fetch = flow(flowName) { flowId -> call(core(), flowId) }) {
             is LoginFetch.Challenge -> LoginFetchResult.Challenge(fetch.challenge.toUi())
+            // The core already installed and saved the session; the
+            // shell's phase transition is what shows the signed-in
+            // screen, the screen only clears its form state.
             LoginFetch.AlreadySignedIn -> LoginFetchResult.AlreadySignedIn
+            // The core exports throw CoreError instead of answering
+            // this arm (it belongs to the standalone exports); map it
+            // anyway so a future core change cannot crash the screen.
             is LoginFetch.Failed -> LoginFetchResult.Failed(fetch.kind.toUi())
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
-        if (e !is Exception && !e.isMissingPlatformApi()) throw e
-        Log.warn("ui.login", "captcha gateway failed: ${e::class.simpleName}")
-        LoginFetchResult.Failed(LoginFailureKind.Other)
+        LoginFetchResult.Failed(failureKindOf(e, "captcha fetch"))
     }
+
+    /**
+     * A gateway failure as the UI's coarse kind. An FFI/platform
+     * LinkageError is a gateway failure like any Exception; other
+     * Errors still escape. The exception text is never logged or
+     * shown: it could embed typed credentials or ERP wording — only
+     * the class (and, for a [CoreError], the mapped kind) is logged.
+     */
+    private fun failureKindOf(e: Throwable, what: String): LoginFailureKind {
+        if (e !is Exception && !e.isMissingPlatformApi()) throw e
+        val kind = (e as? CoreError)?.toUi() ?: LoginFailureKind.Other
+        Log.warn("ui.login", "$what gateway failed: ${e::class.simpleName}", fields = mapOf("kind" to kind.name))
+        return kind
+    }
+}
+
+/**
+ * The core's [CoreError] at the granularity the login UI branches on.
+ * Everything the core folds into `Other` (captcha wrong, cooldown,
+ * lockout, attempt in flight, outcome unknown, layout changed,
+ * password expired) stays [LoginFailureKind.Other] here — see the
+ * gateway doc. [CoreError.NotSignedIn] is the no-pending-challenge
+ * refusal (submit/refresh before a fetch, or after the pending
+ * challenge was consumed), which the UI answers by returning to the
+ * credentials step for a fresh fetch.
+ */
+private fun CoreError.toUi(): LoginFailureKind = when (this) {
+    is CoreError.Offline -> LoginFailureKind.Network
+    is CoreError.InvalidCredentials -> LoginFailureKind.InvalidCredentials
+    is CoreError.ErpUnavailable -> LoginFailureKind.ErpUnavailable
+    is CoreError.NotSignedIn -> LoginFailureKind.InvalidArgument
+    else -> LoginFailureKind.Other
 }
 
 private fun LoginChallengeView.toUi(): CaptchaChallengeUi {
@@ -137,20 +184,28 @@ private fun LoginManualReason.toUi(): CaptchaManualReason = when (this) {
     LoginManualReason.GATEWAY_FAILED -> CaptchaManualReason.GatewayFailed
 }
 
+/**
+ * The standalone exports' failure kind, mapped onto the coarse UI
+ * kinds. Only reachable through the defensive `LoginFetch.Failed`
+ * arm above — the core exports throw [CoreError] instead — so the
+ * kinds the core surface cannot express collapse exactly as they do
+ * in [CoreError.toUi].
+ */
 private fun FfiLoginFailureKind.toUi(): LoginFailureKind = when (this) {
     FfiLoginFailureKind.NETWORK -> LoginFailureKind.Network
     FfiLoginFailureKind.INVALID_CREDENTIALS -> LoginFailureKind.InvalidCredentials
-    FfiLoginFailureKind.CAPTCHA_WRONG -> LoginFailureKind.CaptchaWrong
-    FfiLoginFailureKind.CAPTCHA_REQUIRED -> LoginFailureKind.CaptchaRequired
-    FfiLoginFailureKind.PASSWORD_EXPIRED -> LoginFailureKind.PasswordExpired
-    FfiLoginFailureKind.LOCKED_OUT -> LoginFailureKind.LockedOut
-    FfiLoginFailureKind.COOLING_DOWN -> LoginFailureKind.CoolingDown
-    FfiLoginFailureKind.ATTEMPT_IN_FLIGHT -> LoginFailureKind.AttemptInFlight
-    FfiLoginFailureKind.OUTCOME_UNKNOWN -> LoginFailureKind.OutcomeUnknown
     FfiLoginFailureKind.ERP_UNAVAILABLE -> LoginFailureKind.ErpUnavailable
-    FfiLoginFailureKind.LAYOUT_CHANGED -> LoginFailureKind.LayoutChanged
     FfiLoginFailureKind.INVALID_ARGUMENT -> LoginFailureKind.InvalidArgument
-    FfiLoginFailureKind.OTHER -> LoginFailureKind.Other
+    FfiLoginFailureKind.CAPTCHA_WRONG,
+    FfiLoginFailureKind.CAPTCHA_REQUIRED,
+    FfiLoginFailureKind.PASSWORD_EXPIRED,
+    FfiLoginFailureKind.LOCKED_OUT,
+    FfiLoginFailureKind.COOLING_DOWN,
+    FfiLoginFailureKind.ATTEMPT_IN_FLIGHT,
+    FfiLoginFailureKind.OUTCOME_UNKNOWN,
+    FfiLoginFailureKind.LAYOUT_CHANGED,
+    FfiLoginFailureKind.OTHER,
+    -> LoginFailureKind.Other
 }
 
 /**

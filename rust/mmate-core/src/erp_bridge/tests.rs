@@ -61,8 +61,8 @@ fn attendance_fixture_round_trips_cache_into_domain() {
     assert_eq!(decoded.stamp.term, Some(term.clone()));
 
     // Domain record derived from the re-read cache equals the fresh one.
-    let domain = ErpAttendance::from(&decoded.payload);
-    assert_eq!(domain, ErpAttendance::from(&payload));
+    let domain = attendance_record(&decoded.payload);
+    assert_eq!(domain, attendance_record(&payload));
     assert_eq!(domain.courses.len(), 3);
     assert_eq!(domain.summary_total, 90);
     assert!(domain.summary_matches_courses);
@@ -120,7 +120,7 @@ fn attendance_summary_is_the_erp_boxes_never_the_row_sum() {
         }],
         fetched_at_unix: FETCHED_AT,
     };
-    let domain = ErpAttendance::from(&data);
+    let domain = attendance_record(&data);
     assert_eq!(
         (
             domain.summary_total,
@@ -158,7 +158,7 @@ fn timetable_domain_orders_slots_and_invents_nothing() {
     let decoded = decode_cache(&TIMETABLE, Some(&term), &json).unwrap();
     assert_eq!(decoded.payload, payload);
 
-    let domain = ErpTimetable::from(&decoded.payload);
+    let domain = timetable_record(&decoded.payload);
     let order: Vec<(&str, &str)> = domain
         .slots
         .iter()
@@ -243,10 +243,10 @@ fn domain_records_serialise_round_trip() {
     // The FFI increment will hand these records to Kotlin; their serde
     // shape is pinned now so that step is a binding change, not a
     // data-shape change.
-    let attendance = ErpAttendance::from(&(ATTENDANCE.parse)(ATTENDANCE_HTML, FETCHED_AT).unwrap());
+    let attendance = attendance_record(&(ATTENDANCE.parse)(ATTENDANCE_HTML, FETCHED_AT).unwrap());
     let fees = fees_record(&(FEES.parse)(FEES_HTML, FETCHED_AT).unwrap());
     let notices = notices_record(&(NOTICES.parse)(NOTICES_HTML, FETCHED_AT).unwrap());
-    let timetable = ErpTimetable::from(&(TIMETABLE.parse)(TIMETABLE_HTML, FETCHED_AT).unwrap());
+    let timetable = timetable_record(&(TIMETABLE.parse)(TIMETABLE_HTML, FETCHED_AT).unwrap());
     assert_eq!(
         serde_json::from_str::<ErpAttendance>(&serde_json::to_string(&attendance).unwrap())
             .unwrap(),
@@ -405,8 +405,8 @@ fn internal_marks_fixture_round_trips_cache_into_domain() {
     let decoded = decode_cache(&INTERNAL_MARKS, Some(&term), &json).unwrap();
     assert_eq!(decoded.payload, payload);
 
-    let domain = ErpInternalMarks::from(&decoded.payload);
-    assert_eq!(domain, ErpInternalMarks::from(&payload));
+    let domain = internal_marks_record(&decoded.payload);
+    assert_eq!(domain, internal_marks_record(&payload));
     assert_eq!(domain.courses.len(), 3);
     assert_eq!(domain.courses[0].course_code, "2301301T");
     assert_eq!(
@@ -504,7 +504,7 @@ fn results_empty_state_stores_and_stays_honest() {
     let decoded = decode_cache(&RESULTS, Some(&term), &json).unwrap();
     assert_eq!(decoded.payload, payload);
 
-    let domain = ErpResults::from(&decoded.payload);
+    let domain = results_record(&decoded.payload);
     assert!(domain.courses.is_empty());
     assert!(!domain.is_published);
     // Nothing published: no SGPA/CGPA/credit total is invented as 0.
@@ -534,7 +534,7 @@ fn exam_schedule_orders_sittings_and_flags_backlog() {
     let decoded = decode_cache(&EXAM_SCHEDULE, Some(&term), &json).unwrap();
     assert_eq!(decoded.payload, payload);
 
-    let domain = ErpExamSchedule::from(&decoded.payload);
+    let domain = exam_schedule_record(&decoded.payload);
     let order: Vec<(&str, &str, bool)> = domain
         .exams
         .iter()
@@ -587,7 +587,7 @@ fn holidays_round_trip_ordered_by_date() {
     let decoded = decode_cache(&HOLIDAYS, None, &json).unwrap();
     assert_eq!(decoded.payload, payload);
 
-    let domain = ErpHolidays::from(&decoded.payload);
+    let domain = holidays_record(&decoded.payload);
     let dates: Vec<&str> = domain
         .holidays
         .iter()
@@ -599,7 +599,7 @@ fn holidays_round_trip_ordered_by_date() {
     // Ordering is derived at read: a reversed payload re-sorts.
     let mut reversed = payload.clone();
     reversed.holidays.reverse();
-    assert_eq!(ErpHolidays::from(&reversed), domain);
+    assert_eq!(holidays_record(&reversed), domain);
 }
 
 #[test]
@@ -671,14 +671,14 @@ fn course_registered_totals_counts_and_timetable_name_join() {
 
     // The join fills timetable names by code; unmatched codes stay None.
     let timetable_payload = (TIMETABLE.parse)(TIMETABLE_HTML, FETCHED_AT).unwrap();
-    let mut timetable = ErpTimetable::from(&timetable_payload);
+    let mut timetable = timetable_record(&timetable_payload);
     assert!(
         timetable
             .slots
             .iter()
             .all(|slot| slot.course_name.is_none())
     );
-    timetable.fill_course_names(&domain);
+    fill_timetable_course_names(&mut timetable, &domain);
     let names: Vec<(&str, Option<&str>)> = timetable
         .slots
         .iter()
@@ -722,7 +722,7 @@ fn profile_domain_is_a_redacted_subset() {
     assert!(payload.email.is_some());
     assert!(!payload.extra.is_empty());
 
-    let domain = ErpProfile::from(&decoded.payload);
+    let domain = profile_record(&decoded.payload);
     assert_eq!(domain.name, "Mock Student");
     assert_eq!(domain.prn.as_deref(), Some("MOCK0000001"));
     assert_eq!(
@@ -760,7 +760,7 @@ fn profile_domain_is_a_redacted_subset() {
 fn increment2_absent_optionals_stay_none_never_zero() {
     // A published-looking result with a corrupt SGPA and one course
     // missing credits: figures become absent, totals withheld.
-    let results = ErpResults::from(&ResultData {
+    let results = results_record(&ResultData {
         semester: None,
         session: None,
         courses: vec![
@@ -846,19 +846,19 @@ fn increment2_absent_optionals_stay_none_never_zero() {
 fn increment2_domain_records_serialise_round_trip() {
     let term = term();
     let internal_marks =
-        ErpInternalMarks::from(&(INTERNAL_MARKS.parse)(INTERNAL_MARKS_HTML, FETCHED_AT).unwrap());
+        internal_marks_record(&(INTERNAL_MARKS.parse)(INTERNAL_MARKS_HTML, FETCHED_AT).unwrap());
     let detail = ErpInternalMarksDetail::from(
         &(INTERNAL_MARKS_DETAIL.parse)(INTERNAL_MARKS_DETAIL_HTML, FETCHED_AT).unwrap(),
     );
-    let results = ErpResults::from(&(RESULTS.parse)(RESULTS_HTML, FETCHED_AT).unwrap());
+    let results = results_record(&(RESULTS.parse)(RESULTS_HTML, FETCHED_AT).unwrap());
     let exams =
-        ErpExamSchedule::from(&(EXAM_SCHEDULE.parse)(EXAM_SCHEDULE_HTML, FETCHED_AT).unwrap());
-    let holidays = ErpHolidays::from(&(HOLIDAYS.parse)(HOLIDAYS_HTML, FETCHED_AT).unwrap());
+        exam_schedule_record(&(EXAM_SCHEDULE.parse)(EXAM_SCHEDULE_HTML, FETCHED_AT).unwrap());
+    let holidays = holidays_record(&(HOLIDAYS.parse)(HOLIDAYS_HTML, FETCHED_AT).unwrap());
     let placements = ErpPlacements::from(&(PLACEMENT.parse)(PLACEMENT_HTML, FETCHED_AT).unwrap());
     let registered = ErpCourseRegistered::from(
         &(COURSE_REGISTERED.parse)(COURSE_REGISTERED_HTML, FETCHED_AT).unwrap(),
     );
-    let profile = ErpProfile::from(&(PROFILE.parse)(PROFILE_HTML, FETCHED_AT).unwrap());
+    let profile = profile_record(&(PROFILE.parse)(PROFILE_HTML, FETCHED_AT).unwrap());
     // Term-scoped new pages refuse another term's envelope, like the
     // increment-1 pages.
     let results_payload = (RESULTS.parse)(RESULTS_HTML, FETCHED_AT).unwrap();
@@ -895,11 +895,26 @@ fn increment2_domain_records_serialise_round_trip() {
 }
 
 #[test]
-fn fees_and_notices_records_ride_page_content_unchanged() {
+fn attendance_fees_notices_timetable_exams_marks_grades_and_profile_records_ride_page_content_unchanged()
+ {
     // FFI increment: the records the bridge derives are exactly what
     // PageContent hands Kotlin — no second shape, no field dropped in
     // between. Fees stay read-only in the carried record too.
     use mmate_domain::policy::page_state::PageContent;
+
+    let attendance = attendance_record(&(ATTENDANCE.parse)(ATTENDANCE_HTML, FETCHED_AT).unwrap());
+    let PageContent::Attendance { data } = (PageContent::Attendance {
+        data: attendance.clone(),
+    }) else {
+        panic!("attendance content variant");
+    };
+    assert_eq!(data, attendance);
+    // Unknown threshold/OD rule: no planner verdict rides along.
+    assert!(
+        data.courses
+            .iter()
+            .all(|c| c.skippable.is_none() && c.classes_needed.is_none())
+    );
 
     let fees = fees_record(&(FEES.parse)(FEES_HTML, FETCHED_AT).unwrap());
     let PageContent::Fees { data } = (PageContent::Fees { data: fees.clone() }) else {
@@ -918,4 +933,52 @@ fn fees_and_notices_records_ride_page_content_unchanged() {
         panic!("notices content variant");
     };
     assert_eq!(data, notices);
+
+    let timetable = timetable_record(&(TIMETABLE.parse)(TIMETABLE_HTML, FETCHED_AT).unwrap());
+    let PageContent::Timetable { data } = (PageContent::Timetable {
+        data: timetable.clone(),
+    }) else {
+        panic!("timetable content variant");
+    };
+    assert_eq!(data, timetable);
+
+    let exams =
+        exam_schedule_record(&(EXAM_SCHEDULE.parse)(EXAM_SCHEDULE_HTML, FETCHED_AT).unwrap());
+    let PageContent::Exams { data } = (PageContent::Exams {
+        data: exams.clone(),
+    }) else {
+        panic!("exams content variant");
+    };
+    assert_eq!(data, exams);
+
+    let marks =
+        internal_marks_record(&(INTERNAL_MARKS.parse)(INTERNAL_MARKS_HTML, FETCHED_AT).unwrap());
+    let PageContent::Marks { data } = (PageContent::Marks {
+        data: marks.clone(),
+    }) else {
+        panic!("marks content variant");
+    };
+    assert_eq!(data, marks);
+
+    let results = results_record(&(RESULTS.parse)(RESULTS_HTML, FETCHED_AT).unwrap());
+    let PageContent::Grades { data } = (PageContent::Grades {
+        data: results.clone(),
+    }) else {
+        panic!("grades content variant");
+    };
+    assert_eq!(data, results);
+    // Display-only printed figures: no planner field rides along
+    // while MITAOE's GPA rules are unverified.
+    let json = serde_json::to_string(&data).unwrap();
+    for banned in ["planner", "needed", "target_cgpa"] {
+        assert!(!json.contains(banned), "results record carries {banned}");
+    }
+
+    let profile = profile_record(&(PROFILE.parse)(PROFILE_HTML, FETCHED_AT).unwrap());
+    let PageContent::Profile { data } = (PageContent::Profile {
+        data: profile.clone(),
+    }) else {
+        panic!("profile content variant");
+    };
+    assert_eq!(data, profile);
 }

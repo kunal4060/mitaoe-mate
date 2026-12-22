@@ -38,7 +38,7 @@ with optional `ffi` feature for BoltFFI) and the server (`erp-mcp/src/analytics.
 `records/` (attendance 75% buffers/outlook and merged timetable/next-class),
 `grades_plan/` (GPA and grade planner), `marks/` (mark weights), `exams.rs`,
 `calendar.rs` + `calendar_diff/`, `changes_diff.rs`, `outing/` (forms, time and
-views), `biometric.rs`, `course_page/`, `profile/`, and `wrapped/`.
+views), `biometric.rs`, `profile/`, and `wrapped/`.
 
 ## mmate-server & convex-client
 
@@ -106,7 +106,7 @@ App logic is split into three layered crates:
   (pure `MailboxState`/`Progress` reducers), `gmail.rs`, `guides.rs`,
   `host.rs`, `now.rs`, `server.rs`, `shell.rs` (`ShellView`, `shell_boot`),
   `foundations/` (redacting secret newtypes in `secret.rs`, `docs.rs`,
-  `session_phase.rs`), `pages/` (`mess_menu.rs`, `nav_tabs.rs`,
+  `session_phase.rs`), `pages/` (`nav_tabs.rs`,
   `erp_assets.rs`), and `policy/` (`route_plan.rs`, pure `ConsentMachine` in
   `consent.rs`, `handover_board.rs`, `otp_autofill.rs`, `page_state.rs` with
   `PageSnapshot`/`PageContent`, `problem.rs`, `queue.rs`, `settings_rows.rs`,
@@ -129,7 +129,7 @@ App logic is split into three layered crates:
 | `pages/` | one file per feature (`attendance.rs`, `timetable.rs`, `marks.rs`, `exams.rs`, `outing.rs`, ...) plus `changes.rs`, `gmail.rs`, `biometric_job.rs`, `wrapped.rs` |
 | `remote/` | `access.rs` (invite-only gate, `access.json` cache/exemption, live `access:check` watch & mandatory Burn-After-Proving), `backend.rs` (+ `backend/{rpc,auth,identity,live}.rs` over `convex-client`), `edge.rs`, `route.rs`, `plugins.rs` (`IdentityProver` / `BurnProver` under feature `proof`), `consent.rs`, `regno.rs`, `account_proof.rs`, `keys.rs`, `handover.rs`, `forwarding.rs`, `server.rs` |
 | `store.rs` (+ `store/`) | `fs.rs` (`FileSystem` port: `RealFs` in production, `InMemoryFs` with power-loss crash and `ENOSPC` fault injection in tests), sole crash-safe atomic write (`write_atomic`), JSON file I/O, `account.rs`, `decoded.rs` (1 MiB LRU decoded copies, cleared on `Core::trim_memory`) and `cookies.rs` (shared cookie store) |
-| top level | `transport.rs`, `device.rs`, `dev.rs`, `demo.rs`, `docs.rs`, `gmail.rs`, `guides.rs`, `mess_menu.rs`, `now.rs`, `settings.rs`, `semester_choice.rs`, `assistant.rs`, `inspector.rs`, `events.rs`, `obs.rs` (OS-neutral `tracing` + `LogSink`), `erp_recent.rs`, `web.rs`, `macros.rs` (`signed_in!`) |
+| top level | `transport.rs`, `device.rs`, `dev.rs`, `demo.rs`, `docs.rs`, `gmail.rs`, `guides.rs`, `now.rs`, `settings.rs`, `semester_choice.rs`, `assistant.rs`, `inspector.rs`, `events.rs`, `obs.rs` (OS-neutral `tracing` + `LogSink`), `erp_recent.rs`, `web.rs`, `macros.rs` (`signed_in!`) |
 
 - **`mmate-ffi`** — thin BoltFFI 0.32.1 `staticlib` (`crate-type = ["staticlib"]`,
   `rust/boltffi.toml` + `rust/boltffi.dev.toml`, JNI via NDK clang
@@ -519,7 +519,8 @@ synchronous `std::sync::Mutex` critical sections:
 All JSON writes go through `store::write_atomic` (`<file>.<pid>.<n>.tmp` →
 `sync_all` → `rename` → parent dir `sync_all`); `Core::sweep_temporary` removes
 orphaned `.tmp` files from crashed processes at startup. History files in
-`cacheDir` (`changes.json`, `logs/`, `activity.jsonl`) share a 20 MB cap trimmed
+`cacheDir` (`logs/`, `activity.jsonl`) plus the clean change inbox
+(`erp-pages/<namespace>/change-inbox.json`) share a 20 MB cap trimmed
 proportionally to 10 MB by `Core::enforce_store_cap`.
 
 | Root | Path | Owner | Format | Cleared on sign-out |
@@ -528,7 +529,7 @@ proportionally to 10 MB by `Core::enforce_store_cap`.
 | `filesDir` | `session.json` | `mmate-core/src/session.rs` | `PersistedErpSession` JSON (CSRF, regno, timestamps; cookies live in `CookieManager`) | Yes (also cleared by Burn-After-Proving) |
 | `filesDir` | `semesters.json` | `mmate-core/src/lib.rs` | `SemesterData` JSON (`spec::SEMESTERS`) | Yes (`STUDENT_FILES`) |
 | `filesDir` | `semester.json` | `mmate-core/src/semester_choice.rs` | Picked semester ID JSON | Yes (`STUDENT_FILES`) |
-| `filesDir` | `pages/<sem>/<spec>.json`, `pages/<sem>/attendance_detail/<key>.json`, `pages/<sem>/grade_details/<key>.json`, `pages/<sem>/marks_seen.json`, `pages/<sem>/course_page/{classes,plan}/<key>.json`, `pages/biometric/<day>.json`, `pages/{profile,mentor,grade_history,outing_general,outing_vacation,outing_weekend}.json` | `mmate-core/src/store.rs`, `pages/*` | Frozen `page-proto` JSON (plus `marks_seen.json` first-seen map) | Yes (`remove_dir_all`) |
+| `filesDir` | `pages/<sem>/<spec>.json`, `pages/<sem>/attendance_detail/<key>.json`, `pages/<sem>/grade_details/<key>.json`, `pages/<sem>/marks_seen.json`, `pages/biometric/<day>.json`, `pages/{profile,mentor,grade_history,outing_general,outing_vacation,outing_weekend}.json` | `mmate-core/src/store.rs`, `pages/*` | Frozen `page-proto` JSON (plus `marks_seen.json` first-seen map) | Yes (`remove_dir_all`) |
 | `filesDir` | `route.json` | `mmate-core/src/remote/route.rs` | `{"route":"direct"\|"proxy"}` JSON | Yes |
 | `filesDir` | `proxy.json` | `mmate-core/src/remote/route.rs` | Cached `proxy:info` Worker URL + fetched timestamp (6 h TTL) | No |
 | `filesDir` | `consent.json` | `mmate-core/src/remote/consent.rs` | `StoredConsent` JSON (remembered scope-exact grants) | Yes (`STUDENT_FILES`) |
@@ -547,13 +548,13 @@ proportionally to 10 MB by `Core::enforce_store_cap`.
 | `filesDir` | `docs/index.json` | `mmate-core/src/docs.rs` | `StoredDocIndex` JSON (Docs library metadata & sort) | No |
 | `filesDir` | `docs/downloads.json` | `mmate-core/src/docs.rs` | `Vec<StoredSavedFile>` JSON (SAF folder tracking) | No |
 | `filesDir` | `docs/pending.json` | `mmate-core/src/docs.rs` | `Vec<PendingDownload>` JSON (in-flight DownloadManager copies) | No |
-| `filesDir` | `docs/mess.json` | `mmate-core/src/mess_menu.rs` | `StoredMess` JSON (parsed mess-menu sheets & snooze day) | No |
 | `filesDir` | `live_outings.json` | `mmate-core/src/now.rs` | `SeenOutings` JSON (outing statuses for live updates) | No |
 | `filesDir` | `erp_recent.json` | `mmate-core/src/erp_recent.rs` | `StoredRecent` JSON (last 6 in-app ERP URLs per user) | Yes (`STUDENT_FILES`) |
 | `filesDir` | `demo.json` | `mmate-core/src/demo.rs` | Downloaded demo account page bundle JSON | Yes (`STUDENT_FILES`) |
 | `filesDir` | `demo_record.json` | `mmate-core/src/demo.rs` | Debuggable-only recorded pages bundle JSON | No |
 | `filesDir` | `state.json` | `core/src/mitaoemate/observability/StateDump.kt` | Debuggable-only `mitaoemate.DUMP` snapshot JSON | No |
-| `cacheDir` | `changes.json` | `mmate-core/src/pages/changes.rs` | `ChangeStore` JSON (change inbox & notification watermark) | Yes (`STUDENT_FILES`) |
+| `filesDir` | `erp-pages/<namespace>/change-inbox.json` | `mmate-core/src/erp_bridge/inbox.rs` | Clean change inbox (`ErpInboxChange` entries, seen/notification watermarks) | Yes (namespace teardown) |
+| `cacheDir` | `changes.json` | legacy | Legacy change inbox, never read | Yes (`STUDENT_FILES`) |
 | `cacheDir` | `logs/app.jsonl`, `logs/app.jsonl.1` | `mmate-core/src/obs.rs` | Structured JSON-lines log (rolls at 1 MB) | No |
 | `cacheDir` | `activity.jsonl` | `mmate-core/src/inspector/history.rs` | Finished Activity runs JSON-lines | No |
 | `cacheDir` | `guides/<path>`, `guides/<path>.etag` | `mmate-core/src/guides.rs` | Cached help JSON, WebP images & HTTP ETags | No |

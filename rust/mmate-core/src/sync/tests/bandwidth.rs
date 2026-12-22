@@ -1,5 +1,5 @@
 //! Local, offline 7-day bandwidth simulation over the real `Core`, `PageClient`, `Routed`,
-//! `Core::sync`, `PageWatch`, `Sweep`, `AcademicCalendar`, and `CourseView`.
+//! `Core::sync`, `PageWatch`, `Sweep`, and the light clean calendar.
 //!
 //! Zero production servers or real devices are contacted. Every HTTP hop passes through an
 //! instrumented `MockErpTransport` that serves real `page-proto` HTML fixtures (scaled with
@@ -12,15 +12,12 @@ use std::sync::{Arc, Mutex};
 
 use futures_lite::future::block_on;
 use page_client::client::{Hop, HopFuture, HopResponse, Transport};
-use page_client::types::{
-    CoursePageCourse, CoursePageCourses, PersistedErpSession, WeekendOutingData,
-    WeekendOutingRecord,
-};
+use page_client::types::PersistedErpSession;
 
 use crate::PageListener;
 use crate::runtime::{Clock, ManualClock, Runtime};
 use crate::store::fs::InMemoryFs;
-use crate::{Account, Core, PAGES, SEMESTERS, SESSION, Session, Shared};
+use crate::{Account, Core, SEMESTERS, SESSION, Session, Shared};
 use mmate_domain::activity::SyncKind;
 use mmate_domain::policy::page_state::{PageId, PageSnapshot};
 use mmate_domain::policy::route_plan::Route;
@@ -38,24 +35,6 @@ const FIX_CAL_MONTH: &str =
 const FIX_GRADES: &str = include_str!("../../../../page-proto/tests/fixtures/grade_view.html");
 const FIX_GRADE_HISTORY: &str =
     include_str!("../../../../page-proto/tests/fixtures/grade_history.html");
-const FIX_BIOMETRIC: &str = include_str!("../../../../page-proto/tests/fixtures/biometric.html");
-
-const FIX_COURSE_CLASSES: &str = r#"<html><body><table>
-<thead><tr><th>Sl.No</th><th>Class Group</th><th>Course Code</th><th>Course Title</th><th>Course Type</th><th>Class ID</th><th>Slot</th><th>Faculty</th><th>Action</th></tr></thead>
-<tbody>
-<tr><td>1</td><td>ALL</td><td>CSE2001</td><td>Data Structures</td><td>ETH</td><td>AP2026271000123</td><td>A1+TA1</td><td>Dr. Test Faculty - SCOPE</td><td><button onclick="javascript:processViewStudentCourseDetail('AP2026271','AP2026271000123','10001');">View</button></td></tr>
-</tbody></table></body></html>"#;
-
-const FIX_COURSE_DETAIL: &str = r#"<html><body>
-<table><thead><tr><th>Sl.No</th><th>Lecture Date</th><th>Lecture Day</th><th>Lecture Topic</th><th>Reference Material</th></tr></thead>
-<tbody>
-<tr><td>1</td><td>01-Nov-2026</td><td>SUN</td><td>Trees and Graphs</td><td><a onclick="erpDownload('course/mat1.pdf')">Slides</a></td></tr>
-</tbody></table></body></html>"#;
-
-const FIX_OUTING: &str = r#"<html><body><table>
-<thead><tr><th>Booking Id</th><th>Date</th><th>Time Slot</th><th>Place</th><th>Purpose</th><th>Status</th></tr></thead>
-<tbody><tr><td>W100</td><td>08-Nov-2026</td><td>10:00 AM - 06:00 PM</td><td>Vijayawada</td><td>Personal</td><td>Waiting for Mentor Approval</td></tr></tbody>
-</table></body></html>"#;
 
 /// Realistic uncompressed ERP HTML payload sizes (bytes) for a typical 6-course student,
 /// padded with realistic Bootstrap/CSS/comment wrapper markup that ERP actually emits.
@@ -72,11 +51,6 @@ fn realistic_target_bytes(path: &str) -> usize {
         "/erp/examinations/examGradeView/doStudentGradeView" => 26_000,
         "/erp/examinations/examGradeView/StudentGradeHistory" => 68_000,
         "/erp/getStudBioHistory" => 15_000,
-        "/erp/getSlotIdForCoursePage" => 26_000,
-        "/erp/processViewStudentCourseDetail" => 44_000,
-        "/erp/hostel/StudentGeneralOuting"
-        | "/erp/hostel/StudentWeekendOuting"
-        | "/erp/hostel/StudentVacationRequest" => 30_000,
         _ => 16_000,
     }
 }
@@ -205,12 +179,6 @@ impl MockErpTransport {
             "/erp/processViewCalendar" => FIX_CAL_MONTH.to_owned(),
             "/erp/examinations/examGradeView/doStudentGradeView" => FIX_GRADES.to_owned(),
             "/erp/examinations/examGradeView/StudentGradeHistory" => FIX_GRADE_HISTORY.to_owned(),
-            "/erp/getStudBioHistory" => FIX_BIOMETRIC.to_owned(),
-            "/erp/getSlotIdForCoursePage" => FIX_COURSE_CLASSES.to_owned(),
-            "/erp/processViewStudentCourseDetail" => FIX_COURSE_DETAIL.to_owned(),
-            "/erp/hostel/StudentGeneralOuting"
-            | "/erp/hostel/StudentWeekendOuting"
-            | "/erp/hostel/StudentVacationRequest" => FIX_OUTING.to_owned(),
             _ => "<html><body>ok</body></html>".to_owned(),
         };
         pad_erp_html(&base, realistic_target_bytes(path))
@@ -374,7 +342,7 @@ fn boot_core(
     core
 }
 
-/// Seeds initial semester pick, cached course page, and a pending weekend outing on day 1.
+/// Seeds the initial semester pick.
 fn seed_initial_cache(core: &Core, now_s: u64) {
     let semesters = page_client::types::SemesterData {
         semesters: vec![
@@ -393,67 +361,6 @@ fn seed_initial_cache(core: &Core, now_s: u64) {
     core.select_semester("seed".into(), "AP2026271".into())
         .unwrap();
 
-    // Seed 4 courses in course page so background sync rotates through course_files.
-    let courses = CoursePageCourses {
-        courses: vec![
-            CoursePageCourse {
-                id: "C1".into(),
-                code: "CSE2001".into(),
-                title: "Data Structures".into(),
-                course_type: "ETH".into(),
-            },
-            CoursePageCourse {
-                id: "C2".into(),
-                code: "CSE2002".into(),
-                title: "Algorithms".into(),
-                course_type: "ETH".into(),
-            },
-            CoursePageCourse {
-                id: "C3".into(),
-                code: "MAT2001".into(),
-                title: "Discrete Math".into(),
-                course_type: "TH".into(),
-            },
-            CoursePageCourse {
-                id: "C4".into(),
-                code: "ECE2001".into(),
-                title: "Digital Logic".into(),
-                course_type: "ETH".into(),
-            },
-        ],
-        semester_id: "AP2026271".into(),
-        update_time: now_s,
-    };
-    let cp_path = format!("{PAGES}/AP2026271/course_page.json");
-    core.make_folder_of(&cp_path);
-    core.write_plain(&cp_path, &courses);
-
-    // Seed 1 pending weekend outing (so pending_outing() is true!).
-    let weekend = WeekendOutingData {
-        records: vec![WeekendOutingRecord {
-            serial: "1".into(),
-            hostel_block: "MH1".into(),
-            room_number: "101".into(),
-            place: "Vijayawada".into(),
-            purpose: "Personal".into(),
-            time_slot: "10:00 AM - 06:00 PM".into(),
-            date: "2026-11-08".into(),
-            status: "Waiting for Mentor Approval".into(),
-            pass_id: String::new(),
-            cancel_id: "W100".into(),
-        }],
-        student: None,
-        places: Vec::new(),
-        time_slots: Vec::new(),
-        weekdays: Vec::new(),
-        max_days_ahead: 0,
-        purpose_max_length: 0,
-        notice: String::new(),
-        update_time: now_s,
-    };
-    let wk_path = format!("{PAGES}/outing_weekend.json");
-    core.make_folder_of(&wk_path);
-    core.write_plain(&wk_path, &weekend);
     // Keep session.json persisted on disk.
     let _ = SESSION;
 }
@@ -522,7 +429,7 @@ fn simulate_week_bg_plus_fg(
             block_on(w_tt.wait_opened());
             w_tt.stop();
 
-            // Once a day, student also opens Marks and CoursePage C1.
+            // Once a day, student also opens Marks.
             if h_day == 7 {
                 let w_marks = core.clone().page_watch(
                     format!("fg_marks_{hour}"),
@@ -532,13 +439,6 @@ fn simulate_week_bg_plus_fg(
                 );
                 block_on(w_marks.wait_opened());
                 w_marks.stop();
-
-                let _ = block_on(core.fetch_course_view(
-                    format!("fg_cp_{hour}"),
-                    "C1".into(),
-                    None,
-                    false,
-                ));
             }
             core.app_shown(format!("hide_{hour}"), false);
         }
@@ -616,14 +516,6 @@ fn simulate_week_fg_only(
                 block_on(w_marks.wait_opened());
                 w_marks.stop();
             }
-            if idx == 4 {
-                let _ = block_on(core.fetch_course_view(
-                    format!("fg_cp_{day}"),
-                    "C1".into(),
-                    None,
-                    false,
-                ));
-            }
             core.app_shown(format!("hide_{day}_{idx}"), false);
         }
     }
@@ -675,8 +567,13 @@ fn bandwidth_7day_measurement() {
         &w2_direct,
     );
 
-    assert!(w1_direct.0 > 0);
-    assert!(w2_direct.0 > 0);
+    // Every watched page rides the bridge envelope now (calendar
+    // was the last legacy page): a week of opens and background
+    // syncs makes no legacy ERP requests at all until the Phase F
+    // session transport lands. The simulation stays as the harness
+    // that will measure that transport when it does.
+    assert_eq!(w1_direct.0, 0);
+    assert_eq!(w2_direct.0, 0);
 
     // The proxy workloads need the real proxy route (its ETag validator cache sends
     // `If-None-Match`, so revalidations answer 304). Without `remote-server` that route

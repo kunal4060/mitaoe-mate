@@ -6,7 +6,6 @@ use super::*;
 use mmate_domain::activity::ActivityRun;
 use mmate_domain::policy::settings_rows::{SettingChange, ThemeMode};
 use mmate_domain::policy::sync_health::{PauseReason, SyncHealth};
-use mmate_domain::shell::OtpChallenge;
 
 /// Sends each view's version; the first call waits for `gate` (when given) or panics (`panics`).
 struct Heard {
@@ -160,14 +159,6 @@ fn each_change_reaches_the_view() {
     core.track_end("f".into(), run, mmate_domain::activity::TrackEnd::Done);
     assert!(!matches!(view().activity[0].run, ActivityRun::Running));
 
-    let challenge = OtpChallenge {
-        id: 1,
-        message: "Additional verification is required.".into(),
-        issued_at: 7,
-    };
-    (core.events.shell.otp_listener())(Some(challenge.clone()));
-    assert_eq!(view().otp, Some(challenge));
-
     let doc = Doc {
         id: "doc-1".into(),
         name: "Syllabus".into(),
@@ -178,7 +169,6 @@ fn each_change_reaches_the_view() {
         source: "import".into(),
         added_at: 100,
         last_opened_at: None,
-        as_mess_menu: false,
         page: 0,
         zoom: 1.0,
     };
@@ -186,25 +176,6 @@ fn each_change_reaches_the_view() {
     assert_eq!(view().docs, vec![doc]);
     core.doc_remove("f".into(), "doc-1".into()).unwrap();
     assert!(view().docs.is_empty());
-
-    let gmail = GmailAccount {
-        email: "student@mitaoestudent.ac.in".into(),
-        client: mmate_domain::gmail::GmailClient {
-            id: "cid".into(),
-            secret: None,
-            project: "proj".into(),
-        },
-        refresh_token: "tok".into(),
-        delete_after_reading: true,
-        grant_ends_at_ms: 0,
-        ended: false,
-        needs_reconnect: false,
-        days_left: None,
-    };
-    core.events.shell.set_gmail(Some(gmail.clone()));
-    assert_eq!(view().gmail, Some(gmail));
-    futures_lite::future::block_on(core.gmail_disconnect("f".into()));
-    assert_eq!(view().gmail, None);
 
     assert!(matches!(view().forwarding, Forwarding::Off { .. }));
 }

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use page_proto::dates;
+use crate::foundations::dates;
 use serde::{Deserialize, Serialize};
 
 /// Supported wire schema version for `config:status` and `GET /v1/config`.
@@ -35,7 +35,7 @@ pub const SCOPE_ERP_ALL: &str = "erp_all";
 /// Canonical kill-switch scope that pauses ERP sign-in.
 pub const SCOPE_ERP_LOGIN: &str = "erp_login";
 
-/// Canonical kill-switch scope that pauses ERP write mutations (such as outing submissions).
+/// Canonical kill-switch scope that pauses ERP write mutations.
 pub const SCOPE_ERP_WRITES: &str = "erp_writes";
 
 /// Canonical kill-switch scope that pauses scheduled/background ERP sync.
@@ -283,11 +283,8 @@ const ROUTE_SCOPES: &[(&str, &str)] = &[
     ("timetable", "page:timetable"),
     ("marks", "page:marks"),
     ("exams", "page:exams"),
-    ("grades", "page:grade_history"),
+    ("grades", "page:results"),
     ("calendar", "page:academic_calendar"),
-    ("outing", "page:outing_general"),
-    ("biometric", "page:biometric"),
-    ("coursepage", "page:course_page"),
     ("profile", "page:profile"),
 ];
 
@@ -303,18 +300,15 @@ pub fn scope_label(scope: &str) -> String {
     match scope {
         SCOPE_ERP_LOGIN => "Sign-in".to_owned(),
         SCOPE_ERP_ALL => "All ERP".to_owned(),
-        SCOPE_ERP_WRITES => "Outing requests".to_owned(),
+        SCOPE_ERP_WRITES => "ERP changes".to_owned(),
         SCOPE_BACKGROUND_SYNC => "Background sync".to_owned(),
         SCOPE_BACKUP_BACKUP => "Backup backup".to_owned(),
         "page:attendance" => "Attendance".to_owned(),
         "page:timetable" => "Timetable".to_owned(),
         "page:marks" => "Marks".to_owned(),
         "page:exams" => "Exams".to_owned(),
-        "page:grade_history" => "Grades".to_owned(),
+        "page:results" => "Grades".to_owned(),
         "page:academic_calendar" => "Calendar".to_owned(),
-        "page:outing_general" => "Outings".to_owned(),
-        "page:biometric" => "Biometric".to_owned(),
-        "page:course_page" => "Course page".to_owned(),
         "page:profile" => "Profile".to_owned(),
         other => {
             let clean = other
@@ -1609,7 +1603,7 @@ fn default_pause_title(scope: &str, below_build: Option<u64>) -> String {
     if below_build.is_some() {
         match scope {
             SCOPE_ERP_LOGIN => "Sign-in needs an update".to_owned(),
-            SCOPE_ERP_WRITES => "Outing requests need an update".to_owned(),
+            SCOPE_ERP_WRITES => "ERP changes need an update".to_owned(),
             SCOPE_BACKGROUND_SYNC => "Background sync needs an update".to_owned(),
             SCOPE_BACKUP_BACKUP => "Backup backup needs an update".to_owned(),
             SCOPE_ERP_ALL => "ERP sync needs an update".to_owned(),
@@ -1621,7 +1615,7 @@ fn default_pause_title(scope: &str, below_build: Option<u64>) -> String {
     } else {
         match scope {
             SCOPE_ERP_LOGIN => "Sign-in paused for maintenance".to_owned(),
-            SCOPE_ERP_WRITES => "Outing requests paused".to_owned(),
+            SCOPE_ERP_WRITES => "ERP changes paused".to_owned(),
             SCOPE_BACKGROUND_SYNC => "Background sync paused".to_owned(),
             SCOPE_BACKUP_BACKUP => "Backup backup paused".to_owned(),
             SCOPE_ERP_ALL => "ERP paused for maintenance".to_owned(),

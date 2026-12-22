@@ -18,8 +18,8 @@ boltffi::scaffolding!();
 
 pub mod account;
 pub mod activity;
+pub mod attendance_planner;
 pub mod backup;
-pub mod biometric_job;
 pub mod client_config;
 pub mod dev;
 pub mod erp_pages;

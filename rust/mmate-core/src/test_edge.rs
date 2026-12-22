@@ -15,6 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use crate::Core;
+use crate::events::{SecretBox, SecretError};
 #[cfg(feature = "remote-server")]
 use crate::remote::backend::identity::Refresh;
 use crate::remote::backend::{Backend, Kind};
@@ -23,6 +24,44 @@ use crate::remote::backend::{CallError, Served};
 #[cfg(feature = "remote-server")]
 use convex_client::{CallError, Served};
 use mmate_domain::policy::server_code::ServerCode;
+use std::sync::atomic::AtomicBool;
+
+/// In-memory [`SecretBox`] for tests: `seal`/`open` can be made to fail
+/// (keystore unavailable / not yet unlocked) through the two flags.
+#[derive(Default)]
+pub(crate) struct MemorySecrets(
+    Mutex<HashMap<String, Vec<u8>>>,
+    /// When set, `seal` fails (keystore unavailable).
+    pub(crate) AtomicBool,
+    /// When set, `open` fails (keystore not yet unlocked).
+    pub(crate) AtomicBool,
+);
+
+impl SecretBox for MemorySecrets {
+    fn seal(&self, name: String, bytes: Vec<u8>) -> Result<(), SecretError> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(SecretError::Unavailable {
+                reason: "keystore unavailable".into(),
+            });
+        }
+        self.0.lock().unwrap().insert(name, bytes);
+        Ok(())
+    }
+
+    fn open(&self, name: String) -> Result<Option<Vec<u8>>, SecretError> {
+        if self.2.load(Ordering::Relaxed) {
+            return Err(SecretError::Unavailable {
+                reason: "keystore locked".into(),
+            });
+        }
+        Ok(self.0.lock().unwrap().get(&name).cloned())
+    }
+
+    fn remove(&self, name: String) -> Result<(), SecretError> {
+        self.0.lock().unwrap().remove(&name);
+        Ok(())
+    }
+}
 
 /// One call the fake server got.
 pub(crate) struct Request {
@@ -571,7 +610,8 @@ pub(crate) fn signed_in(dir: &std::path::Path, base: String) -> Core {
     }
     let client = builder
         .with_session(&SessionState {
-            cookies: format!("JSESSIONID={}", page_proof::fake::SID),
+            // A 32-hex test session id, the shape ERP session cookies carry.
+            cookies: "JSESSIONID=0123456789ABCDEF0123456789ABCDEF".into(),
             csrf_token: Some("csrf-1".into()),
             registration_number: Some("22BCE0001".into()),
             otp_issued_at: None,

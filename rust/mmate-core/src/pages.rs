@@ -1,17 +1,16 @@
 //! Each ERP page a screen shows: its feature's `impl Core` block
-//! (`cached_x`, `fetch_x`) and ready-to-draw records, plus the change inbox and Gmail's OTP.
+//! (`cached_x`, `fetch_x`) and ready-to-draw records. The change
+//! inbox is not a page: it lives with the clean bridge
+//! (`erp_bridge::inbox`), fed by the sync sweep.
 
-pub(crate) mod attendance;
-pub(crate) mod biometric;
-pub(crate) mod biometric_job;
-pub(crate) mod calendar;
-pub(crate) mod changes;
-pub(crate) mod course_page;
-pub(crate) mod exams;
-pub(crate) mod gmail;
-pub(crate) mod grades;
-pub(crate) mod marks;
-pub(crate) mod outing;
-pub(crate) mod profile;
-pub(crate) mod timetable;
 pub(crate) mod wrapped;
+
+/// Legacy exam-schedule cache file name, still read by dev rollback.
+/// The exams page itself reads the bridge envelope
+/// (`erp_bridge::cache_io`).
+pub(crate) const EXAMS: &str = page_client::spec::EXAM_SCHEDULE.file;
+
+/// Legacy marks cache file name, still read by dev rollback. The
+/// marks page itself reads the bridge envelope
+/// (`erp_bridge::cache_io`).
+pub(crate) const MARKS: &str = page_client::spec::MARKS.file;

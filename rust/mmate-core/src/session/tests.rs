@@ -19,9 +19,8 @@ async fn assert_still_waiting<T>(handle: &tokio::task::JoinHandle<T>, what: &str
 }
 
 #[tokio::test]
-async fn keep_regno_skips_saving_while_session_awaits_otp() {
-    let dir =
-        std::env::temp_dir().join(format!("mmate-core-keep-regno-otp-{}", std::process::id()));
+async fn keep_regno_saves_the_regno_erp_gave() {
+    let dir = std::env::temp_dir().join(format!("mmate-core-keep-regno-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let core = crate::test_edge::signed_in(&dir, "http://127.0.0.1:9".into());
@@ -35,10 +34,6 @@ async fn keep_regno_skips_saving_while_session_awaits_otp() {
     );
     assert_eq!(core.saved_regno(), None);
     let slot = core.current().unwrap();
-    slot.write().await.begin_otp("Enter OTP".into(), 100);
-    core.keep_regno(&slot).await;
-    assert_eq!(core.saved_regno(), None);
-
     slot.write().await.mark_signed_in();
     core.keep_regno(&slot).await;
     assert_eq!(core.saved_regno().as_deref(), Some("22BCE0001"));
@@ -215,11 +210,10 @@ impl page_client::client::Transport for RefusingTransport {
 }
 
 /// A core with the shared cookie store holding `JSESSIONID=old` for an installed
-/// session (awaiting its OTP when `awaiting`), and `http` as its transport.
+/// session, and `http` as its transport.
 fn turn_core(
     name: &str,
     http: Arc<dyn page_client::client::Transport>,
-    awaiting: bool,
     debuggable: bool,
 ) -> (
     Arc<Core>,
@@ -250,7 +244,7 @@ fn turn_core(
         shared
     };
     let core = Core::for_test_on(&dir, shared).into_arc();
-    let mut session = Session::new(
+    let session = Session::new(
         Account {
             username: "22BCE0001".into(),
             password: "pw".into(),
@@ -260,116 +254,26 @@ fn turn_core(
     )
     .unwrap();
     session.cookies.activate(&core.shared.cookies, false);
-    if awaiting {
-        session.begin_otp("Enter OTP".into(), 7);
-    }
     core.install(session);
     (core, memory, dir, erp)
 }
 
-/// The OTP paths restart the session in place, activating fresh cookies: they take
-/// `session_turn` like sign-in/out, so a sign-out cannot uninstall and clear
-/// between the restart's activation and its swap and leave cookies active
-/// signed-out. (The sign-in that asked for the code freed the turn when it
-/// returned `NeedsOtp`, so answering it cannot deadlock.)
+/// Sign-out clears the installed session and its shared cookies whole,
+/// without deadlocking on the `session_turn` it itself holds.
 #[tokio::test]
-async fn otp_paths_wait_for_the_session_turn() {
-    use crate::CookiePort as _;
-
-    let (core, memory, dir, erp) = turn_core("otp", Arc::new(RefusingTransport), true, false);
-    assert_eq!(
-        memory.cookie(erp.clone()).as_deref(),
-        Some("JSESSIONID=old")
-    );
-
-    // Cancel: waits, the pending challenge and its cookies untouched meanwhile.
-    let turn = core.shared.session_turn.lock().await;
-    let cancelling = {
-        let core = core.clone();
-        tokio::spawn(async move { core.cancel_otp("f-cancel".into()).await })
-    };
-    assert_still_waiting(
-        &cancelling,
-        "cancel_otp ran while the session turn was held",
-    )
-    .await;
-    assert_eq!(
-        memory.cookie(erp.clone()).as_deref(),
-        Some("JSESSIONID=old")
-    );
-    drop(turn);
-    cancelling.await.unwrap().unwrap();
-    assert_eq!(memory.cookie(erp.clone()), None, "restart cleared them");
-    assert!(!core.current().unwrap().read().await.is_awaiting_otp());
-
-    // Submit and resend likewise (both sign in afresh here, which the transport
-    // refuses once their turn comes).
-    let turn = core.shared.session_turn.lock().await;
-    let submitting = {
-        let core = core.clone();
-        tokio::spawn(async move { core.submit_otp("f-submit".into(), "123456".into()).await })
-    };
-    assert_still_waiting(
-        &submitting,
-        "submit_otp ran while the session turn was held",
-    )
-    .await;
-    drop(turn);
-    assert!(submitting.await.unwrap().is_err());
-
-    let turn = core.shared.session_turn.lock().await;
-    let resending = {
-        let core = core.clone();
-        tokio::spawn(async move { core.resend_otp("f-resend".into()).await })
-    };
-    assert_still_waiting(&resending, "resend_otp ran while the session turn was held").await;
-    drop(turn);
-    assert!(resending.await.unwrap().is_err());
-    let _ = fs::remove_dir_all(&dir);
-}
-
-/// A stray OTP answer never starts a sign-in (MasterSoft has no emailed
-/// OTP; the old fresh sign-in was the legacy credential replay): it
-/// refuses locally, no hop reaches any transport, and a following
-/// sign-out clears whole.
-#[tokio::test]
-async fn otp_submit_refuses_locally_then_sign_out_clears_cookies() {
-    use crate::CookiePort as _;
-
-    let (core, memory, dir, erp) =
-        turn_core("otp-sign-out", Arc::new(RefusingTransport), true, false);
-    assert_eq!(
-        memory.cookie(erp.clone()).as_deref(),
-        Some("JSESSIONID=old")
-    );
-    assert!(matches!(
-        core.submit_otp("f-submit".into(), "123456".into()).await,
-        Err(CoreError::Other { .. })
-    ));
-    assert!(matches!(
-        core.resend_otp("f-resend".into()).await,
-        Err(CoreError::Other { .. })
-    ));
-    core.sign_out("f-out".into(), false).await;
-    assert_eq!(core.student(), None);
-    assert_eq!(memory.cookie(erp), None);
-    let _ = fs::remove_dir_all(&dir);
-}
-
-/// Sign-out drops the pending OTP challenge through the in-turn cancel: holding
-/// `session_turn` while calling the public `cancel_otp` would deadlock sign-out
-/// against itself.
-#[tokio::test]
-async fn sign_out_with_a_pending_otp_does_not_deadlock() {
+async fn sign_out_clears_cookies_without_deadlock() {
     use std::time::Duration;
 
     use crate::CookiePort as _;
 
-    let (core, memory, dir, erp) =
-        turn_core("otp-deadlock", Arc::new(RefusingTransport), true, false);
+    let (core, memory, dir, erp) = turn_core("sign-out", Arc::new(RefusingTransport), false);
+    assert_eq!(
+        memory.cookie(erp.clone()).as_deref(),
+        Some("JSESSIONID=old")
+    );
     tokio::time::timeout(Duration::from_secs(5), core.sign_out("f-out".into(), false))
         .await
-        .expect("sign-out finished with an OTP pending");
+        .expect("sign-out finished");
     assert_eq!(core.student(), None);
     assert_eq!(memory.cookie(erp), None);
     let _ = fs::remove_dir_all(&dir);
@@ -382,8 +286,7 @@ async fn sign_out_with_a_pending_otp_does_not_deadlock() {
 async fn dev_and_demo_preview_wait_for_the_session_turn() {
     use std::time::Duration;
 
-    let (core, _memory, dir, _erp) =
-        turn_core("dev-demo", Arc::new(RefusingTransport), false, true);
+    let (core, _memory, dir, _erp) = turn_core("dev-demo", Arc::new(RefusingTransport), true);
 
     let turn = core.shared.session_turn.lock().await;
     let setting = {
@@ -448,8 +351,7 @@ async fn dev_and_demo_preview_wait_for_the_session_turn() {
 async fn demo_sign_in_clears_the_previous_students_cookies() {
     use crate::CookiePort as _;
 
-    let (core, memory, dir, erp) =
-        turn_core("demo-sign-in", Arc::new(RefusingTransport), false, false);
+    let (core, memory, dir, erp) = turn_core("demo-sign-in", Arc::new(RefusingTransport), false);
     let old_slot = core.current().unwrap();
     core.sign_in(
         "f-demo".into(),
@@ -654,15 +556,14 @@ fn current_restore_does_not_activate_over_a_sign_out() {
 
 /// A sign-in as another student waiting on its OTP lives on its own jar: the saved
 /// student's shared cookies stay untouched (so a kill during the wait restarts the
-/// saved account over its own session, never the pending student's), cancelling
-/// the challenge keeps them too, and only the save after the OTP moves the new
-/// student's cookies into the shared store.
+/// saved account over its own session, never the pending student's), and only
+/// the save after ERP accepts the sign-in moves the new student's cookies
+/// into the shared store.
 #[tokio::test]
 async fn pending_account_switch_keeps_saved_students_cookies_until_saved() {
     use crate::CookiePort as _;
 
-    let (core, memory, dir, erp) =
-        turn_core("pending-switch", Arc::new(RefusingTransport), false, false);
+    let (core, memory, dir, erp) = turn_core("pending-switch", Arc::new(RefusingTransport), false);
     core.write_account(
         &Account {
             username: "22BCE0001".into(),
@@ -671,8 +572,8 @@ async fn pending_account_switch_keeps_saved_students_cookies_until_saved() {
         },
         false,
     );
-    // The pending switch, as `sign_in` installs it on `NeedsOtp`: own jar, OTP open.
-    let mut pending = Session::new(
+    // The pending switch, between its captcha challenge and ERP's answer: own jar.
+    let pending = Session::new(
         Account {
             username: "22BCE0002".into(),
             password: "pw-2".into(),
@@ -686,25 +587,15 @@ async fn pending_account_switch_keeps_saved_students_cookies_until_saved() {
         &erp,
         &["JSESSIONID=new; Path=/"],
     );
-    pending.begin_otp("Enter OTP".into(), 7);
     let slot = core.install(pending);
     assert!(!slot.read().await.cookies.is_shared());
     assert_eq!(
         memory.cookie(erp.clone()).as_deref(),
         Some("JSESSIONID=old"),
-        "pending student's cookies reached the shared store before the OTP"
+        "pending student's cookies reached the shared store before the save"
     );
 
-    // Cancelling restarts the pending session on its own jar, not over the store.
-    core.cancel_otp("f-cancel".into()).await.unwrap();
-    assert!(!slot.read().await.cookies.is_shared());
-    assert_eq!(
-        memory.cookie(erp.clone()).as_deref(),
-        Some("JSESSIONID=old"),
-        "cancelling the pending switch cleared the saved student's cookies"
-    );
-
-    // The OTP answered (authenticated on its own jar): the save writes the new
+    // ERP accepted (authenticated on its own jar): the save writes the new
     // account first, then activates its cookies over the old student's.
     {
         let mut session = slot.write().await;
@@ -744,12 +635,8 @@ async fn pending_account_switch_keeps_saved_students_cookies_until_saved() {
 async fn restore_drops_another_students_saved_session() {
     use crate::CookiePort as _;
 
-    let (core, memory, dir, erp) = turn_core(
-        "restore-mismatch",
-        Arc::new(RefusingTransport),
-        false,
-        false,
-    );
+    let (core, memory, dir, erp) =
+        turn_core("restore-mismatch", Arc::new(RefusingTransport), false);
     core.write_account(
         &Account {
             username: "22BCE0001".into(),
@@ -789,8 +676,7 @@ async fn restore_drops_another_students_saved_session() {
 /// restart the signed-in session, or call it fresh.
 #[tokio::test]
 async fn signed_in_and_reserved_sessions_are_not_signed_in_again() {
-    let (core, _memory, dir, _erp) =
-        turn_core("already-in", Arc::new(RefusingTransport), false, false);
+    let (core, _memory, dir, _erp) = turn_core("already-in", Arc::new(RefusingTransport), false);
     let slot = core.current().unwrap();
     let now = u64::try_from(core.shared.unix_now()).unwrap();
     let resume = |session: &mut Session, logged_in_at: u64| {
@@ -815,21 +701,16 @@ async fn signed_in_and_reserved_sessions_are_not_signed_in_again() {
     );
     assert_eq!(core.student().as_deref(), Some("22BCE0001"));
 
-    // Signed in already: a resend mails nothing and restarts nothing.
+    // Signed in already and fresh: nothing is asked of ERP again.
     {
         let mut session = slot.write().await;
         resume(&mut session, now);
         session.mark_signed_in();
     }
-    assert_eq!(core.resend_otp("f-resend".into()).await, Ok(None));
     assert!(slot.read().await.client.is_authenticated());
-
-    // A pending OTP is not fresh however recent the last sign-in was.
-    slot.write().await.begin_otp("Enter OTP".into(), now);
-    assert!(matches!(
-        core.ensure_fresh_session("f-fresh".into(), 3600).await,
-        Err(CoreError::OtpRequired { .. })
-    ));
+    core.ensure_fresh_session("f-fresh".into(), 3600)
+        .await
+        .unwrap();
 
     // A sign-in stamped in the future is unknown age, not age zero: it
     // signs in again (and the refusing transport answers), never `Ok`.
@@ -845,8 +726,8 @@ async fn signed_in_and_reserved_sessions_are_not_signed_in_again() {
     );
 
     // A rejected password with a restored, still-authenticated-looking
-    // client: a submitted code is not "no longer needed" — it must not
-    // answer Ok and close the prompt on the dead sign-in.
+    // client is never "fresh": the rejection is the answer, however
+    // recent the restored sign-in stamp.
     {
         let mut session = slot.write().await;
         session.mark_password_rejected();
@@ -854,22 +735,18 @@ async fn signed_in_and_reserved_sessions_are_not_signed_in_again() {
         assert!(session.client.is_authenticated());
     }
     assert_eq!(
-        core.submit_otp("f-rejected".into(), "123456".into()).await,
+        core.ensure_fresh_session("f-rejected".into(), 3600).await,
         Err(CoreError::InvalidCredentials)
     );
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The demo account has no ERP OTP challenge: a stray code or resend in the
-/// RAM preview (auto-fill, a stale prompt) must be refused locally, never
-/// sign in afresh with the reserved demo credentials — a rejection there
-/// wrote the demo account over the real student's saved one. `keep_regno`
-/// in the preview likewise must not save the demo username as a regno over
-/// the real student's files. The persistent demo sign-in is refused too.
+/// `keep_regno` in the RAM demo preview must not save the demo username
+/// as a regno over the real student's files, and signing out of the
+/// preview restores the real student untouched.
 #[tokio::test]
-async fn demo_otp_paths_never_sign_in_or_overwrite_the_saved_account() {
-    let (core, _memory, dir, _erp) =
-        turn_core("demo-otp", Arc::new(RefusingTransport), false, false);
+async fn demo_preview_never_overwrites_the_saved_account() {
+    let (core, _memory, dir, _erp) = turn_core("demo-preview", Arc::new(RefusingTransport), false);
     core.write_account(
         &Account {
             username: "22BCE0001".into(),
@@ -880,16 +757,6 @@ async fn demo_otp_paths_never_sign_in_or_overwrite_the_saved_account() {
     );
     core.enter_demo_preview("f-preview".into()).await.unwrap();
     assert!(core.is_demo_preview());
-    // The refusing transport would answer a real sign-in attempt with a
-    // network error; the demo refusal is local and immediate.
-    assert!(matches!(
-        core.submit_otp("f-submit".into(), "123456".into()).await,
-        Err(CoreError::Other { .. })
-    ));
-    assert!(matches!(
-        core.resend_otp("f-resend".into()).await,
-        Err(CoreError::Other { .. })
-    ));
     let slot = core.current().unwrap();
     core.keep_regno(&slot).await;
     assert_eq!(core.saved_username().as_deref(), Some("22BCE0001"));
@@ -901,22 +768,6 @@ async fn demo_otp_paths_never_sign_in_or_overwrite_the_saved_account() {
     assert_eq!(core.student().as_deref(), Some("22BCE0001"));
     assert_eq!(core.saved_username().as_deref(), Some("22BCE0001"));
 
-    // The persistent demo account likewise never answers or resends a code.
-    core.sign_in(
-        "f-demo".into(),
-        demo::USERNAME.into(),
-        demo::PASSWORD.into(),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        core.submit_otp("f-submit".into(), "123456".into()).await,
-        Err(CoreError::Other { .. })
-    ));
-    assert!(matches!(
-        core.resend_otp("f-resend".into()).await,
-        Err(CoreError::Other { .. })
-    ));
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -929,6 +780,8 @@ mod erp_login {
     use erp_client::mock::ScriptedTransport;
     use erp_proto::http::Method;
 
+    use crate::events::SecretBox as _;
+    use crate::test_edge::MemorySecrets;
     use crate::{LoginChallengeFetch, Shared};
 
     const LOGIN_PAGE: &str = r#"<!DOCTYPE html><html><body>
@@ -976,6 +829,40 @@ mod erp_login {
         )
         .into_arc();
         (core, dir)
+    }
+
+    /// [`core_with`] with a secret box, so the attempt gate seals to it.
+    fn core_with_secrets(
+        name: &str,
+        transport: Arc<ScriptedTransport>,
+        secrets: Arc<MemorySecrets>,
+    ) -> (Arc<Core>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "mmate-core-erp-login-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let core = core_restarted(&dir, transport, secrets);
+        (core, dir)
+    }
+
+    /// A fresh core over an existing dir and secret box: the next
+    /// process after a death, with nothing in memory carried over.
+    fn core_restarted(
+        dir: &std::path::Path,
+        transport: Arc<ScriptedTransport>,
+        secrets: Arc<MemorySecrets>,
+    ) -> Arc<Core> {
+        Core::for_test_on(
+            dir,
+            Shared {
+                erp_test_transport: Some(transport),
+                secrets: Some(secrets),
+                ..Shared::default()
+            },
+        )
+        .into_arc()
     }
 
     /// GET / -> login page -> captcha image.
@@ -1156,6 +1043,182 @@ mod erp_login {
             "sign-out reset nothing"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Process death is not a budget reset: the wrong captcha's
+    /// cooldown is sealed at submit, and the next process — fresh
+    /// core, same dir and secret box — restores it, refusing the
+    /// retry before anything is sent.
+    #[tokio::test]
+    async fn cooldown_and_budget_survive_process_death() {
+        let secrets = Arc::new(MemorySecrets::default());
+        let transport = Arc::new(ScriptedTransport::new());
+        let (core, dir) = core_with_secrets("death", transport.clone(), secrets.clone());
+        script_challenge(&transport);
+        core.fetch_login_challenge("f".into(), "MOCK0000001".into(), "mock-password".into())
+            .await
+            .unwrap();
+        transport.push_html(&format!("<p>Captcha entered is incorrect</p>{LOGIN_PAGE}"));
+        let wrong = core.submit_login("f".into(), "zzzzz".into(), false).await;
+        assert!(matches!(wrong, Err(CoreError::Other { .. })), "{wrong:?}");
+        assert_eq!(transport.count_method(Method::Post), 1);
+
+        // The failure is sealed, not just remembered.
+        let sealed = secrets
+            .open(crate::ERP_GATE_SECRET.into())
+            .unwrap()
+            .expect("gate sealed at submit");
+        let gate: erp_proto::auth::AttemptGate = serde_json::from_slice(&sealed).unwrap();
+        assert_eq!(gate.consecutive_credential_failures(), 1);
+        assert!(gate.cooldown_until_unix() > 0);
+        drop(core);
+
+        // The next process restores it: a fresh challenge and an
+        // immediate submit are refused by the gate, sending nothing.
+        let transport = Arc::new(ScriptedTransport::new());
+        let core = core_restarted(&dir, transport.clone(), secrets);
+        script_challenge(&transport);
+        core.fetch_login_challenge("f".into(), "MOCK0000001".into(), "mock-password".into())
+            .await
+            .unwrap();
+        let cooled = core.submit_login("f".into(), "Ab3dE".into(), false).await;
+        assert!(matches!(cooled, Err(CoreError::Other { .. })), "{cooled:?}");
+        assert_eq!(
+            transport.count_method(Method::Post),
+            0,
+            "restart reset nothing"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A `Shared` whose gate seals to `secrets`: one process, for the
+    /// gate-persistence units below.
+    fn shared_with_secrets(secrets: Arc<MemorySecrets>) -> Shared {
+        Shared {
+            secrets: Some(secrets),
+            ..Shared::default()
+        }
+    }
+
+    /// A gate with `failures` credential failures recorded, the last
+    /// at `now` (each earlier one a cooldown before the next).
+    fn gate_with_failures(failures: u32, now: u64) -> erp_proto::auth::AttemptGate {
+        let mut gate = erp_proto::auth::AttemptGate::new();
+        let mut at = now.saturating_sub(u64::from(failures) * 3600);
+        for _ in 0..failures {
+            at += 3600;
+            let permit = gate.begin(true, at).unwrap();
+            gate.record_failure(permit, erp_proto::auth::FailureKind::CaptchaWrong, None, at);
+        }
+        gate
+    }
+
+    #[test]
+    fn sealed_gate_restores_once_and_never_twice() {
+        let secrets = Arc::new(MemorySecrets::default());
+        let now = u64::try_from(shared_with_secrets(secrets.clone()).unix_now()).unwrap();
+        shared_with_secrets(secrets.clone()).keep_erp_gate(&gate_with_failures(1, now));
+
+        let restarted = shared_with_secrets(secrets);
+        let gate = restarted.take_erp_gate().expect("sealed gate restored");
+        assert_eq!(gate.consecutive_credential_failures(), 1);
+        assert!(gate.cooldown_until_unix() > now, "cooldown restored");
+        assert!(
+            restarted.take_erp_gate().is_none(),
+            "the sealed copy never seeds a second client"
+        );
+    }
+
+    #[test]
+    fn a_kept_gate_supersedes_the_sealed_copy_and_is_taken_once() {
+        let secrets = Arc::new(MemorySecrets::default());
+        let now = u64::try_from(shared_with_secrets(secrets.clone()).unix_now()).unwrap();
+        shared_with_secrets(secrets.clone()).keep_erp_gate(&gate_with_failures(1, now));
+
+        // This process harvests a newer gate before any take: the
+        // sealed older one must not come back after it is taken.
+        let shared = shared_with_secrets(secrets);
+        shared.keep_erp_gate(&gate_with_failures(2, now));
+        let gate = shared.take_erp_gate().expect("kept gate taken");
+        assert_eq!(gate.consecutive_credential_failures(), 2);
+        assert!(shared.take_erp_gate().is_none());
+    }
+
+    #[test]
+    fn an_attempt_in_flight_at_death_recovers_with_the_base_cooldown() {
+        let secrets = Arc::new(MemorySecrets::default());
+        let shared = shared_with_secrets(secrets.clone());
+        let now = u64::try_from(shared.unix_now()).unwrap();
+        let gate = erp_proto::auth::AttemptGate::new();
+        shared.persist_erp_gate_attempt(&gate, now);
+        assert!(!gate.attempt_in_flight(), "the live gate is untouched");
+
+        // Death mid-POST: the outcome is unknown, ERP may have counted
+        // it, so the restored gate cools down instead of reopening.
+        let gate = shared_with_secrets(secrets)
+            .take_erp_gate()
+            .expect("sealed gate restored");
+        assert!(!gate.attempt_in_flight());
+        assert_eq!(gate.consecutive_credential_failures(), 0);
+        assert!(gate.cooldown_until_unix() > now, "base cooldown applies");
+        assert!(gate.cooldown_until_unix() <= now + 30);
+    }
+
+    #[test]
+    fn a_success_reset_is_sealed_over_the_failure_budget() {
+        let secrets = Arc::new(MemorySecrets::default());
+        let shared = shared_with_secrets(secrets.clone());
+        let now = u64::try_from(shared.unix_now()).unwrap();
+        // One failure an hour ago: its cooldown has elapsed.
+        let mut gate = gate_with_failures(1, now - 3600);
+        shared.keep_erp_gate(&gate);
+        let permit = gate.begin(true, now).unwrap();
+        gate.record_success(permit);
+        shared.persist_erp_gate(&gate);
+
+        let gate = shared_with_secrets(secrets)
+            .take_erp_gate()
+            .expect("sealed gate restored");
+        assert_eq!(gate.consecutive_credential_failures(), 0);
+        assert_eq!(gate.cooldown_until_unix(), 0);
+    }
+
+    #[test]
+    fn a_corrupt_sealed_gate_is_dropped_and_sealed_over() {
+        let secrets = Arc::new(MemorySecrets::default());
+        secrets
+            .seal(crate::ERP_GATE_SECRET.into(), b"not a gate".to_vec())
+            .unwrap();
+        let shared = shared_with_secrets(secrets.clone());
+        assert!(shared.take_erp_gate().is_none(), "never guessed");
+
+        let now = u64::try_from(shared.unix_now()).unwrap();
+        shared.keep_erp_gate(&gate_with_failures(1, now));
+        let gate = shared_with_secrets(secrets)
+            .take_erp_gate()
+            .expect("fresh gate sealed over the corrupt copy");
+        assert_eq!(gate.consecutive_credential_failures(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_sealed_gate_is_never_sealed_over() {
+        let secrets = Arc::new(MemorySecrets::default());
+        let now = u64::try_from(shared_with_secrets(secrets.clone()).unix_now()).unwrap();
+        shared_with_secrets(secrets.clone()).keep_erp_gate(&gate_with_failures(1, now));
+
+        // The Keystore cannot open just now: this process runs on a
+        // fresh gate, but sealing it would erase the unread budget.
+        secrets.2.store(true, std::sync::atomic::Ordering::Relaxed);
+        let shared = shared_with_secrets(secrets.clone());
+        assert!(shared.take_erp_gate().is_none());
+        shared.keep_erp_gate(&erp_proto::auth::AttemptGate::new());
+        shared.persist_erp_gate(&erp_proto::auth::AttemptGate::new());
+
+        secrets.2.store(false, std::sync::atomic::Ordering::Relaxed);
+        let gate = shared_with_secrets(secrets)
+            .take_erp_gate()
+            .expect("the unread budget survived");
+        assert_eq!(gate.consecutive_credential_failures(), 1);
     }
 
     #[tokio::test]

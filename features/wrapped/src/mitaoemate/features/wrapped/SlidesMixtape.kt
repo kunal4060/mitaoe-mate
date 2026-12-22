@@ -28,13 +28,12 @@ private fun WrappedMixtapeTone.ink() = when (this) {
 }
 
 internal fun mixtapeSlide(r: WrappedReport): Slide? {
-    // Hostel/outing tracks are not MITAOE facts (no such ERP module), and GPA/CGPA
-    // tracks stay out while GPA semantics are unsourced: always the without-hostel
-    // tape, and the without-either tape whenever grades are hidden or unsourced.
+    // GPA/CGPA tracks stay out while GPA semantics are unsourced: the
+    // without-grades tape whenever grades are hidden or unsourced.
     // Five tracks by construction; a drift-scale list composed that many
     // rows in a fixed-height column, and a blank opener/album left the
     // tile and heading empty. Either is no tape, not a partial one.
-    fun of(p: Privacy) = (if (p.grades || !GPA_SEMANTICS_SOURCED) r.mixtapeWithoutEither else r.mixtapeWithoutHostel)
+    fun of(p: Privacy) = (if (p.grades || !GPA_SEMANTICS_SOURCED) r.mixtapeWithoutGrades else r.mixtape)
         ?.takeIf { it.tracks.size in 1..8 && it.tracks.first().title.isNotBlank() && it.albumTitle.isNotBlank() }
     val tape = of(Privacy()) ?: return null
     val hidden = of(Privacy(grades = true))

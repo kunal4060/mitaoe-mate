@@ -146,11 +146,7 @@ fn history_keeps_finished_runs_once_and_trims_the_oldest() {
     .unwrap();
     let view = LogView::open(&dir, 2000);
     view.poll();
-    let shown: Vec<String> = view
-        .runs(0, false, true)
-        .into_iter()
-        .map(|run| run.id)
-        .collect();
+    let shown: Vec<String> = view.runs(0, true).into_iter().map(|run| run.id).collect();
     assert_eq!(shown, ["c", "b", "a"]);
     // Kotlin's lines read back, and trimming drops whole lines from the front.
     let kotlin = r#"{"id":"k","flows":["k"],"title":"Marks","trigger":"AfterOtp","t":5,"steps":[{"label":"OTP","state":"WaitingOtp","t":5,"pages":[{"name":"Marks","status":"200"}],"count":1}]}"#;
@@ -238,7 +234,7 @@ fn saved_waiting_and_running_steps_settle_and_blank_cache_reads_nothing() {
     .unwrap();
     let view = LogView::open(&dir, 2000);
     view.poll();
-    let shown = view.runs(5000, false, true);
+    let shown = view.runs(5000, true);
     assert_eq!(shown.len(), 2);
     assert!(shown.iter().all(|run| !run.waiting && !run.running));
     assert!(
@@ -251,7 +247,7 @@ fn saved_waiting_and_running_steps_settle_and_blank_cache_reads_nothing() {
     // No cache dir: never a cwd-relative logs/ or activity.jsonl.
     let blank = LogView::open(Path::new(""), 10);
     assert!(!blank.poll());
-    assert!(blank.runs(0, false, true).is_empty());
+    assert!(blank.runs(0, true).is_empty());
 }
 
 #[test]
@@ -283,11 +279,7 @@ fn saved_runs_newer_than_the_logs_still_show_first() {
     .unwrap();
     let view = LogView::open(&dir, 2000);
     view.poll();
-    let shown: Vec<String> = view
-        .runs(0, false, true)
-        .into_iter()
-        .map(|r| r.id)
-        .collect();
+    let shown: Vec<String> = view.runs(0, true).into_iter().map(|r| r.id).collect();
     assert_eq!(shown, ["new", "old"]);
     let _ = fs::remove_dir_all(&dir);
 }

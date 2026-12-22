@@ -41,6 +41,10 @@ pub(crate) mod access {
     pub(crate) struct FeatureFlagsCell(Mutex<FeatureFlags>);
 
     impl FeatureFlagsCell {
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server API; no local-only caller"
+        )]
         pub(crate) fn load(&self) -> FeatureFlags {
             // Always off, whatever a caller stored: no server, no server features.
             drop(self.0.lock().unwrap_or_else(PoisonError::into_inner));
@@ -136,7 +140,6 @@ pub(crate) mod account_proof {
             headers: Vec<Header>,
             timeout_ms: u32,
         ) -> Result<ProofSocketOpened, TransportError>;
-        fn trust_roots(&self) -> Vec<Vec<u8>>;
     }
 
     #[async_trait::async_trait]
@@ -689,7 +692,11 @@ pub(crate) mod consent {
         shared.consent().machine.forget_all();
     }
 
-    /// Whether `flow` has the student on screen (the OTP prompt's gate).
+    /// Whether `flow` has the student on screen (the consent prompt's gate).
+    #[expect(
+        dead_code,
+        reason = "stub mirrors the frozen remote-server API; no local-only caller"
+    )]
     pub(crate) fn attended(shared: &Shared, flow: &str) -> bool {
         !flow.is_empty()
             && shared.events.shell.watching()
@@ -852,6 +859,10 @@ pub(crate) mod consent {
             gate
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server test API; no local-only caller"
+        )]
         pub(crate) fn yes(core: &Core) -> Arc<TestGate> {
             install(core, true, false)
         }
@@ -864,6 +875,10 @@ pub(crate) mod consent {
             install(core, true, true)
         }
 
+        #[expect(
+            dead_code,
+            reason = "stub mirrors the frozen remote-server test API; no local-only caller"
+        )]
         pub(crate) fn signed_in(core: &Core) {
             let account = Account {
                 username: "22BCE0001".into(),
@@ -1216,7 +1231,6 @@ pub(crate) mod keys {
         pub async fn create_key(
             &self,
             _flow: String,
-            _outings: bool,
             _pair_code: Option<String>,
             _name: Option<String>,
         ) -> Result<NewKey, CoreError> {
@@ -1249,15 +1263,6 @@ pub(crate) mod keys {
             _flow: String,
             _from: Option<String>,
         ) -> Result<u32, CoreError> {
-            Err(super::unavailable())
-        }
-
-        pub async fn set_key_outings(
-            &self,
-            _flow: String,
-            _id: String,
-            _outings: bool,
-        ) -> Result<(), CoreError> {
             Err(super::unavailable())
         }
 

@@ -192,10 +192,11 @@ impl PageFetcher for FakeFetcher {
 
     fn cached_content(&self, _page: &PageId, _item: &str, _flow: &str) -> Option<PageContent> {
         self.saved.lock().unwrap().map(|data| PageContent::Marks {
-            data: erp_analytics::marks::Marks {
-                semester_id: String::new(),
+            data: mmate_domain::erp_pages::ErpInternalMarks {
+                semester: None,
+                session: None,
                 courses: Vec::new(),
-                updated_at: data.updated_at,
+                fetched_at_unix: u64::try_from(data.updated_at).unwrap_or(0),
             },
         })
     }
@@ -605,9 +606,7 @@ fn page_watch_and_history_sync_share_one_in_flight_request_and_refetch_after() {
 
 // Every ERP request goes through the queue (`Core::page`), whoever asks.
 
-use crate::sync::asking;
-use crate::test_erp::{Erp, SEMESTER, signed_in};
-use mmate_domain::policy::queue::RunSource;
+use crate::test_erp::signed_in;
 
 fn watch(core: &Arc<Core>, page: PageId) -> (Arc<PageWatch>, async_channel::Receiver<PageStatus>) {
     watch_item(core, page, "")
@@ -625,227 +624,80 @@ fn watch_item(
     (watch, statuses)
 }
 
-#[test]
-fn a_direct_fetch_of_a_day_joins_the_screens_fetch_of_it() {
-    let clock = ManualClock::default();
-    let (core, erp) = signed_in("join-day", &clock);
-    let day = 20_400;
-    let key = core.run_key(PageId::Biometric, day.to_string());
-    let open = erp.shut();
-    let (_watch, statuses) = watch_item(&core, PageId::Biometric, &day.to_string());
-    assert!(entered(&erp).starts_with("biometric"));
-    // The biometric job (or Wrapped) asks for the same day: same key, so it joins.
-    let joined = core.schedule.flight.watch_joined(&key);
-    let direct = core.schedule.runtime.spawn("f.job", {
-        let core = core.clone();
-        async move { core.fetch_biometric("f.job".into(), day).await }
-    });
-    block_on(joined.recv()).unwrap();
-    open.close();
-    assert_eq!(block_on(direct).unwrap().day, day);
-    until(&statuses, is_ready);
-    let asked = erp.asked();
-    assert_eq!(
-        asked.iter().filter(|a| a.starts_with("biometric")).count(),
-        1,
-        "{asked:?}"
-    );
-}
-
 fn is_ready(status: &PageStatus) -> bool {
     matches!(status, PageStatus::Ready { .. })
 }
 
-/// The next request `erp` hears.
-fn entered(erp: &Erp) -> String {
-    block_on(erp.entered.recv()).unwrap()
-}
-
 #[test]
-fn a_direct_fetch_and_a_page_watch_share_one_request() {
+fn grades_watch_reads_results_envelope_and_refuses_fetch() {
+    // Grades swapped to the bridge record (fees/notices pattern):
+    // with no stored current term the watch reads nothing (never
+    // the legacy grades cache), a real account's fetch refuses by
+    // spec name until the Phase F transport lands, and a stored
+    // envelope serves its per-semester summaries as the count.
     let clock = ManualClock::default();
-    let (core, erp) = signed_in("join-direct", &clock);
-    let key = core.run_key(PageId::Attendance, "");
-    assert_eq!(key.to_string(), format!("attendance//{SEMESTER}"));
-    let open = erp.shut();
-    // Kotlin's own fetch (Wrapped's) first; the screen opened meanwhile joins it.
-    let direct = core.schedule.runtime.spawn("f.direct", {
-        let core = core.clone();
-        async move { core.fetch_attendance("f.direct".into()).await }
-    });
-    assert_eq!(entered(&erp), "attendance");
-    let joined = core.schedule.flight.watch_joined(&key);
-    let (_watch, statuses) = watch(&core, PageId::Attendance);
-    block_on(joined.recv()).unwrap();
-    open.close();
-    assert!(!block_on(direct).unwrap().courses.is_empty());
-    until(&statuses, is_ready);
-    // Counted alone: the calendar check that follows attendance may have asked too.
-    let asked = erp.asked();
+    let (core, _erp) = signed_in("grades-watch", &clock);
+    assert!(super::cached_with_content(&PageId::Grades, &core, "f", "").is_none());
+    let err = block_on(super::fetch_with_content(
+        PageId::Grades,
+        core.clone(),
+        "f".into(),
+        String::new(),
+    ))
+    .unwrap_err();
     assert_eq!(
-        asked.iter().filter(|a| *a == "attendance").count(),
-        1,
-        "{asked:?}"
+        err,
+        CoreError::Other {
+            reason: "erp transport not wired yet: results".into(),
+        }
     );
-}
 
-#[test]
-fn a_direct_fetch_joins_the_page_watch_and_gets_its_page() {
-    let clock = ManualClock::default();
-    let (core, erp) = signed_in("join-watch", &clock);
-    let key = core.run_key(PageId::Attendance, "");
-    let open = erp.shut();
-    let (_watch, statuses) = watch(&core, PageId::Attendance);
-    assert_eq!(entered(&erp), "attendance");
-    let joined = core.schedule.flight.watch_joined(&key);
-    let direct = core.schedule.runtime.spawn("f.direct", {
-        let core = core.clone();
-        async move { core.fetch_attendance("f.direct".into()).await }
-    });
-    block_on(joined.recv()).unwrap();
-    open.close();
-    // The request inside the watch's run left its page for the caller that joined.
-    assert!(!block_on(direct).unwrap().courses.is_empty());
-    until(&statuses, is_ready);
-    // Counted alone: the calendar check that follows attendance may have asked too.
-    let asked = erp.asked();
-    assert_eq!(
-        asked.iter().filter(|a| *a == "attendance").count(),
-        1,
-        "{asked:?}"
-    );
-}
-
-/// A request for `day`'s punches waits in the queue (or runs).
-fn day_queued(core: &Core, day: i32) -> bool {
-    let key = core.run_key(PageId::Biometric, day.to_string());
-    core.schedule.flight.is_running(&key)
-}
-
-#[test]
-fn a_tap_overtakes_the_biometric_jobs_waiting_days() {
-    let clock = ManualClock::default();
-    let (core, erp) = signed_in("biometric", &clock);
-    core.settings.set(SettingChange::Tunable {
-        key: TunableKey::FetchLanesMax,
-        value: Some(1),
-    });
-    let open = erp.shut();
-    let job = |day: i32| {
-        let core = core.clone();
-        let background = RunOpts {
-            source: RunSource::Background,
-            user: false,
-            has_cache: false,
-            priority: None,
-        };
-        core.schedule.runtime.spawn("f.job", {
-            let core = core.clone();
-            asking(
-                background,
-                async move { core.fetch_day(day).await.map(drop) },
-            )
-        })
+    let term = erp_proto::term::TermKey::new("2026-27", "Semester 3").unwrap();
+    core.erp_store_current_term(crate::erp_bridge::cache_io::CacheNamespace::Real, &term)
+        .unwrap();
+    let summary = |sgpa: f32, cgpa: f32| erp_proto::types::ResultSummary {
+        session: Some("2025-26".into()),
+        section: None,
+        registered_courses: Some(6),
+        failed_courses: Some(0),
+        registered_credits: Some(22.0),
+        earned_credits: Some(22.0),
+        sgpa: Some(sgpa),
+        cgpa: Some(cgpa),
+        result_date: None,
     };
-    // The job's first day takes the one lane; its next waits.
-    let first = job(20_000);
-    assert_eq!(
-        entered(&erp),
-        format!("biometric:{}", erp_analytics::biometric::erp_date(20_000))
-    );
-    let second = job(20_001);
-    while !day_queued(&core, 20_001) {
-        std::thread::yield_now();
-    }
-    // The student opens a day: it goes before the job's waiting one.
-    let tap = core.schedule.runtime.spawn("f.tap", {
-        let core = core.clone();
-        async move { core.fetch_biometric("f.tap".into(), 20_002).await.map(drop) }
-    });
-    while !day_queued(&core, 20_002) {
-        std::thread::yield_now();
-    }
-    open.close();
-    for run in [first, tap, second] {
-        block_on(run).unwrap();
-    }
-    let days: Vec<String> = [20_000, 20_002, 20_001]
-        .map(|day| format!("biometric:{}", erp_analytics::biometric::erp_date(day)))
-        .into();
-    assert_eq!(erp.asked(), days);
-}
-
-#[test]
-fn grade_details_wait_for_a_lane() {
-    let clock = ManualClock::default();
-    let (core, erp) = signed_in("details", &clock);
-    let semester = "AP2025261";
-    let grades = core.at(format!(
-        "{}/{semester}/{}",
-        crate::PAGES,
-        crate::pages::grades::GRADES
-    ));
-    std::fs::create_dir_all(grades.parent().unwrap()).unwrap();
-    std::fs::write(
-        grades,
-        include_str!("../../../../page-proto/tests/fixtures/grade_view.expected.json"),
+    let results = erp_proto::types::ResultData {
+        semester: Some("Semester 3".into()),
+        session: Some("2026-27".into()),
+        courses: Vec::new(),
+        sgpa: Some(8.71),
+        cgpa: Some(8.56),
+        summaries: vec![summary(8.42, 8.42), summary(8.71, 8.56)],
+        fetched_at_unix: 1_700_000_000,
+    };
+    let generation = core
+        .erp_cache_reserve_generation(crate::erp_bridge::cache_io::CacheNamespace::Real)
+        .unwrap();
+    core.erp_cache_store(
+        crate::erp_bridge::cache_io::CacheNamespace::Real,
+        &erp_proto::pagespec::RESULTS,
+        &erp_proto::pagespec::Query::for_term(&term),
+        generation,
+        results.fetched_at_unix,
+        &results,
     )
     .unwrap();
-    let (release, blocker) = hold_lane_with_a_page(&core);
-    let details = core.schedule.runtime.spawn("f.details", {
-        let core = core.clone();
-        async move {
-            core.fetch_grade_details(
-                "f.details".into(),
-                semester.into(),
-                "AP2025261000123".into(),
-            )
-            .await
-            .map(drop)
-        }
-    });
-    // The key `saved` queues under, built the same way: hardcoding its
-    // args encoding here spun forever when that encoding changed.
-    let key = core.request_key(
-        page_client::spec::GRADE_DETAILS.name,
-        Some(semester),
-        &[("course_id", "AP2025261000123")],
-    );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !core.schedule.flight.is_running(&key) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "grade details never queued; asked: {:?}",
-            erp.asked()
-        );
-        std::thread::yield_now();
-    }
-    assert!(erp.asked().is_empty(), "queued behind the lane");
-    release.close();
-    block_on(blocker).unwrap();
-    block_on(details).unwrap();
-    assert_eq!(erp.asked(), ["grade_details:AP2025261000123"]);
-}
-
-/// Holds the only lane with a page run until the sender closes.
-fn hold_lane_with_a_page(
-    core: &Arc<Core>,
-) -> (async_channel::Sender<()>, crate::sync::RunResult<()>) {
-    core.settings.set(SettingChange::Tunable {
-        key: TunableKey::FetchLanesMax,
-        value: Some(1),
-    });
-    let (release, hold) = async_channel::bounded::<()>(1);
-    let blocker = core.schedule.flight.start(
-        core.run_key(PageId::Profile, ""),
-        "f.hold",
-        RunOpts::default(),
-        async move {
-            hold.recv().await.ok();
-            Ok(())
-        },
-    );
-    (release, blocker.result)
+    let (data, content) =
+        super::cached_with_content(&PageId::Grades, &core, "f", "").expect("seeded results");
+    assert_eq!(data.updated_at, 1_700_000_000);
+    // Summaries are the rows (the history); no course rows exist.
+    assert_eq!(data.count, Some(2));
+    let PageContent::Grades { data } = content else {
+        panic!("grades content");
+    };
+    assert_eq!(data.cgpa, Some(8.56));
+    assert_eq!(data.summaries.len(), 2);
+    assert!(data.is_published);
 }
 
 /// Each spec is a [`PageId`] row's one request, or listed here with why it has no row of its own.
@@ -854,17 +706,55 @@ fn every_spec_has_a_page_row_or_a_reason() {
     let without_row = [
         // The semester list: read with the timetable's machine, not a page on screen.
         page_client::spec::SEMESTERS.name,
-        // Pages with arguments, reached through a row's item: AttendanceDetail, Grades (the
-        // semester), Biometric (the day), CoursePageCourse (classes and plans).
+        // Pages with arguments, reached through a row's item: AttendanceDetail.
         page_client::spec::FULL_ATTENDANCE.name,
+        // Grades swapped to the bridge record: its row reads the
+        // ERP envelope, not these legacy specs; they stay listed
+        // until page-client drops them.
         page_client::spec::GRADES.name,
-        page_client::spec::BIOMETRIC.name,
+        page_client::spec::GRADE_HISTORY.name,
+        // The legacy course page: MITAOE has no LMS, so no row reads these
+        // specs any more; they stay listed until page-client drops them.
+        page_client::spec::COURSE_PAGE_COURSES.name,
         page_client::spec::COURSE_PAGE_CLASSES.name,
         page_client::spec::COURSE_PAGE_DETAIL.name,
-        // One course's breakdown, fetched when it is opened in Grades.
+        // The legacy outing pages: MITAOE has no general/weekend outing, so
+        // no row reads these specs any more; they stay listed until
+        // page-client drops them.
+        page_client::spec::GENERAL_OUTING.name,
+        page_client::spec::WEEKEND_OUTING.name,
+        page_client::spec::VACATION_OUTING.name,
+        // One course's breakdown: no bridge record, and the grades
+        // screen is results display-only now.
         page_client::spec::GRADE_DETAILS.name,
-        // Saved by Profile's fetch.
+        // No row reads the mentor spec any more: the profile page
+        // swapped to the bridge record (redacted subset, no mentor
+        // surface) and mentor has no bridge record yet; the spec
+        // stays listed until page-client drops it.
         page_client::spec::MENTOR.name,
+        // Profile swapped to the bridge record: its row reads the
+        // ERP envelope, not this legacy spec; the spec stays listed
+        // until page-client drops it.
+        page_client::spec::PROFILE.name,
+        // Timetable swapped to the bridge record: its row reads the
+        // ERP envelope, not this legacy spec; the spec stays listed
+        // until page-client drops it.
+        page_client::spec::TIMETABLE.name,
+        // Exams swapped to the bridge record: its row reads the
+        // ERP envelope, not this legacy spec; the spec stays listed
+        // until page-client drops it.
+        page_client::spec::EXAM_SCHEDULE.name,
+        // Attendance swapped to the bridge record: its row reads
+        // the ERP envelope, not this legacy spec; the spec stays
+        // listed until page-client drops it.
+        page_client::spec::ATTENDANCE.name,
+        // Marks swapped to the bridge record: its row reads the
+        // ERP envelope, not this legacy spec; the spec stays listed
+        // until page-client drops it.
+        page_client::spec::MARKS.name,
+        // Calendar swapped to the clean merged record: its row
+        // reads the bridge envelopes, not this legacy spec.
+        page_client::spec::ACADEMIC_CALENDAR.name,
     ];
     for name in page_client::spec::names() {
         assert_ne!(
@@ -902,7 +792,7 @@ fn delta_snapshots_send_content_only_when_version_changes() {
     ));
     assert!(matches!(
         first.content,
-        Some(PageContent::Marks { ref data }) if data.updated_at == 50
+        Some(PageContent::Marks { ref data }) if data.fetched_at_unix == 50
     ));
 
     // 2) Refreshing while cache is unchanged omits content (delta None).
@@ -930,7 +820,7 @@ fn delta_snapshots_send_content_only_when_version_changes() {
     ));
     assert!(matches!(
         fresh.content,
-        Some(PageContent::Marks { ref data }) if data.updated_at == 100
+        Some(PageContent::Marks { ref data }) if data.fetched_at_unix == 100
     ));
     block_on(watch.opened.clone());
 
@@ -976,7 +866,7 @@ fn delta_snapshots_send_content_only_when_version_changes() {
     ));
     assert!(matches!(
         reloaded.content,
-        Some(PageContent::Marks { ref data }) if data.updated_at == 200
+        Some(PageContent::Marks { ref data }) if data.fetched_at_unix == 200
     ));
 }
 
@@ -1180,6 +1070,53 @@ fn erp_fees_and_notices_read_bridge_envelopes_and_refuse_fetch() {
     assert_eq!(data.updated_at, 1_700_000_000);
     assert_eq!(data.count, Some(0));
     assert!(matches!(content, PageContent::Fees { .. }));
+
+    // Timetable (swapped off the legacy row): term-scoped, so with
+    // no stored current term the watch reads nothing and the fetch
+    // refuses by name; once the term is stored (demo seeding today,
+    // session discovery in Phase F) the envelope under it is served.
+    assert!(super::cached_with_content(&PageId::Timetable, &core, "f", "").is_none());
+    let err = block_on(super::fetch_with_content(
+        PageId::Timetable,
+        core.clone(),
+        "f".into(),
+        String::new(),
+    ))
+    .unwrap_err();
+    assert_eq!(
+        err,
+        CoreError::Other {
+            reason: "erp transport not wired yet: timetable".into(),
+        }
+    );
+    let term = erp_proto::term::TermKey::new("2026-27", "Sem 5").unwrap();
+    core.erp_store_current_term(crate::erp_bridge::cache_io::CacheNamespace::Real, &term)
+        .unwrap();
+    let timetable = (erp_proto::pagespec::TIMETABLE.parse)(
+        include_str!("../../../../erp-proto/fixtures/timetable.html"),
+        1_700_000_000,
+    )
+    .unwrap();
+    core.erp_cache_store(
+        crate::erp_bridge::cache_io::CacheNamespace::Real,
+        &erp_proto::pagespec::TIMETABLE,
+        &erp_proto::pagespec::Query::for_term(&term),
+        generation,
+        timetable.fetched_at_unix,
+        &timetable,
+    )
+    .unwrap();
+    let (data, content) = super::cached_with_content(&PageId::Timetable, &core, "f", "")
+        .expect("seeded timetable envelope");
+    assert_eq!(data.updated_at, 1_700_000_000);
+    assert_eq!(data.count, Some(4));
+    assert!(matches!(content, PageContent::Timetable { .. }));
+    // Agenda days build from the clean slots alone (Mon 2026-11-09
+    // is epoch day 20 766): held classes, no calendar mark invented.
+    let days = core.timetable_days("f".into(), 20_766, 1);
+    assert_eq!(days.len(), 1);
+    assert!(!days[0].classes.is_empty());
+    assert!(days[0].mark.is_none());
 }
 
 #[test]
@@ -1249,7 +1186,7 @@ fn older_content_never_rides_a_newer_status() {
     let first = block_on(snapshots.recv()).unwrap();
     assert!(matches!(
         first.content,
-        Some(PageContent::Marks { ref data }) if data.updated_at == 100
+        Some(PageContent::Marks { ref data }) if data.fetched_at_unix == 100
     ));
 
     let ready100 = PageStatus::Ready {
@@ -1260,10 +1197,11 @@ fn older_content_never_rides_a_newer_status() {
     };
     let content_at = |updated_at: i64| {
         Some(PageContent::Marks {
-            data: erp_analytics::marks::Marks {
-                semester_id: String::new(),
+            data: mmate_domain::erp_pages::ErpInternalMarks {
+                semester: None,
+                session: None,
                 courses: Vec::new(),
-                updated_at,
+                fetched_at_unix: u64::try_from(updated_at).unwrap_or(0),
             },
         })
     };
@@ -1297,7 +1235,7 @@ fn older_content_never_rides_a_newer_status() {
     let fresh = block_on(snapshots.recv()).unwrap();
     assert!(matches!(
         fresh.content,
-        Some(PageContent::Marks { ref data }) if data.updated_at == 100
+        Some(PageContent::Marks { ref data }) if data.fetched_at_unix == 100
     ));
     watch.stop();
 }

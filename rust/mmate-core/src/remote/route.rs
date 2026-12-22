@@ -150,31 +150,24 @@ impl ProxyCache {
 
 /// Whether `url` is a read-only ERP data endpoint safe for `X-Mmate-Optimize: 1` and
 /// stateless `ETag`/`304` revalidation. An allowlist, not a denylist: the old
-/// denylist (login/content/logout/download) also optimised the outing
-/// save/delete forms and the OTP validate/resend endpoints, so a proxy `304`
+/// denylist (login/content/logout/download) also optimised write
+/// forms and the OTP validate/resend endpoints, so a proxy `304`
 /// could answer a mutation from cache without ERP ever running it, and its
 /// response body was persisted in the ETag cache. A new read page simply
 /// misses the optimisation until it is listed here.
 fn is_optimizable_erp_url(url: &str) -> bool {
     const READ_ONLY: &[&str] = &[
-        "/erp/academics/common/studentcoursepage",
         "/erp/academics/common/studenttimetable",
         "/erp/examinations/dosearchexamscheduleforstudent",
         "/erp/examinations/dostudentmarkview",
         "/erp/examinations/examgradeview/dostudentgradeview",
         "/erp/examinations/examgradeview/getgradeviewdetails",
         "/erp/examinations/examgradeview/studentgradehistory",
-        "/erp/getcourseforcoursepage",
         "/erp/getdateforsemesterpreview",
-        "/erp/getslotidforcoursepage",
         "/erp/getstudbiohistory",
-        "/erp/hostel/studentgeneralouting",
-        "/erp/hostel/studentvacationrequest",
-        "/erp/hostel/studentweekendouting",
         "/erp/processviewattendancedetail",
         "/erp/processviewcalendar",
         "/erp/processviewstudentattendance",
-        "/erp/processviewstudentcoursedetail",
         "/erp/processviewtimetable",
         "/erp/proctor/viewmessagessendbyproctor",
         "/erp/proctor/viewproctordetails",

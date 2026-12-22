@@ -11,7 +11,6 @@ import kotlinx.cinterop.value
 import platform.CoreFoundation.CFRelease
 import platform.Foundation.CFBridgingRelease
 import platform.Foundation.NSData
-import platform.Foundation.NSURL
 import platform.Network.nw_interface_type_cellular
 import platform.Network.nw_interface_type_wifi
 import platform.Network.nw_path_get_status
@@ -32,12 +31,9 @@ import platform.Security.SecTrustGetCertificateAtIndex
 import platform.Security.SecTrustGetCertificateCount
 import platform.Security.SecTrustRefVar
 import platform.Security.SecTrustSetNetworkFetchAllowed
-import platform.UIKit.UIApplication
 import platform.darwin.DISPATCH_TIME_NOW
 import platform.darwin.NSEC_PER_SEC
-import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_global_queue
-import platform.darwin.dispatch_get_main_queue
 import platform.darwin.dispatch_semaphore_create
 import platform.darwin.dispatch_semaphore_signal
 import platform.darwin.dispatch_semaphore_wait
@@ -46,27 +42,9 @@ import mitaoemate.core.PlatformCleanup
 import mitaoemate.core.ProofConnectivity
 import mitaoemate.core.SystemPort
 import mitaoemate.observability.Log
-import mitaoemate.platform.safeExternalHost
 
-/** iOS [SystemPort]: opens links, reads the network path, finds ERP's root for account proofs, cleans up. */
+/** iOS [SystemPort]: reads the network path, finds ERP's root for account proofs, cleans up. */
 class IosSystemPort(private val onCleanup: (PlatformCleanup) -> Unit = {}) : SystemPort {
-    override fun openUrl(url: String) {
-        // Rust asks for exactly one destination: the Gmail OAuth consent page
-        // (gmail.rs AUTH). This is a programmatic, remote-adjacent opener, so it is
-        // allowlisted to that host — https only, never payment-like, no other scheme
-        // or host whatever Rust (or anything feeding it) hands over.
-        val link = NSURL.URLWithString(url.trim())
-        if (link == null || safeExternalHost(url) != "accounts.google.com") {
-            Log.warn("core", "refused untrusted link")
-            return
-        }
-        dispatch_async(dispatch_get_main_queue()) {
-            UIApplication.sharedApplication.openURL(link, emptyMap<Any?, Any>()) { opened ->
-                if (!opened) Log.warn("core", "link not opened")
-            }
-        }
-    }
-
     /** The path right now: a monitor's first update, which comes at once. */
     override fun connectivity(): ProofConnectivity {
         val first = FirstPath()

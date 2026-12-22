@@ -11,7 +11,6 @@ fn doc(id: &str, name: &str, added: i64, opened: Option<i64>, kind: DocKind, siz
         source: "import".into(),
         added_at: added,
         last_opened_at: opened,
-        as_mess_menu: false,
         page: 0,
         zoom: 1.0,
     }
@@ -19,7 +18,7 @@ fn doc(id: &str, name: &str, added: i64, opened: Option<i64>, kind: DocKind, siz
 
 fn sample_docs() -> Vec<Doc> {
     vec![
-        doc("a", "Mess menu", 3, Some(10), DocKind::Pdf, 1),
+        doc("a", "Menu", 3, Some(10), DocKind::Pdf, 1),
         doc("b", "outing pass", 1, None, DocKind::Pdf, 1),
         doc("c", "Fee receipt", 2, Some(20), DocKind::Pdf, 1),
         doc("d", "Calendar", 4, None, DocKind::Pdf, 1),
@@ -122,33 +121,17 @@ fn stored_index_compat_and_blank_uri_is_none() {
 
     let encoded = encode_doc_index(&stored);
     assert!(!encoded.contains("\"uri\""));
+    // The legacy `asMessMenu` mark above is ignored on read and gone on write.
+    assert!(!encoded.contains("asMessMenu"), "{encoded}");
     assert_eq!(decode_doc_index(&encoded), Some(stored.clone()));
 
     let index = DocIndex::from_stored(stored);
     assert_eq!(index.sort, DocSort::RecentlyAdded);
     assert_eq!(index.docs[0].kind, DocKind::Spreadsheet);
-    assert_eq!(index.active_mess_menu().map(|d| d.id), Some("doc-1".into()));
 }
 
 #[test]
-fn from_stored_keeps_only_newest_mess_menu() {
-    let mut m1 = doc("m1", "Oct", 10, None, DocKind::Spreadsheet, 100);
-    m1.as_mess_menu = true;
-    let mut m2 = doc("m2", "Nov", 20, None, DocKind::Spreadsheet, 100);
-    m2.as_mess_menu = true;
-    let stored = StoredDocIndex {
-        sort: "Unknown".into(),
-        docs: vec![StoredDoc::from(&m1), StoredDoc::from(&m2)],
-    };
-    let index = DocIndex::from_stored(stored);
-    assert_eq!(index.sort, DocSort::RecentlyOpened);
-    assert!(!index.docs[0].as_mess_menu);
-    assert!(index.docs[1].as_mess_menu);
-    assert_eq!(index.active_mess_menu().map(|d| d.id), Some("m2".into()));
-}
-
-#[test]
-fn add_rename_remove_view_and_mess_menu_reducers() {
+fn add_rename_remove_view_reducers() {
     let mut index = DocIndex::default();
     let d1 = doc("d1", "Menu", 10, None, DocKind::Spreadsheet, 100);
     let d2 = doc("d2", "Pass", 20, None, DocKind::Pdf, 50);
@@ -164,33 +147,12 @@ fn add_rename_remove_view_and_mess_menu_reducers() {
 
     // Blank rename is a no-op; trimmed rename succeeds.
     assert!(!index.rename("d1-new", "   "));
-    assert!(index.rename("d1-new", "  Mess Menu Nov  "));
+    assert!(index.rename("d1-new", "  Menu Nov  "));
     assert_eq!(
         index.docs.iter().find(|d| d.id == "d1-new").unwrap().name,
-        "Mess Menu Nov"
+        "Menu Nov"
     );
     assert!(!index.rename("missing", "X"));
-
-    // Mess menu exclusivity.
-    assert!(index.set_mess_menu("d1-new", true));
-    assert!(index.set_mess_menu("d2", true));
-    assert!(
-        !index
-            .docs
-            .iter()
-            .find(|d| d.id == "d1-new")
-            .unwrap()
-            .as_mess_menu
-    );
-    assert!(
-        index
-            .docs
-            .iter()
-            .find(|d| d.id == "d2")
-            .unwrap()
-            .as_mess_menu
-    );
-    assert!(!index.set_mess_menu("missing", true));
 
     // Opened + view state.
     assert!(index.mark_opened("d2", 777));
@@ -421,19 +383,6 @@ fn ties_fall_back_to_name_then_id() {
 }
 
 #[test]
-fn the_mess_menu_is_the_newest_marked_one() {
-    let mut menus = sample_docs();
-    let mut m1 = doc("m1", "Menu Oct", 5, None, DocKind::Spreadsheet, 1);
-    m1.as_mess_menu = true;
-    let mut m2 = doc("m2", "Menu Nov", 9, None, DocKind::Spreadsheet, 1);
-    m2.as_mess_menu = true;
-    menus.push(m1);
-    menus.push(m2);
-    assert_eq!(active_mess_menu(menus).map(|d| d.id), Some("m2".into()));
-    assert_eq!(active_mess_menu(sample_docs()), None);
-}
-
-#[test]
 fn kind_from_extension() {
     assert_eq!(doc_kind_of("a.PDF".into()), DocKind::Pdf);
     assert_eq!(doc_kind_of("x.jpeg".into()), DocKind::Image);
@@ -478,7 +427,6 @@ fn non_finite_and_non_positive_zoom_is_rejected_and_sanitized() {
             source: "import".into(),
             added_at: 0,
             last_opened_at: None,
-            as_mess_menu: false,
             page: -2,
             zoom: f64::NAN,
         }],
@@ -500,16 +448,6 @@ fn non_finite_and_non_positive_zoom_is_rejected_and_sanitized() {
 
 #[test]
 fn duplicate_ids_blank_uris_and_repeated_folder_files_stay_single() {
-    // Duplicate ids: only the newest marked doc stays the mess menu.
-    let mut a = doc("dup", "Menu A", 5, None, DocKind::Spreadsheet, 1);
-    a.as_mess_menu = true;
-    let mut b = doc("dup", "Menu B", 9, None, DocKind::Spreadsheet, 1);
-    b.as_mess_menu = true;
-    let mut docs = vec![a, b];
-    normalize_mess_menus(&mut docs);
-    assert_eq!(docs.iter().filter(|d| d.as_mess_menu).count(), 1);
-    assert!(docs[1].as_mess_menu);
-
     // A blank URI is no identity: adding one blank-uri doc keeps the other.
     let mut index = DocIndex::default();
     let mut one = doc("one", "One", 1, None, DocKind::Pdf, 1);
@@ -545,22 +483,6 @@ fn duplicate_ids_blank_uris_and_repeated_folder_files_stay_single() {
 }
 
 #[test]
-fn set_mess_menu_with_duplicate_ids_marks_only_one() {
-    let mut a = doc("dup", "Menu A", 5, None, DocKind::Spreadsheet, 1);
-    let mut b = doc("dup", "Menu B", 9, None, DocKind::Spreadsheet, 1);
-    a.uri = Some("content://test/a".into());
-    b.uri = Some("content://test/b".into());
-    let mut docs = vec![a, b];
-    assert!(set_mess_menu(&mut docs, "dup", true));
-    assert_eq!(docs.iter().filter(|d| d.as_mess_menu).count(), 1);
-    assert!(docs[0].as_mess_menu);
-    // Unmarking the id leaves no duplicate marked either.
-    docs[1].as_mess_menu = true;
-    assert!(set_mess_menu(&mut docs, "dup", false));
-    assert_eq!(docs.iter().filter(|d| d.as_mess_menu).count(), 0);
-}
-
-#[test]
 fn reconcile_syncs_size_of_a_file_replaced_in_place() {
     let mut index = DocIndex::default();
     index.add(doc("d1", "Menu", 10, None, DocKind::Spreadsheet, 100));
@@ -580,11 +502,9 @@ fn reconcile_syncs_size_of_a_file_replaced_in_place() {
 #[test]
 fn reconcile_does_not_infer_a_rename_from_zero_or_ambiguous_sizes() {
     // Zero size (also "unknown" from the platform listers): the appearing
-    // spreadsheet must not inherit the missing menu's mark or id.
+    // spreadsheet must not inherit the missing document's id.
     let mut index = DocIndex::default();
-    let mut menu = doc("menu", "Menu", 10, None, DocKind::Spreadsheet, 0);
-    menu.as_mess_menu = true;
-    index.add(menu);
+    index.add(doc("menu", "Menu", 10, None, DocKind::Spreadsheet, 0));
     let res = index.reconcile(
         &[FolderFile {
             uri: "content://test/other".into(),
@@ -594,7 +514,7 @@ fn reconcile_does_not_infer_a_rename_from_zero_or_ambiguous_sizes() {
         999,
     );
     assert_eq!((res.removed, res.renamed, res.added), (1, 0, 1));
-    assert!(res.docs.iter().all(|d| !d.as_mess_menu && d.id != "menu"));
+    assert!(res.docs.iter().all(|d| d.id != "menu"));
 
     // Ambiguous: two missing PDFs and one appearing PDF of the same size —
     // no first-match inheritance; both missing go, the file joins as new.
@@ -648,18 +568,12 @@ fn reconcile_keeps_a_blank_uri_doc_as_local() {
 }
 
 #[test]
-fn add_marked_menu_unmarks_the_previous_one_and_padded_uris_match() {
+fn add_cleans_padded_uris_and_they_match_the_folder_listing() {
     let mut index = DocIndex::default();
-    let mut old = doc("old", "Old menu", 10, None, DocKind::Spreadsheet, 100);
-    old.as_mess_menu = true;
-    index.add(old);
-    // Newer mark wins even when its added_at is older than the old menu's.
+    index.add(doc("old", "Old menu", 10, None, DocKind::Spreadsheet, 100));
     let mut new = doc("new", "New menu", 5, None, DocKind::Spreadsheet, 100);
-    new.as_mess_menu = true;
     new.uri = Some("  content://test/new  ".into());
     index.add(new);
-    assert_eq!(index.docs().iter().filter(|d| d.as_mess_menu).count(), 1);
-    assert_eq!(index.active_mess_menu().map(|d| d.id), Some("new".into()));
     assert_eq!(index.docs()[1].uri.as_deref(), Some("content://test/new"));
 
     // A padded stored URI matches the folder listing instead of looking deleted,

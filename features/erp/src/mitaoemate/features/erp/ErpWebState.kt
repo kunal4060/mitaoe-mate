@@ -67,9 +67,10 @@ internal data class ErpWebState(
     val nextRequestId: Long = 1L,
 ) {
     fun reduce(event: ErpWebEvent, nowMs: Long): ErpWebTransition = when (event) {
-        // Open is the first dispatch only: a repeat must not cancel a relogin
-        // prepare (force) and downgrade it to a plain session check.
-        ErpWebEvent.Open -> if (phase is ErpWebPhase.Preparing && phase.requestId == 0L) {
+        // A repeat Open supersedes a plain prepare still in flight (the stale
+        // completion is then ignored by requestId), but it must not cancel a
+        // relogin prepare (force) and downgrade it to a plain session check.
+        ErpWebEvent.Open -> if (phase is ErpWebPhase.Preparing && !phase.force) {
             startPrepare(FLOW_OPEN, force = false)
         } else {
             noOp()

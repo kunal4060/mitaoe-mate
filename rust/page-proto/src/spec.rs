@@ -10,18 +10,18 @@ use serde::de::DeserializeOwned;
 
 use crate::error::ErpResult;
 use crate::http::{Request, Response};
-use crate::inputs::{BiometricDate, CourseId, CourseType, SemesterId};
+use crate::inputs::{CourseId, CourseType, SemesterId};
 use crate::machine::{Machine, Signed, Step, signed_page};
 use crate::outing::{self, OutingKind};
 use crate::parser::{
-    attendance, biometric, course_page, exam_schedule, grade_history, grades, hostel, marks,
-    mentor, profile, timetable,
+    attendance, course_page, exam_schedule, grade_history, grades, hostel, marks, mentor, profile,
+    timetable,
 };
 use crate::types::{
-    AcademicCalendarData, AttendanceData, BiometricData, CoursePageClasses, CoursePageCourses,
-    CoursePageDetail, ExamScheduleData, FullAttendanceData, GeneralOutingData, GradeDetailsData,
-    GradeHistoryData, GradeViewData, MarksData, MentorData, SemesterData, StudentProfile,
-    TimetableData, WeekendOutingData,
+    AcademicCalendarData, AttendanceData, CoursePageClasses, CoursePageCourses, CoursePageDetail,
+    ExamScheduleData, FullAttendanceData, GeneralOutingData, GradeDetailsData, GradeHistoryData,
+    GradeViewData, MarksData, MentorData, SemesterData, StudentProfile, TimetableData,
+    WeekendOutingData,
 };
 use crate::{course_pages, pages};
 
@@ -98,7 +98,6 @@ pub fn each(visit: &mut impl Visit) {
     visit.page(&ACADEMIC_CALENDAR);
     visit.page(&GRADE_DETAILS);
     visit.page(&GRADE_HISTORY);
-    visit.page(&BIOMETRIC);
     visit.page(&PROFILE);
     visit.page(&MENTOR);
     visit.page(&GENERAL_OUTING);
@@ -274,20 +273,6 @@ pub const GRADE_HISTORY: PageSpec<GradeHistoryData> = PageSpec {
         ))
     },
     is_empty: |d| d.records.is_empty() && d.student.reg_no.is_empty(),
-};
-
-pub const BIOMETRIC: PageSpec<BiometricData> = PageSpec {
-    name: "biometric",
-    args: &["date"],
-    file: "biometric",
-    build: |q| {
-        Ok(one(
-            BiometricDate::parse(q.arg("date"))?,
-            pages::biometric,
-            |page, date, now| biometric::parse_biometric(page, date.as_str(), now),
-        ))
-    },
-    is_empty: |d| d.records.is_empty(),
 };
 
 pub const PROFILE: PageSpec<StudentProfile> = PageSpec {
@@ -611,11 +596,6 @@ mod tests {
 
     #[test]
     fn bad_arguments_fail_before_any_request() {
-        let date = Query {
-            semester: None,
-            args: &[("date", "2026-10-20")],
-        };
-        assert!((BIOMETRIC.build)(&date).is_err());
         assert!((ATTENDANCE.build)(&Query::NONE).is_err());
         let class = Query {
             semester: Some("AP1"),

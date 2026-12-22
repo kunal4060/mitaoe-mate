@@ -10,7 +10,7 @@ use std::hint::black_box;
 
 use libfuzzer_sys::fuzz_target;
 use page_proto::parser::{
-    attendance, biometric, calendar, course_page, exam_schedule, grade_history, grades, hostel,
+    attendance, calendar, course_page, exam_schedule, grade_history, grades, hostel,
     marks, mentor, page, profile, timetable,
 };
 use page_proto::outing::{
@@ -25,7 +25,7 @@ const NOW: u64 = 1_700_000_000;
 
 /// In selector order: byte `n` (mod the count) runs `PARSERS[n]`. Keep `seed.sh` in step.
 const PARSERS: &[fn(&[u8])] = &[
-    // 0..=12: the pages behind `spec::each`, then the calendar's two.
+    // 0..=11: the pages behind `spec::each`, then the calendar's two.
     |b| keep(timetable::parse_semid_timetable(&text(b), NOW)),
     |b| keep(attendance::parse_attendance(&text(b), SEM, NOW)),
     |b| {
@@ -52,24 +52,23 @@ const PARSERS: &[fn(&[u8])] = &[
         ))
     },
     |b| keep(grade_history::parse_grade_history(&text(b), NOW)),
-    |b| keep(biometric::parse_biometric(&text(b), "18/07/2026", NOW)),
     |b| keep(profile::parse_profile(&text(b), NOW)),
-    // 13: the mentor's details and messages, split at the first NUL.
+    // 12: the mentor's details and messages, split at the first NUL.
     |b| {
         let (details, messages) = b.split_at(b.iter().position(|&c| c == 0).unwrap_or(b.len()));
         let messages = messages.get(1..).unwrap_or_default();
         keep(mentor::parse_mentor(&text(details), &text(messages), NOW));
     },
-    // 14..=18: outings and course pages.
+    // 13..=17: outings and course pages.
     |b| keep(hostel::parse_general_outing(&text(b), NOW)),
     |b| keep(hostel::parse_weekend_outing(&text(b), NOW)),
     |b| keep(course_page::parse_courses(&text(b), SEM, NOW)),
     |b| keep(course_page::parse_classes(&text(b), SEM, "CSE1001", NOW)),
     |b| keep(course_page::parse_detail(&text(b), SEM, "70123", NOW)),
-    // 19..=20: the outing write answers.
+    // 18..=19: the outing write answers.
     |b| keep(hostel::parse_apply_response(&text(b), 2)),
     |b| keep(hostel::parse_cancel_response(&text(b), "W123")),
-    // 21: the sign-in page readers.
+    // 20: the sign-in page readers.
     |b| {
         let page = text(b);
         keep(page::extract_javascript_var(&page, "csrfValue"));
@@ -82,24 +81,24 @@ const PARSERS: &[fn(&[u8])] = &[
         keep(page::is_invalid_credentials_response(&page));
         keep(page::is_security_otp_required_response(&page));
     },
-    // 22: a Gmail API message (JSON), its body parts in URL-safe base64.
+    // 21: a Gmail API message (JSON), its body parts in URL-safe base64.
     |b| {
         if let Ok(message) = serde_json::from_slice::<gmail::Message>(b) {
             keep(gmail::otp(&message, 0));
         }
     },
-    // 23: a CAPTCHA `data:` URL as text (the base64 decoder, then the JPEG one).
+    // 22: a CAPTCHA `data:` URL as text (the base64 decoder, then the JPEG one).
     |b| keep(captcha::solve_data_url(&text(b))),
-    // 24: raw JPEG bytes, wrapped in a `data:` URL, for the JPEG decoder and the model.
+    // 23: raw JPEG bytes, wrapped in a `data:` URL, for the JPEG decoder and the model.
     |b| {
         keep(captcha::solve_data_url(&format!(
             "data:image/jpeg;base64,{}",
             base64(b)
         )))
     },
-    // 25: the vacation request page.
+    // 24: the vacation request page.
     |b| keep(hostel::parse_vacation_outing(&text(b), NOW)),
-    // 26: the marks ordering on arbitrary titles (the comparator must stay
+    // 25: the marks ordering on arbitrary titles (the comparator must stay
     // a total order: an inconsistent one makes `sort_by` panic).
     |b| {
         let rows = b
@@ -117,14 +116,14 @@ const PARSERS: &[fn(&[u8])] = &[
             .collect();
         keep(marks::in_fixed_order(rows));
     },
-    // 27: calendar dates as the page supplies them, not just valid ones.
+    // 26: calendar dates as the page supplies them, not just valid ones.
     |b| {
         let page = text(b);
         let (html, cal_date) = page.split_once('\0').unwrap_or((page.as_str(), ""));
         keep(calendar::month_of(cal_date));
         keep(calendar::parse_calendar_month(html, cal_date));
     },
-    // 28: the outing rules on arbitrary day/minute numbers and limits
+    // 27: the outing rules on arbitrary day/minute numbers and limits
     // (the page supplies the limits; the clock supplies the rest). No
     // overflow, and `check_weekend` must not build a huge date list.
     |b| {

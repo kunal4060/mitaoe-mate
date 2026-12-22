@@ -381,21 +381,12 @@ ids are refused at the external-open boundary.
 | `ComingSoon.kt` | Keep | Fallback for unbuilt routes during rollout |
 
 **Change inbox kinds** (`Inbox.kt` label/icon/shape/page maps, Rust
-`ChangeKind`): **today still ATTENDANCE, MARKS, TIMETABLE, EXAMS, GRADES
-(labelled "Grades"), FILES, CALENDAR, OUTING** (OUTING has no page).
-Target: drop OUTING and FILES, relabel GRADES→"Results", add NOTICES,
-FEES, OD, PLACEMENT, GRIEVANCE (fee/OD/placement changes are
-high-value alerts); HOSTEL_FEES only once a non-payment hostel read
-source is verified (PLAN E8) — the spec is disabled until then, so a
-hostel-fee change kind before that could only fire on mock/stale data. Each kind
-needs cookie-shape + Lucide icon + target page in the `when` maps in
-`Inbox.kt` — and those `when`s are **not** exhaustive safety nets today:
-`labelOf`/`shapeOf`/`iconOf`/`pageOf` all carry `else` branches (OUTING
-already falls through three of them), so a new kind with a missing
-branch compiles silently and renders as a generic "Update". Adding a
-kind therefore needs an explicit branch in every map plus a test that
-enumerates `ChangeKind` values, or the `else`s removed first.
-
+`ErpInboxKind`): **ATTENDANCE and NOTICES only** (22 Dec clean swap) —
+the kinds the sync sweep actually diffs. The legacy
+MARKS/TIMETABLE/EXAMS/GRADES/CALENDAR kinds and their urgent spotlight
+are gone with `pages/changes.rs`; a new kind needs a sweep producer
+first, then an explicit branch in every `Inbox.kt` map (the `when`s
+are exhaustive now, no `else` fallthrough).
 
 ## Terminology mapping (VIT → MITAOE)
 

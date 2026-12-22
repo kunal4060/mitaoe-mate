@@ -11,13 +11,10 @@ name = "mmate_ffi"
 crate-type = ["staticlib"]
 
 [features]
-# Local-only by default: the legacy ERP account proof is NOT linked into the
-# app build. It compiles only when explicitly requested (`proof`, or via
-# `remote-server` below), pending Kunal's D1 delete-vs-freeze decision.
+# Local-only by default: the frozen server surface compiles only when
+# explicitly requested (`remote-server` below), pending Kunal's D1
+# delete-vs-freeze decision.
 default = []
-# Legacy MITAOE Mate account proof via Burn-After-Proving TLS 1.2 against the
-# MITAOE ERP host. Off by default; never enable for MITAOE builds.
-proof = ["mmate-core/proof"]
 # Frozen server credential-custody surface (handover/consent/keys/server vault):
 # off by default (local-only, RED-TEAM-2 P0-2), pending D1 delete-vs-freeze.
 remote-server = ["mmate-core/remote-server", "mmate-domain/remote-server"]

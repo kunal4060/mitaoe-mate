@@ -12,9 +12,7 @@ description = "OS-neutral mitaoe-mate core runtime, orchestration, store, sync a
 # server modules compile only behind `remote-server`, pending Kunal's D1
 # delete-vs-freeze decision on the server crates.
 default = []
-remote-server = ["dep:convex-client", "dep:backup-proto", "proof", "mmate-domain/remote-server"]
-# Account proof via Burn-After-Proving TLS 1.2 (disable in fast dev builds).
-proof = ["dep:page-proof"]
+remote-server = ["dep:convex-client", "dep:backup-proto", "mmate-domain/remote-server"]
 
 [dependencies]
 convex-client = { path = "../convex-client", optional = true }
@@ -30,8 +28,6 @@ mmate-shared = { path = "../mmate-shared" }
 # The ERP page registry, for its excluded payment menu labels: recent ERP pages refuse and
 # purge them (erp_recent). Sans-I/O (serde/thiserror only), so nothing server-shaped rides in.
 erp-proto = { path = "../erp-proto" }
-# The account proof's prover; it runs on any executor, so no tokio here either.
-page-proof = { path = "../page-proof", optional = true }
 # `async-await` for the `join!`/`poll!` macros used directly; without it they only
 # resolve when another workspace crate enables the feature (Android lib build broke).
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
@@ -56,7 +52,6 @@ page-client = { path = "../page-client", features = ["reqwest"] }
 # `test-util` out of the app build; it records requests).
 erp-client = { path = "../erp-client", features = ["test-util"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util", "time", "sync"] }
-page-proof = { path = "../page-proof", features = ["fake-erp"] }
 
 [lints]
 workspace = true

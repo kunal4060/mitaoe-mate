@@ -8,6 +8,5 @@ val timetableFeature = Feature(
     id = "timetable",
     label = "Timetable",
     icon = Lucide.CalendarDays,
-    actions = { TimetableViewToggleButton() },
     pdf = ::timetablePdf,
 ) { TimetablePage() }

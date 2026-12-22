@@ -61,7 +61,6 @@ jobs:
           # OkHttp via FFI); reqwest/test-util ride its dev-dependency
           # self-reference, so the isolated clippy/test leg below covers them.
           bash ../scripts/ci-annotate.sh check-erp-client cargo check --locked -p erp-client --no-default-features
-          bash ../scripts/ci-annotate.sh check-proof cargo check --locked -p page-proof --no-default-features
           bash ../scripts/ci-annotate.sh check-server cargo check --locked -p mmate-server --no-default-features
           bash ../scripts/ci-annotate.sh check-ffi cargo check --locked -p mmate-ffi --no-default-features
       - name: Clippy

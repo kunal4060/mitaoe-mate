@@ -28,7 +28,7 @@ dependencies@android:
   - androidx.compose.material3:material3-android:1.5.0: exported
   # No core-ktx here: design never imports androidx.core; it was exported
   # for downstream modules, which now declare it themselves (app, core,
-  # features/coursepage, features/docs — the only androidx.core importers).
+  # features/docs — the only androidx.core importer).
   # The Photo Picker for the avatar (already the app's; no storage permission).
   - androidx.activity:activity-compose:1.13.0
 

@@ -973,29 +973,24 @@ pub fn runs_of(flows: &[Flow], since: i64) -> Vec<Run> {
         step.end(StepState::Done, t, None);
         run.steps.push(step);
     }
-    runs.into_iter().rev().map(MRun::freeze).collect()
-}
-
-/// An OTP step still waiting stays so only while the prompt is up (`pending`) in this process
-/// (started from `since`); otherwise the code was never entered.
-pub fn settle_otp(runs: &mut [Run], pending: bool, since: i64) {
-    for run in runs.iter_mut() {
-        let mut changed = false;
+    // No OTP prompt exists to answer a waiting step any more (the core
+    // OTP flow is gone; `OtpRequired` only stops the run): a step still
+    // waiting after every flow that could answer it has been folded in
+    // was never entered. Settling here, not at step creation, keeps the
+    // submit/cancel folding above working on legacy logs. A finished
+    // step needs an end: left open, the UI reads a null end as "until
+    // now" and the run's duration grows forever (and the saved history
+    // row keeps the hole).
+    for run in &mut runs {
         for step in &mut run.steps {
-            if step.state == StepState::WaitingOtp && (!pending || step.start_t < since) {
+            if step.state == StepState::WaitingOtp {
                 step.state = StepState::Skipped;
                 step.reason = Some("Not entered".into());
-                // A finished step needs an end: left open, the UI reads a
-                // null end as "until now" and the run's duration grows
-                // forever (and the saved history row keeps the hole).
                 step.end_t.get_or_insert(step.start_t);
-                changed = true;
             }
         }
-        if changed {
-            *run = run.clone().derive();
-        }
     }
+    runs.into_iter().rev().map(MRun::freeze).collect()
 }
 
 /// A flow's steps: its lines cut at each core span close; spans without ERP work are left out.
@@ -1395,7 +1390,7 @@ fn erp_page(path: &str) -> String {
 }
 
 // First match wins: "login/error" before "login".
-const ERP_PAGES: [(&str, &str); 50] = [
+const ERP_PAGES: [(&str, &str); 32] = [
     ("open/page", "ERP"),
     ("prelogin/setup", "Sign-in page"),
     ("login/error", "Sign-in error"),
@@ -1409,29 +1404,11 @@ const ERP_PAGES: [(&str, &str); 50] = [
     ("StudentTimeTable", "Timetable page"),
     ("processViewCalendar", "Calendar"),
     ("getDateForSemesterPreview", "Calendar months"),
-    ("getSlotIdForCoursePage", "Course slots"),
-    ("getCourseForCoursePage", "Courses"),
-    ("processViewStudentCourseDetail", "Course detail"),
-    ("StudentCoursePage", "Course pages"),
-    ("CoursePlanExcelDownload", "Course plan"),
-    ("downloadPdf", "Course file"),
     ("doStudentMarkView", "Marks"),
     ("doSearchExamScheduleForStudent", "Exam schedule"),
     ("doStudentGradeView", "Grades"),
     ("getGradeViewDetails", "Grade details"),
     ("StudentGradeHistory", "Grade history"),
-    ("getStudBioHistory", "Biometric"),
-    ("StudentGeneralOuting", "Outings"),
-    ("StudentWeekendOuting", "Weekend outings"),
-    ("StudentVacationRequest", "Vacation requests"),
-    ("saveVacationForm", "Vacation form"),
-    ("deleteVacationInfo", "Vacation cancel"),
-    ("saveGeneralOutingForm", "Outing form"),
-    ("saveOutingForm", "Outing form"),
-    ("deleteGeneralOutingInfo", "Outing cancel"),
-    ("deleteBookingInfo", "Outing cancel"),
-    ("downloadLeavePass", "Outing pass"),
-    ("downloadOutingForm", "Outing pass"),
     ("StudentProfileAllView", "Profile"),
     ("viewProctorDetails", "Mentor"),
     ("viewMessagesSendByProctor", "Mentor messages"),
@@ -1526,14 +1503,8 @@ fn reason_of(outcome: &str) -> &'static str {
 fn page_label(id: &str) -> String {
     let known = match id {
         "attendance_detail" => "Class history",
-        "course_page" | "coursepage" => "Course pages",
-        "course_view" | "coursepage_course" => "Course",
         "grade_history" => "Grade history",
         "grade_details" => "Grade details",
-        "biometric_range" => "Biometric",
-        "general_outing" | "outing" => "Outings",
-        "weekend_outing" => "Weekend outing",
-        "vacation_outing" => "Vacation request",
         "semesters" => "Semesters",
         "backup_connect" => "Backup backup",
         "backup_submit_otp" | "backup_resend_otp" => "Backup OTP",

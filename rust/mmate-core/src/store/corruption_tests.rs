@@ -19,7 +19,7 @@ use crate::remote::{consent, forwarding, route};
 use crate::runtime::{ManualClock, Runtime};
 use crate::settings::SettingsStore;
 use crate::store::fs::{FileSystem, InMemoryFs, RealFs};
-use crate::{ACCOUNT, ATTENDANCE, Core, PAGES, SELECTED, SEMESTERS, SESSION, Shared, TIMETABLE};
+use crate::{ACCOUNT, ATTENDANCE, Core, PAGES, SELECTED, SEMESTERS, SESSION, Shared};
 
 const SEM: &str = "AP2026";
 const MARKS_FILE: &str = "marks.json";
@@ -39,7 +39,6 @@ const VALID_FORWARDING: &str =
 const VALID_ROUTE: &str = r#"{"route":"proxy"}"#;
 const VALID_DOCS_INDEX: &str = r#"{"sort":"NameAscending","docs":[{"id":"d1","name":"Syllabus","file":"Syllabus.pdf","uri":"content://doc/1","kind":"Pdf","size":1024,"source":"import","addedAt":1700000000000,"zoom":1.0}]}"#;
 const VALID_ATTENDANCE: &str = r#"{"records":[{"serial":"1","category":"","course_name":"CSE1001 - Intro - ETH","course_code":"CSE1001","course_type":"ETH","faculty_detail":"","classes_attended":"9","total_classes":"10","attendance_percentage":"90","attendence_fat_cat":"","debar_status":"","course_id":"c1"}],"semester_id":"AP2026","update_time":42}"#;
-const VALID_TIMETABLE: &str = r#"{"slots":[{"serial":"1","day":"MON","slot":"A1","course_code":"CSE1001","course_type":"ETH","room_no":"101","block":"AB1","start_time":"08:00","end_time":"08:50","name":"Intro","kind":"Theory","faculty":"","credits":"4"}],"courses":[],"semester_id":"AP2026","update_time":42}"#;
 const VALID_MARKS: &str = r#"{"records":[{"serial":"1","coursecode":"CSE1001","coursetitle":"Intro","coursetype":"ETH","faculity":"","slot":"A1","marks":[]}],"semester_id":"AP2026","update_time":42}"#;
 
 struct ScratchDir {
@@ -431,32 +430,13 @@ const MATRIX: &[PersistedFileCase] = &[
             assert!(core.cached_attendance("f".into()).is_none(), "{ctx}");
         },
         assert_subsequent_write: |core, harness, ctx| {
+            // The attendance page reads the bridge envelope now: a
+            // valid legacy attendance file must not revive as data.
             let valid: serde_json::Value = serde_json::from_str(VALID_ATTENDANCE).unwrap();
             let rel = format!("{PAGES}/{SEM}/{ATTENDANCE}");
             core.try_write_plain(&rel, &valid).expect(ctx);
             let reopened = harness.boot();
-            let att = reopened.cached_attendance("f".into()).expect(ctx);
-            assert_eq!(att.courses.len(), 1, "{ctx}");
-            assert_eq!(att.courses[0].code, "CSE1001", "{ctx}");
-        },
-    },
-    PersistedFileCase {
-        name: "pages/<sem>/timetable.json",
-        rel_path: "pages/AP2026/timetable.json",
-        valid_json: VALID_TIMETABLE,
-        real_disk: false,
-        prerequisites: &[(SEMESTERS, VALID_SEMESTERS), (SELECTED, VALID_SELECTED)],
-        assert_safe_default: |core, ctx| {
-            assert!(core.cached_timetable("f".into()).is_none(), "{ctx}");
-        },
-        assert_subsequent_write: |core, harness, ctx| {
-            let valid: serde_json::Value = serde_json::from_str(VALID_TIMETABLE).unwrap();
-            let rel = format!("{PAGES}/{SEM}/{TIMETABLE}");
-            core.try_write_plain(&rel, &valid).expect(ctx);
-            let reopened = harness.boot();
-            let tt = reopened.cached_timetable("f".into()).expect(ctx);
-            assert_eq!(tt.slots.len(), 1, "{ctx}");
-            assert_eq!(tt.slots[0].code, "CSE1001", "{ctx}");
+            assert!(reopened.cached_attendance("f".into()).is_none(), "{ctx}");
         },
     },
     PersistedFileCase {
@@ -466,19 +446,16 @@ const MATRIX: &[PersistedFileCase] = &[
         real_disk: false,
         prerequisites: &[(SEMESTERS, VALID_SEMESTERS), (SELECTED, VALID_SELECTED)],
         assert_safe_default: |core, ctx| {
-            assert!(
-                core.cached_marks("f".into(), String::new()).is_none(),
-                "{ctx}"
-            );
+            assert!(core.cached_marks("f".into()).is_none(), "{ctx}");
         },
         assert_subsequent_write: |core, harness, ctx| {
+            // The marks page reads the bridge envelope now: a valid
+            // legacy marks file must not revive as marks data.
             let valid: serde_json::Value = serde_json::from_str(VALID_MARKS).unwrap();
             let rel = format!("{PAGES}/{SEM}/{MARKS_FILE}");
             core.try_write_plain(&rel, &valid).expect(ctx);
             let reopened = harness.boot();
-            let marks = reopened.cached_marks("f".into(), String::new()).expect(ctx);
-            assert_eq!(marks.courses.len(), 1, "{ctx}");
-            assert_eq!(marks.courses[0].code, "CSE1001", "{ctx}");
+            assert!(reopened.cached_marks("f".into()).is_none(), "{ctx}");
         },
     },
 ];
@@ -566,10 +543,8 @@ fn in_memory_fs_corruption_and_truncation_recover_cleanly_on_simulated_core() {
     };
     assert_eq!(restarted.route_status("f".into()).chosen, expected);
     assert!(restarted.settings().pure_black);
-    assert_eq!(
-        restarted.cached_attendance("f".into()).unwrap().courses[0].code,
-        "CSE1001"
-    );
+    // Legacy attendance file never revives: bridge envelope only.
+    assert!(restarted.cached_attendance("f".into()).is_none());
 }
 
 #[test]
@@ -633,9 +608,9 @@ fn in_memory_fs_power_loss_crash_preserves_previous_committed_files_and_sweeps_o
     };
     assert_eq!(restarted.route_status("f".into()).chosen, expected);
     assert_eq!(restarted.settings().theme_mode, ThemeMode::Dark);
-    let att = restarted.cached_attendance("f".into()).unwrap();
-    assert_eq!(att.courses.len(), 1);
-    assert_eq!(att.courses[0].code, "CSE1001");
+    // The committed legacy file survives on disk but is never
+    // served: attendance reads the bridge envelope only.
+    assert!(restarted.cached_attendance("f".into()).is_none());
 }
 
 #[test]

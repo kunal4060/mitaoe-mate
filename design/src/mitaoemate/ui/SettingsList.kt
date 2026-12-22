@@ -34,7 +34,6 @@ import com.composables.icons.lucide.Scan
 import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.Trash
 import com.composables.icons.lucide.Unplug
-import com.composables.icons.lucide.Utensils
 import com.composables.icons.lucide.Wrench
 import com.composables.icons.lucide.Zap
 import kotlinx.coroutines.delay
@@ -341,7 +340,6 @@ private val SettingIcon.vector: ImageVector
         SettingIcon.SPARKLES -> Lucide.Sparkles
         SettingIcon.TRASH -> Lucide.Trash
         SettingIcon.UNPLUG -> Lucide.Unplug
-        SettingIcon.UTENSILS -> Lucide.Utensils
         SettingIcon.WRENCH -> Lucide.Wrench
         SettingIcon.ZAP -> Lucide.Zap
     }

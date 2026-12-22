@@ -53,7 +53,8 @@ internal fun openingSlide(r: WrappedReport) = Slide("opening", Ink.Accent, fixed
         val codes = r.courseCodes.filter { it.isNotBlank() }
         if (codes.isNotEmpty()) Ticker(codes, animate = animate)
         val tall = LocalFrame.current.height >= TALL_FRAME
-        H("${shortName(r.semesterName)},\nwrapped", if (tall) 58f else fits(48f, 40f), Modifier.padding(top = if (tall) 18.dp else 14.dp))
+        // Blank semester name: "Semester, wrapped", never just ", wrapped".
+        H("${shortName(r.semesterName).ifBlank { "Semester" }},\nwrapped", if (tall) 58f else fits(48f, 40f), Modifier.padding(top = if (tall) 18.dp else 14.dp))
         P(c.shownName?.let { "$it, let's check the receipts." } ?: "Let's check the receipts.", 15f, top = 8)
     }
 }

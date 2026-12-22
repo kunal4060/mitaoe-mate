@@ -15,8 +15,7 @@ use std::time::Duration;
 use serde_json::json;
 use tracing::{info, warn};
 
-use crate::pages::exams::EXAMS;
-use crate::pages::marks::MARKS;
+use crate::pages::{EXAMS, MARKS};
 
 use page_client::ErpConfig;
 use page_client::types::{
@@ -120,8 +119,8 @@ fn within(saved_at_ms: u64, now_ms: u64, minutes: u32) -> bool {
 
 impl Core {
     /// Drops the ERP session (`session.json` and the cookies, the web view's too) but keeps
-    /// the account: the next fetch signs in again with the saved password. A pending OTP prompt
-    /// goes too. Debuggable-only, and on `Shared::session_turn` like every other
+    /// the account: the next fetch signs in again with the saved password.
+    /// Debuggable-only, and on `Shared::session_turn` like every other
     /// session transition: the restart activates fresh cookies in place, and a
     /// sign-out interleaving there would leave them active signed-out. The gate runs
     /// before the turn so a release caller never queues on it.
@@ -131,17 +130,8 @@ impl Core {
         // Inside the turn, so entering/exiting the preview (also on the
         // turn) cannot interleave between this check and the disk writes.
         require_not_demo_preview(self)?;
-        let cancel_flow = flow.clone();
         traced("dev_clear_session", &flow, async {
             let slot = self.current()?;
-            // Close any OTP prompt first: `restart` alone leaves it open
-            // (`Session::restart` keeps the prompt for a following sign-in),
-            // and this entry point promises the pending prompt goes too.
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "nothing pending is fine; the restart below still runs"
-            )]
-            let _ = self.cancel_otp_in_turn(cancel_flow).await;
             let mut session = slot.write().await;
             session.restart(&self.shared)?;
             // Checked: a session file that survives would resurrect the
@@ -174,7 +164,6 @@ impl Core {
         // Inside the turn, so entering/exiting the preview (also on the
         // turn) cannot interleave between this check and the disk writes.
         require_not_demo_preview(self)?;
-        let cancel_flow = flow.clone();
         traced("dev_set_account", &flow, async {
             let mut account = Account {
                 username: username.trim().to_uppercase(),
@@ -190,15 +179,6 @@ impl Core {
                 account.registration_number = saved.registration_number;
             }
             let fresh = Session::new(account.clone(), &self.shared)?;
-            // A pending OTP challenge belongs to the old credentials/client:
-            // swapping under it would let a code mailed for the old account
-            // complete into the new one, and the prompt would stay open.
-            // After validation, so a rejected swap cancels nothing.
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "nothing pending, or no account yet, is fine: the swap proceeds"
-            )]
-            let _ = self.cancel_otp_in_turn(cancel_flow).await;
             match self.current() {
                 Ok(slot) => {
                     let mut session = slot.write().await;
@@ -229,8 +209,8 @@ impl Core {
                     (session.client, session.cookies) = (fresh.client, fresh.cookies);
                     session.account = account.clone();
                     self.rename_student(&slot, &account.username);
-                    // Rejected and OTP-pending both belonged to the old
-                    // credentials; the next re-login tries the new ones.
+                    // A rejection belonged to the old credentials; the
+                    // next re-login tries the new ones.
                     session.phase = crate::SessionPhase::Active;
                 }
                 Err(_) => {
@@ -377,11 +357,11 @@ impl Core {
         })
     }
 
-    /// Rolls the selected semester's saved pages back by one change each, without recording
-    /// it, so the next fetch finds real differences for the change inbox and its
-    /// notifications: a course's last class unposted (attendance), its newest score blanked
+    /// Rolls the selected semester's saved legacy pages back by one change each:
+    /// a course's last class unposted (attendance), its newest score blanked
     /// (marks), one slot removed (timetable), one exam removed (exams). Returns how many pages
-    /// changed; a refresh restores them all.
+    /// changed; a refresh restores them all. Legacy only: the clean change
+    /// inbox is sweep-fed, so this no longer simulates inbox changes.
     pub fn dev_simulate_changes(&self, flow: String) -> Result<u32, CoreError> {
         traced_sync("dev_simulate_changes", &flow, || {
             require_debuggable(&self.shared)?;
@@ -438,7 +418,7 @@ impl Core {
                     changed += 1;
                 }
             }
-            info!(changed, "pages rolled back for the change inbox");
+            info!(changed, "legacy pages rolled back");
             Ok(changed)
         })
     }

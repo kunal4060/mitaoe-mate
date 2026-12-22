@@ -1,5 +1,5 @@
 //! Pure Docs library domain types, codecs (`docs/index.json`, `docs/downloads.json`) and
-//! reducers (sort, filter, add, rename, remove, remap, mess-menu selection, folder reconciliation).
+//! reducers (sort, filter, add, rename, remove, remap, folder reconciliation).
 //! Zero filesystem or SAF I/O.
 
 use std::cmp::Ordering;
@@ -152,8 +152,6 @@ pub struct Doc {
     pub source: String,
     pub added_at: i64,
     pub last_opened_at: Option<i64>,
-    /// A spreadsheet read as the mess menu instead of a table; the file is unchanged.
-    pub as_mess_menu: bool,
     /// Where the viewer was left.
     pub page: i32,
     pub zoom: f64,
@@ -199,8 +197,6 @@ pub struct StoredDoc {
     pub added_at: i64,
     #[serde(default)]
     pub last_opened_at: Option<i64>,
-    #[serde(default)]
-    pub as_mess_menu: bool,
     #[serde(default)]
     pub page: i32,
     #[serde(default = "default_zoom", deserialize_with = "deserialize_zoom")]
@@ -266,7 +262,6 @@ impl From<StoredDoc> for Doc {
             source: stored.source,
             added_at: stored.added_at,
             last_opened_at: stored.last_opened_at,
-            as_mess_menu: stored.as_mess_menu,
             page: stored.page.max(0),
             zoom: sanitize_zoom(stored.zoom),
         }
@@ -285,7 +280,6 @@ impl From<&Doc> for StoredDoc {
             source: doc.source.clone(),
             added_at: doc.added_at,
             last_opened_at: doc.last_opened_at,
-            as_mess_menu: doc.as_mess_menu,
             page: doc.page.max(0),
             zoom: sanitize_zoom(doc.zoom),
         }
@@ -372,42 +366,6 @@ fn compare_docs(a: &Doc, b: &Doc, sort: DocSort) -> Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
-/// The mess menu in use: the one document marked as the menu (the newest, for an index saved
-/// while several could be).
-#[cfg_attr(feature = "ffi", boltffi::export)]
-pub fn active_mess_menu(docs: Vec<Doc>) -> Option<Doc> {
-    newest_mess_menu(&docs)
-}
-
-/// [`active_mess_menu`] over borrowed docs.
-pub fn newest_mess_menu(docs: &[Doc]) -> Option<Doc> {
-    let mut best: Option<&Doc> = None;
-    for doc in docs.iter().filter(|d| d.as_mess_menu) {
-        if best.is_none_or(|b| doc.added_at > b.added_at) {
-            best = Some(doc);
-        }
-    }
-    best.cloned()
-}
-
-/// Ensures at most one document is marked as the mess menu (the newest by `added_at`).
-/// By position, not id: a restored index with duplicate ids must not keep two menus.
-pub fn normalize_mess_menus(docs: &mut [Doc]) {
-    let mut keep: Option<usize> = None;
-    for (i, doc) in docs.iter().enumerate() {
-        if doc.as_mess_menu
-            && keep.is_none_or(|k| docs.get(k).is_none_or(|kept| doc.added_at > kept.added_at))
-        {
-            keep = Some(i);
-        }
-    }
-    if let Some(keep) = keep {
-        for (i, doc) in docs.iter_mut().enumerate() {
-            doc.as_mess_menu = i == keep;
-        }
-    }
-}
-
 /// A blank URI is no URI (older apps wrote `""`): it must never act as a shared
 /// identity that makes unrelated documents replace or remap onto each other.
 fn clean_uri(uri: Option<String>) -> Option<String> {
@@ -428,8 +386,7 @@ pub struct DocIndex {
 impl DocIndex {
     /// Builds a normalized [`DocIndex`] from a decoded [`StoredDocIndex`].
     pub fn from_stored(stored: StoredDocIndex) -> Self {
-        let mut docs: Vec<Doc> = stored.docs.into_iter().map(Doc::from).collect();
-        normalize_mess_menus(&mut docs);
+        let docs: Vec<Doc> = stored.docs.into_iter().map(Doc::from).collect();
         Self {
             sort: DocSort::from_stored(&stored.sort),
             docs,
@@ -439,8 +396,7 @@ impl DocIndex {
 
     /// Replaces sort order and documents from `stored` while keeping the reconcile counter.
     pub fn load_stored(&mut self, stored: StoredDocIndex) {
-        let mut docs: Vec<Doc> = stored.docs.into_iter().map(Doc::from).collect();
-        normalize_mess_menus(&mut docs);
+        let docs: Vec<Doc> = stored.docs.into_iter().map(Doc::from).collect();
         self.sort = DocSort::from_stored(&stored.sort);
         self.docs = docs;
     }
@@ -469,10 +425,6 @@ impl DocIndex {
         query_slice(&self.docs, sort, query, kind)
     }
 
-    pub fn active_mess_menu(&self) -> Option<Doc> {
-        newest_mess_menu(&self.docs)
-    }
-
     pub fn add(&mut self, doc: Doc) {
         add_doc(&mut self.docs, doc);
     }
@@ -483,10 +435,6 @@ impl DocIndex {
 
     pub fn remove(&mut self, id: &str) -> Option<Doc> {
         remove_doc(&mut self.docs, id)
-    }
-
-    pub fn set_mess_menu(&mut self, id: &str, on: bool) -> bool {
-        set_mess_menu(&mut self.docs, id, on)
     }
 
     pub fn mark_opened(&mut self, id: &str, now_ms: i64) -> bool {
@@ -516,13 +464,6 @@ pub fn add_doc(docs: &mut Vec<Doc>, mut doc: Doc) {
         existing.uri = clean_uri(existing.uri.take());
     }
     docs.retain(|existing| existing.id != doc.id && (doc.uri.is_none() || existing.uri != doc.uri));
-    // At most one mess menu (see `normalize_mess_menus`): adding a marked
-    // doc unmarks the rest, or the older menu can stay the active one.
-    if doc.as_mess_menu {
-        for existing in docs.iter_mut() {
-            existing.as_mess_menu = false;
-        }
-    }
     docs.push(doc);
 }
 
@@ -551,23 +492,6 @@ pub fn remove_doc(docs: &mut Vec<Doc>, id: &str) -> Option<Doc> {
     let removed = docs.remove(pos);
     docs.retain(|d| d.id != id);
     Some(removed)
-}
-
-/// Marks `id` as the sole mess menu (or unmarks it); returns whether `id` existed.
-/// By position, like [`normalize_mess_menus`]: a restored index with duplicate
-/// ids must not end up with two marked menus when marking one of them.
-pub fn set_mess_menu(docs: &mut [Doc], id: &str, on: bool) -> bool {
-    let Some(pos) = docs.iter().position(|d| d.id == id) else {
-        return false;
-    };
-    for (i, doc) in docs.iter_mut().enumerate() {
-        if i == pos {
-            doc.as_mess_menu = on;
-        } else if on || doc.id == id {
-            doc.as_mess_menu = false;
-        }
-    }
-    true
 }
 
 /// Records `now_ms` as when `id` was last opened; returns whether `id` existed.
@@ -644,7 +568,7 @@ pub fn remap_docs(docs: &mut [Doc], moves: &HashMap<String, String>) -> bool {
 /// only inferred when the size is positive (zero is also how the platform listers report an
 /// unknown size) and the size+kind pair is unambiguous on both sides — otherwise the missing
 /// document is removed and the appearing file joins as new, rather than an unrelated file
-/// inheriting the missing document's id, view state or mess-menu mark by first match.
+/// inheriting the missing document's id or view state by first match.
 pub fn reconcile_docs(
     docs: &mut Vec<Doc>,
     reconcile_counter: &mut u64,
@@ -775,7 +699,6 @@ pub fn reconcile_docs(
             source: "folder".to_owned(),
             added_at: now_ms,
             last_opened_at: None,
-            as_mess_menu: false,
             page: 0,
             zoom: 1.0,
         });

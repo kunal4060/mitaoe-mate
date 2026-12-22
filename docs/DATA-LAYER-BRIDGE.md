@@ -336,6 +336,92 @@ envelopes can feed the screens before transport exists).
    screen (bindings regen is CI-only; there is no local Android SDK
    check).
 
+## Implemented: timetable page swap (22 Dec 2026)
+
+The fees/notices pattern applied to a term-scoped page, legacy row
+replaced (not beside it):
+
+- `ErpTimetable` / `ErpTimetableSlot` moved to
+  `mmate-domain/src/erp_pages.rs` with `boltffi::data`, re-exported
+  from `erp_bridge`; conversion is `timetable_record(&TimetableData)`
+  and the Course Registered join is
+  `fill_timetable_course_names(&mut …)` (orphan rule, as fees).
+  `PageContent::Timetable` now carries `ErpTimetable`.
+- Watch row: `PageId::Timetable` reads the bridge envelope under
+  the identity's **stored current term**
+  (`erp-pages/<ns>/current-term.json`, reserved name, teardown
+  deletes it with the namespace). No stored term reads absent and
+  the real fetch refuses (`erp transport not wired yet: timetable`,
+  remote-config pause still honoured first) — a term is never
+  derived by parsing a legacy semester id. Demo seeding writes the
+  term from the bundle payload's own session/semester labels;
+  Phase F session discovery owns the real one. Timetable left the
+  `ErpBridgePage` dispatch, the background sync schedule and the
+  stale sweep until the transport can fetch it (fees/notices were
+  never scheduled either).
+- `mmate-core/src/pages/timetable.rs` (legacy cached/fetch/
+  next-classes/agenda) deleted. `cached_timetable`/`fetch_timetable`
+  are the clean accessors in `erp_bridge/cache_io.rs`;
+  `timetable_days` rebuilds bare held days from the clean weekly
+  slots (no calendar-mark/attendance/exam joins — those pages have
+  not swapped), and `now` reads scheduled days from it.
+- Demo bundle: `timetable` page is the clean `TimetableData` shape
+  (slot + code + name, faculty/room `null`), seeded as a
+  demo-namespace envelope + stored term at demo sign-in.
+- Kotlin: `TimetablePage` is `rememberPage<ErpTimetable>` for demo
+  and real alike (demo labelled), 1:1 adapter to the mirror record,
+  screen is a weekday-grouped slot list — no room/faculty/agenda
+  surface carried over blank. PDF export and the widget stamp read
+  the clean record. Bindings regenerated (`boltffi generate kotlin
+  --deny-skipped` + `gen-kmp-ffi.py`); Kotlin compile proof is CI.
+
+## Implemented: attendance page swap (22 Dec 2026)
+
+The fees/notices pattern applied to attendance, legacy row
+replaced (not beside it):
+
+- `ErpAttendance` / `ErpAttendanceCourse` moved to
+  `mmate-domain/src/erp_pages.rs` with `boltffi::data`, re-exported
+  from `erp_bridge`; conversion is `attendance_record(&AttendanceData)`.
+  `PageContent::Attendance` now carries `ErpAttendance`.
+- Planner/next-class salvage lives in clean domain
+  (`mmate-domain/src/attendance_planner.rs`): `planner_verdict`
+  takes an explicit `AttendanceRule` and `next_classes` /
+  `next_class` read the clean weekly timetable slots. MITAOE's
+  threshold and OD-counting rule are unmeasured, so the bridge
+  converts under `AttendanceRule::UNKNOWN` — **unknown rule means
+  no verdict**, `skippable` / `classes_needed` stay `None`, and no
+  threshold (75 or any other) is hard-coded on the attendance
+  path; the old `attendanceThreshold` FFI export is gone.
+- Watch row: `PageId::Attendance` reads the bridge envelope under
+  the identity's stored current term; no stored term reads absent
+  and the real fetch refuses (remote-config pause honoured first).
+  Attendance left the `ErpBridgePage` dispatch, the background
+  sync schedule and the stale sweep until the transport can fetch
+  it. Class-by-class history has no bridge record yet (gap 3):
+  the detail page reads absent and its fetch refuses honestly,
+  mismatched/stale/outlook answer empty, and the legacy history
+  cache is never served.
+- `mmate-core/src/pages/attendance.rs` deleted.
+  `cached_attendance` / `fetch_attendance` are the clean accessors
+  in `erp_bridge/cache_io.rs`; assistant, `now` advice, Wrapped,
+  change-inbox course names, the widget and timetable prefetch
+  read the clean record (Wrapped through a field-faithful legacy
+  adapter, histories empty).
+- Demo bundle: `attendance` page is the clean `AttendanceData`
+  shape (summary boxes + course rows, unprinted OD `null`),
+  seeded as a demo-namespace envelope at demo sign-in when its
+  session/semester labels match the stored demo term; the legacy
+  `attendance@…` / `full_attendance@…` bundle pages are gone.
+- Kotlin: `AttendancePage` is `rememberPage<ErpAttendance>` for
+  demo and real alike (demo labelled), 1:1 adapter to the mirror
+  record; the screen is summary card + course rows with the
+  ERP-printed percent badge, Absent/OD verbatim and one
+  planner-unknown note instead of skip/attend advice. The legacy
+  calculator/detail/outlook/standing UI and its tests are deleted;
+  the guide states the unknown-rule position. Bindings
+  regenerated; Kotlin compile proof is CI.
+
 ## Implemented: MCP cache-backed reader + proto shape completions (22 Dec 2026)
 
 - **MCP cache-backed done**: `rust/mmate-mcp/src/cache_core.rs`
@@ -354,14 +440,20 @@ envelopes can feed the screens before transport exists).
   `computed_percent` (app-derived, labelled extras only) — bridge
   increment 1 above; summary boxes verbatim, planner verdicts still
   withheld while the OD rule is unmeasured.
-- **Results summaries — proto done, bridge gap**: `erp-proto`
+- **Results summaries — done, page swapped**: `erp-proto`
   `ResultData.summaries: Vec<ResultSummary>` parses the real Result
   Details per-semester summary rows (registered/failed courses,
   registered/earned credits, SGPA/CGPA per semester), with top-level
   `sgpa`/`cgpa` mirroring the last row. The bridge record
-  `ErpResults` does **not** yet carry `summaries` (only the mirrored
-  sgpa/cgpa + course rows, `schema_verified: false`) — carrying them
-  is gap 3 below, not done.
+  `ErpResults` carries `summaries` (`schema_verified: true`), lives
+  in `mmate-domain::erp_pages` with `boltffi::data`, and rides
+  `PageId::Grades`/`PageContent::Grades` over the watch row
+  (bridge envelope under the stored current term; demo bundle
+  carries the clean `results` payload). The summaries are the
+  history — the legacy grades/grade-details/grade-history pages
+  and the GPA planner are gone: MITAOE's grade-point scale and
+  CGPA rules are unverified, so results are display-only printed
+  figures, never recomputed or planned from.
 - **Fees receipt/cancelled — proto done, bridge gap**: `erp-proto`
   fee rows carry `receipt_date` / `receipt_no` / `cancelled`
   (`is_cancelled()`; ledger sums and cleared-verdict already exclude
@@ -384,6 +476,12 @@ envelopes can feed the screens before transport exists).
    show demo data only on the explicit demo account. Remaining:
    the other 9 records page by page (FFI move + watch row + screen
    each). Kotlin compile proof is CI-only (bindings regen there).
+   Calendar swapped 22 Dec 2026 (evening): `ErpHolidays` moved to
+   `mmate-domain`, and the light `ErpAcademicCalendar` merges it
+   with `ErpExamSchedule` at read — holidays + sittings only, no
+   months/working-days/days-left/semester dates invented; legacy
+   `pages/calendar.rs` and the month-grid screen deleted, demo
+   bundle carries clean `holidays` instead of `academic_calendar`.
 2. **Sync sweep driving** — the sweep itself is done: it landed in
    `rust/mmate-core/src/erp_bridge/sweep.rs`: pure TTL/term/popup
    planner over `pagespec::each()` (22 active pages, `hostel_fees` and
@@ -401,8 +499,13 @@ envelopes can feed the screens before transport exists).
    resurrect the cache; `erp_namespace_allowed` widened to
    `pub(crate)` for it). Cache file I/O under it is likewise done
    (increment 3 above). Remaining wiring only: scheduling/watch
-   driving the sweep, a real `ErpTransport` (gap 4; mock in tests
-   today), and persisting `InboxChange`s into the app change inbox.
+   driving the sweep and a real `ErpTransport` (gap 4; mock in tests
+   today). Persisting `InboxChange`s landed with the clean inbox
+   swap (22 Dec): `Core::erp_sweep` records them as
+   `ErpInboxChange`s in `erp-pages/<namespace>/change-inbox.json`
+   (`erp_bridge::inbox`), legacy `pages/changes.rs`/`changes.json`
+   deleted, Kotlin inbox + notifications on the new type, demo
+   seeded from its bundle.
    Demo-bundle seeding of demo-namespace envelopes landed with the
    watch rows (gap 1), so demo mode exercises the real read path.
 3. **Domain records for the remaining active pages** — of the 22
@@ -434,7 +537,7 @@ envelopes can feed the screens before transport exists).
 6. **MCP alignment (mostly done)** — cache-backed reader landed
    (increment 4 above) over the same envelopes/registry, fees
    read-only. Remaining: only shape-following as bridge records
-   complete (results summaries, fees receipt/cancelled) if MCP
+   complete (fees receipt/cancelled) if MCP
    should expose them — a whitelist decision per field, not a
    re-architecture; hosted/remote MCP stays D3-gated, write tools
    stay off-by-default future work (PLAN §9P).

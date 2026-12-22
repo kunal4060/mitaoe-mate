@@ -31,7 +31,6 @@ fn snapshot(name: &str) -> Option<&'static str> {
         "timetable" => fixture!("timetable"),
         "marks" => fixture!("marks"),
         "exam_schedule" => fixture!("exam_schedule"),
-        "biometric" => fixture!("biometric"),
         "grade_details" => fixture!("grade_details"),
         "grade_history" => fixture!("grade_history"),
         "profile" => fixture!("profile"),
@@ -44,27 +43,16 @@ fn snapshot(name: &str) -> Option<&'static str> {
 struct State {
     /// Each request: the spec's name, then its argument values.
     asked: Vec<String>,
-    /// Requests wait while this is open.
-    hold: Option<async_channel::Receiver<()>>,
 }
 
 /// ERP for [`signed_in`]'s core: it answers every spec with its snapshot (an error without
-/// one) and tells `entered` of each request as it comes.
+/// one) and records each request as it comes.
 #[derive(Clone)]
 pub(crate) struct Erp {
     state: Arc<Mutex<State>>,
-    pub(crate) entered: async_channel::Receiver<String>,
-    tell: async_channel::Sender<String>,
 }
 
 impl Erp {
-    /// Requests wait until the returned sender is closed (or dropped).
-    pub(crate) fn shut(&self) -> async_channel::Sender<()> {
-        let (open, hold) = async_channel::bounded(1);
-        self.state.lock().unwrap().hold = Some(hold);
-        open
-    }
-
     /// The requests so far, each as `name` or `name:arg,arg`.
     pub(crate) fn asked(&self) -> Vec<String> {
         self.state.lock().unwrap().asked.clone()
@@ -80,16 +68,8 @@ impl Erp {
         } else {
             format!("{name}:{}", args.join(","))
         };
-        let hold = {
-            let mut state = self.state.lock().unwrap();
-            state.asked.push(asked.clone());
-            state.hold.clone()
-        };
-        let _ = self.tell.try_send(asked);
+        self.state.lock().unwrap().asked.push(asked);
         async move {
-            if let Some(hold) = hold {
-                let _ = hold.recv().await;
-            }
             let text = snapshot(name).ok_or_else(|| CoreError::Other {
                 reason: format!("no snapshot of {name}"),
             })?;
@@ -106,11 +86,8 @@ pub(crate) fn signed_in(name: &str, clock: &ManualClock) -> (Arc<Core>, Erp) {
     let dir = std::env::temp_dir().join(format!("mmate-core-erp-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let (tell, entered) = async_channel::unbounded();
     let erp = Erp {
         state: Arc::default(),
-        entered,
-        tell,
     };
     let answers = erp.clone();
     let shared = Shared {

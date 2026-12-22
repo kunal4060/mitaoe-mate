@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Android 11 and older: the same as data_extraction_rules.xml - only files/settings.json
      (the real settings store; there is no settings.xml SharedPreferences file), and the same
-     warning applies in full: settings.json also carries student id / outing contact / avatar
+     warning applies in full: settings.json also carries student id / avatar
      file name / Wrapped id lists and hide flags / sync course / download-folder URI / legacy
      sync/OTP state, and whether that may leave the phone is UNDECIDED (Kunal's call, see
      docs/COORDINATION.md "Backup / data extraction"). The <include> also sets no

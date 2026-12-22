@@ -1,6 +1,6 @@
 //! What the app hears from the core without asking: the [`crate::shell::ShellView`] and the
 //! events that are no state ([`AppEvents`]); the platform services the core calls
-//! ([`SecretBox`], [`UrlOpener`]), and whether the app is on screen ([`Core::app_shown`]).
+//! ([`SecretBox`]), and whether the app is on screen ([`Core::app_shown`]).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -35,11 +35,6 @@ pub trait SecretBox: Send + Sync {
     fn open(&self, name: String) -> Result<Option<Vec<u8>>, SecretError>;
     /// Removes the sealed file for `name` without sealing empty bytes.
     fn remove(&self, name: String) -> Result<(), SecretError>;
-}
-
-/// Opens `url` in the browser (bridged from [`crate::SystemPort`]).
-pub trait UrlOpener: Send + Sync {
-    fn open(&self, url: String);
 }
 
 /// Activities on screen and how often the app came back. A new activity can start before the
@@ -176,6 +171,13 @@ impl Events {
     }
 
     /// Fails closed (returns true / unattended) if the foreign callback panics.
+    #[cfg_attr(
+        all(not(test), not(feature = "remote-server")),
+        expect(
+            dead_code,
+            reason = "only the frozen remote-server routes ask this in a local-only build"
+        )
+    )]
     pub(crate) fn is_flow_unattended(&self, flow: &str) -> bool {
         if self
             .unattended

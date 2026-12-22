@@ -414,8 +414,10 @@ private val SEMESTER_NUMBER = Regex("(?i)^semester\\s+([A-Za-z0-9][^\\s(]*)")
 internal fun shortName(semester: String): String {
     val trimmed = semester.trim().replace(Regex("\\s+"), " ")
     SEMESTER_NUMBER.find(trimmed)?.let { return "Sem ${it.groupValues[1]}" }
-    // A blank name headed the opening slide with just ", wrapped".
-    return trimmed.substringBefore(' ').ifEmpty { "Semester" }
+    // A blank name stays blank: inventing "Semester" here also broke the
+    // compare bars' own fallbacks ("Last semester"/"This semester" via
+    // ifBlank, which never fired). Callers that need a word supply it.
+    return trimmed.substringBefore(' ')
 }
 
 /**
@@ -426,7 +428,8 @@ internal fun shortName(semester: String): String {
 internal fun semesterBadge(semester: String, year: Int): String {
     val yy = year.mod(100).toString().padStart(2, '0')
     SEMESTER_NUMBER.find(semester.trim())?.let { return "${it.groupValues[1]}·$yy" }
-    return shortName(semester).take(1).uppercase() + yy
+    // Blank name: the badge still needs its letter ("S26"), not just "26".
+    return shortName(semester).ifBlank { "Semester" }.take(1).uppercase() + yy
 }
 
 internal fun WrappedTitle.label() = when (this) {
@@ -441,18 +444,15 @@ internal fun WrappedTitle.label() = when (this) {
     WrappedTitle.REGULAR -> "The Regular"
     WrappedTitle.CLUB_CAPTAIN -> "The Club Captain"
     WrappedTitle.LAB_RAT -> "The Lab Rat"
-    WrappedTitle.EXPLORER -> "The Explorer"
-    WrappedTitle.STAIRMASTER -> "The Stairmaster"
     WrappedTitle.NIGHT_OWL -> "The Night Owl"
     WrappedTitle.STEADY_CRUISER -> "The Steady Cruiser"
 }
 
-// Titles earned from outing or biometric-punch data are not MITAOE Mate titles: the ERP
-// has neither module, so they never show even if an older report carries them. Topper and
-// Ghost Genius are earned from GPA alone, so they too stay hidden while GPA semantics are
-// unsourced (see GPA_SEMANTICS_SOURCED) — a fallback reason must not launder the title.
+// Topper and Ghost Genius are earned from GPA alone, so they stay hidden while GPA
+// semantics are unsourced (see GPA_SEMANTICS_SOURCED) — a fallback reason must not
+// launder the title.
 internal fun WrappedReport.shownTraits(privacy: Privacy) = traits.filter {
-    !(privacy.grades && it.grades) && it.title != WrappedTitle.EXPLORER && it.title != WrappedTitle.STAIRMASTER &&
+    !(privacy.grades && it.grades) &&
         (GPA_SEMANTICS_SOURCED || (it.title != WrappedTitle.TOPPER && it.title != WrappedTitle.GHOST_GENIUS))
 }
 

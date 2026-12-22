@@ -8,7 +8,7 @@ mod tests;
 
 use super::{
     DownloadFolder, LiveUpdateKind, Settings, ThemeMode, TunableKey, valid_download_folder,
-    valid_mess_timings, valid_sync_hours,
+    valid_sync_hours,
 };
 use crate::policy::sync_health::SyncHealth;
 
@@ -24,7 +24,7 @@ pub enum SettingsPage {
     /// Numbers & insights; onboarding shows it too (where its guide row draws nothing).
     Insights,
     CalendarApps,
-    MessDownloads,
+    Downloads,
     Advanced,
     /// The Live updates group alone, as onboarding shows it.
     LiveUpdates,
@@ -88,7 +88,6 @@ pub enum SettingIcon {
     Sparkles,
     Trash,
     Unplug,
-    Utensils,
     Wrench,
     Zap,
 }
@@ -158,7 +157,6 @@ pub enum CustomRow {
     Calendar,
     Appearance,
     DownloadFolder,
-    MessTimings,
     SignOut,
     DeveloperOptions,
     DeveloperTiles,
@@ -307,10 +305,10 @@ const GROUPS: [(SettingsPage, &str, SettingIcon, &str); 6] = [
         "Calendar & apps",
     ),
     (
-        SettingsPage::MessDownloads,
-        "settings.group.mess_downloads",
-        SettingIcon::Utensils,
-        "Mess & downloads",
+        SettingsPage::Downloads,
+        "settings.group.downloads",
+        SettingIcon::Download,
+        "Downloads",
     ),
     (
         SettingsPage::Advanced,
@@ -339,9 +337,8 @@ fn page_rows(page: SettingsPage, rows: &mut Vec<SettingRow>, s: &Settings, host:
         SettingsPage::Appearance => rows.push(block(CustomRow::Appearance)),
         SettingsPage::Insights => insights(rows, s),
         SettingsPage::CalendarApps => calendar_apps(rows, host),
-        SettingsPage::MessDownloads => {
+        SettingsPage::Downloads => {
             rows.push(group());
-            rows.push(custom(CustomRow::MessTimings));
             rows.push(custom(CustomRow::DownloadFolder));
         }
         SettingsPage::Advanced => advanced(rows, s, host),
@@ -440,24 +437,14 @@ fn summary(page: SettingsPage, s: &Settings, host: &SettingsHost) -> String {
             (host.assistant && s.assistant).then(|| "Assistant on".into()),
             (!host.demo && host.connected_apps).then(|| "Connected apps".into()),
         ],
-        SettingsPage::MessDownloads => vec![
-            // Validated as on set/load: an in-memory empty/out-of-order
-            // list or a non-tree folder URI is not "yours" (see
-            // `Settings::mess_windows`).
-            on_off(
-                valid_mess_timings(s.mess_timings.clone()).is_some(),
-                "Your mess timings",
-                "MITAOE timings",
+        SettingsPage::Downloads => vec![on_off(
+            matches!(
+                valid_download_folder(s.download_folder.clone()),
+                DownloadFolder::Chosen { .. }
             ),
-            on_off(
-                matches!(
-                    valid_download_folder(s.download_folder.clone()),
-                    DownloadFolder::Chosen { .. }
-                ),
-                "Your folder",
-                "Downloads",
-            ),
-        ],
+            "Your folder",
+            "Downloads",
+        )],
         SettingsPage::Advanced => vec![
             (!host.demo && host.proxy).then(|| "How the app reaches ERP".into()),
             (!host.demo).then(|| "Server".into()),
@@ -476,7 +463,7 @@ fn live_summary(s: &Settings) -> String {
         .collect();
     match on.len() {
         0 => "Live updates paused".into(),
-        3 => "Live updates on".into(),
+        2 => "Live updates on".into(),
         _ => {
             let names: Vec<String> = on.iter().map(LiveUpdateKind::label).collect();
             format!("Live {}", names.join(", ").to_lowercase())
@@ -672,7 +659,7 @@ fn live_updates(rows: &mut Vec<SettingRow>, s: &Settings, host: &SettingsHost) {
             "settings.live_updates",
             SettingIcon::Radio,
             "Live updates",
-            "Shows your current and next class, today's exam papers and pending outing requests.",
+            "Shows your current and next class and today's exam papers.",
         ),
         SwitchKey::LiveUpdates,
         s.live_updates,
@@ -814,7 +801,7 @@ fn developer(rows: &mut Vec<SettingRow>, s: &Settings, host: &SettingsHost) {
                 SettingIcon::Radio,
                 "Preview live updates",
                 if s.live_updates {
-                    "A sample class on now and an approved outing"
+                    "A sample class on now and today's exam paper"
                 } else {
                     "Turn on Live updates in Settings first"
                 },
@@ -872,9 +859,9 @@ fn developer(rows: &mut Vec<SettingRow>, s: &Settings, host: &SettingsHost) {
         "dev.clear_all",
         SettingIcon::Trash,
         "Clear all cached pages",
-        "Every semester, the profile and grade history",
+        "Every semester, the profile and results",
         SettingAction::ClearAll,
-        ("Clear all cached pages?", "Every saved page of every semester, the profile and the grade history are removed from this phone. The semester list and your pick stay.", "Clear"),
+        ("Clear all cached pages?", "Every saved page of every semester, the profile and the results are removed from this phone. The semester list and your pick stay.", "Clear"),
     ));
     rows.push(danger(
         "dev.reset_semester",

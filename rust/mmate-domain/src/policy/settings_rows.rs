@@ -4,23 +4,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use erp_analytics::changes_diff::ChangeKind;
+use crate::erp_pages::ErpInboxKind;
 use serde::{Deserialize, Serialize};
 
 use crate::foundations::session_phase::Setup;
-use crate::pages::mess_menu::default_meal_windows;
 use crate::policy::sync_health::SyncHealth;
 
 pub mod rows;
 use rows::SwitchKey;
-
-/// A meal's serving hours, minutes since midnight.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
-pub struct MealWindow {
-    pub start: i32,
-    pub end: i32,
-}
 
 const DISPLAY_SIZES: [i32; 4] = [0, 90, 100, 110];
 const DISPLAY_SIZE_DEFAULT: i32 = 100;
@@ -30,7 +21,7 @@ pub const NAV_TABS_MAX: usize = 5;
 pub const NAV_TABS_MORE: &str = "more";
 
 /// Bounds on the free-text fields, generous multiples of anything the app
-/// itself writes (a registration number, a palette/sheet/course token, a
+/// itself writes (a registration number, a palette/course token, a
 /// contact number): `settings.json` round-trips through Android backup, so a
 /// restored/tampered value far past these is not a value the app can use —
 /// retained, it would be cloned into every snapshot and re-persisted on
@@ -65,14 +56,6 @@ pub enum TimetableViewMode {
     Weekly,
 }
 
-/// Where the OTP prompt reads ERP's code from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
-pub enum OtpSource {
-    Forwarding,
-    Gmail,
-}
-
 /// Where saved files go: not asked yet, Downloads/mitaoemate, or a folder the student chose
 /// (a Storage Access Framework tree URI).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -105,9 +88,6 @@ pub enum TunableKey {
     OtpPoll,
     SessionAnswer,
     CookieAsk,
-    SyncBiometricDays,
-    CampusFetchGap,
-    CampusFetchAtOnce,
     WrappedRefetch,
     ProofTimeout,
     ProofOnCellular,
@@ -134,7 +114,7 @@ struct TunableSpec {
     note: &'static str,
 }
 
-const TUNABLE_SPECS: [TunableSpec; 31] = [
+const TUNABLE_SPECS: [TunableSpec; 28] = [
     TunableSpec {
         key: TunableKey::PageMaxAge,
         pref_key: "dev_page_max_age_h",
@@ -286,36 +266,6 @@ const TUNABLE_SPECS: [TunableSpec; 31] = [
         note: "How long the sign-in approval prompt waits before automatically cancelling",
     },
     TunableSpec {
-        key: TunableKey::SyncBiometricDays,
-        pref_key: "dev_sync_bio_days",
-        title: "Biometric days per sync",
-        unit: "days",
-        default: 3,
-        min: 0,
-        max: 7,
-        note: "Recent days not final in the cache, newest first; 0 turns it off",
-    },
-    TunableSpec {
-        key: TunableKey::CampusFetchGap,
-        pref_key: "dev_campus_gap_s",
-        title: "Campus fetch gap",
-        unit: "s",
-        default: 3,
-        min: 0,
-        max: 30,
-        note: "Pause between biometric days in the Wrapped fetch",
-    },
-    TunableSpec {
-        key: TunableKey::CampusFetchAtOnce,
-        pref_key: "dev_campus_at_once",
-        title: "Campus fetch at once",
-        unit: "days",
-        default: 2,
-        min: 1,
-        max: 3,
-        note: "Biometric days the Wrapped fetch asks ERP for at the same time",
-    },
-    TunableSpec {
         key: TunableKey::WrappedRefetch,
         pref_key: "dev_wrapped_refetch_h",
         title: "Wrapped refetch age",
@@ -465,22 +415,19 @@ impl TunableKey {
             Self::OtpPoll => &TUNABLE_SPECS[12],
             Self::SessionAnswer => &TUNABLE_SPECS[13],
             Self::CookieAsk => &TUNABLE_SPECS[14],
-            Self::SyncBiometricDays => &TUNABLE_SPECS[15],
-            Self::CampusFetchGap => &TUNABLE_SPECS[16],
-            Self::CampusFetchAtOnce => &TUNABLE_SPECS[17],
-            Self::WrappedRefetch => &TUNABLE_SPECS[18],
-            Self::ProofTimeout => &TUNABLE_SPECS[19],
-            Self::ProofOnCellular => &TUNABLE_SPECS[20],
-            Self::QueueUserWeight => &TUNABLE_SPECS[21],
-            Self::QueueShownWeight => &TUNABLE_SPECS[22],
-            Self::QueueScreenWeight => &TUNABLE_SPECS[23],
-            Self::QueueSyncWeight => &TUNABLE_SPECS[24],
-            Self::QueueSweepWeight => &TUNABLE_SPECS[25],
-            Self::QueueHistoryWeight => &TUNABLE_SPECS[26],
-            Self::QueueWaiterWeight => &TUNABLE_SPECS[27],
-            Self::QueueAgeWeight => &TUNABLE_SPECS[28],
-            Self::FetchLanesMin => &TUNABLE_SPECS[29],
-            Self::FetchLanesMax => &TUNABLE_SPECS[30],
+            Self::WrappedRefetch => &TUNABLE_SPECS[15],
+            Self::ProofTimeout => &TUNABLE_SPECS[16],
+            Self::ProofOnCellular => &TUNABLE_SPECS[17],
+            Self::QueueUserWeight => &TUNABLE_SPECS[18],
+            Self::QueueShownWeight => &TUNABLE_SPECS[19],
+            Self::QueueScreenWeight => &TUNABLE_SPECS[20],
+            Self::QueueSyncWeight => &TUNABLE_SPECS[21],
+            Self::QueueSweepWeight => &TUNABLE_SPECS[22],
+            Self::QueueHistoryWeight => &TUNABLE_SPECS[23],
+            Self::QueueWaiterWeight => &TUNABLE_SPECS[24],
+            Self::QueueAgeWeight => &TUNABLE_SPECS[25],
+            Self::FetchLanesMin => &TUNABLE_SPECS[26],
+            Self::FetchLanesMax => &TUNABLE_SPECS[27],
         }
     }
 
@@ -600,12 +547,10 @@ pub enum LiveUpdateKind {
     Timetable,
     /// Today's exam paper, from an hour before it.
     Exams,
-    /// Outing requests while pending, then their outcome.
-    Outings,
 }
 
 impl LiveUpdateKind {
-    pub const ALL: [Self; 3] = [Self::Timetable, Self::Exams, Self::Outings];
+    pub const ALL: [Self; 2] = [Self::Timetable, Self::Exams];
 }
 
 #[cfg_attr(feature = "ffi", boltffi::data(impl))]
@@ -615,7 +560,6 @@ impl LiveUpdateKind {
         match self {
             Self::Timetable => "Classes",
             Self::Exams => "Exams",
-            Self::Outings => "Outings",
         }
         .to_owned()
     }
@@ -628,7 +572,6 @@ pub struct Settings {
     pub show_skip_advice: bool,
     pub calculated_insights: bool,
     pub storage_note_seen: bool,
-    pub otp_source: Option<OtpSource>,
     pub haptics: bool,
     pub auto_refresh: bool,
     pub show_background_errors: bool,
@@ -654,11 +597,9 @@ pub struct Settings {
     pub wrapped_seen: Vec<String>,
     pub wrapped_hide_grades: Vec<String>,
     pub wrapped_hide_name: bool,
-    pub wrapped_hide_hostel: bool,
     pub sync_hours: i32,
     pub sync_health: SyncHealth,
-    pub sync_course: Option<String>,
-    pub notify_off: Vec<ChangeKind>,
+    pub notify_off: Vec<ErpInboxKind>,
     /// Live update kinds turned off; empty (all on) for settings saved before they had switches.
     pub live_updates_off: Vec<LiveUpdateKind>,
     pub tuned: BTreeMap<TunableKey, i32>,
@@ -668,13 +609,7 @@ pub struct Settings {
     /// A semester line under the titles of Exams, Marks, Grades and Calendar, to show
     /// another semester there without changing the app's.
     pub semester_picker: bool,
-    /// The last contact number a weekend outing went with.
-    pub outing_contact: Option<String>,
     pub download_folder: DownloadFolder,
-    /// Settings → Mess Timings, Breakfast to Dinner; None for MITAOE's.
-    pub mess_timings: Option<Vec<MealWindow>>,
-    /// The mess menu's sheet picked in Docs ("Special"); None for the first.
-    pub mess_sheet: Option<String>,
     /// Versioned JSON string encoding the active design system config (preset + axis overrides).
     pub design_config: Option<String>,
 }
@@ -685,7 +620,6 @@ impl Default for Settings {
             show_skip_advice: false,
             calculated_insights: false,
             storage_note_seen: false,
-            otp_source: None,
             haptics: true,
             auto_refresh: false,
             show_background_errors: false,
@@ -709,20 +643,15 @@ impl Default for Settings {
             wrapped_seen: Vec::new(),
             wrapped_hide_grades: Vec::new(),
             wrapped_hide_name: false,
-            wrapped_hide_hostel: false,
             sync_hours: SYNC_HOURS_DEFAULT,
             sync_health: SyncHealth::OK,
-            sync_course: None,
             notify_off: Vec::new(),
             live_updates_off: Vec::new(),
             tuned: BTreeMap::new(),
             erp_compact: true,
             erp_desktop: false,
             semester_picker: true,
-            outing_contact: None,
             download_folder: DownloadFolder::Unasked,
-            mess_timings: None,
-            mess_sheet: None,
             design_config: None,
         }
     }
@@ -773,15 +702,6 @@ impl Settings {
     pub fn live_update_enabled(&self, kind: LiveUpdateKind) -> bool {
         self.live_updates && !self.live_updates_off.contains(&kind)
     }
-
-    /// The mess timings, Breakfast to Dinner.
-    pub fn mess_windows(&self) -> Vec<MealWindow> {
-        // Validated again here, not only on set/load: the fields are
-        // public (FFI), so an in-memory empty/out-of-order list must read
-        // as the defaults, not pin the meal lookup or pass an empty list
-        // to the menu/tab code as "your timings".
-        valid_mess_timings(self.mess_timings.clone()).unwrap_or_else(default_meal_windows)
-    }
 }
 
 impl Settings {
@@ -790,7 +710,6 @@ impl Settings {
             SettingChange::ShowSkipAdvice { value } => self.show_skip_advice = value,
             SettingChange::CalculatedInsights { value } => self.calculated_insights = value,
             SettingChange::StorageNoteSeen { value } => self.storage_note_seen = value,
-            SettingChange::OtpSource { value } => self.otp_source = value,
             SettingChange::Haptics { value } => self.haptics = value,
             SettingChange::AutoRefresh { value } => self.auto_refresh = value,
             SettingChange::ShowBackgroundErrors { value } => self.show_background_errors = value,
@@ -840,23 +759,10 @@ impl Settings {
                 self.wrapped_hide_grades = dedup_sorted(ids);
             }
             SettingChange::WrappedHideName { value } => self.wrapped_hide_name = value,
-            SettingChange::WrappedHideHostel { value } => self.wrapped_hide_hostel = value,
             SettingChange::SyncHours { value } => self.sync_hours = valid_sync_hours(value),
             SettingChange::SyncHealth { value } => self.sync_health = valid_sync_health(value),
-            SettingChange::SyncCourse { value } => {
-                self.sync_course = bounded_text(value, MAX_TEXT_BYTES)
-            }
-            SettingChange::OutingContact { value } => {
-                self.outing_contact = bounded_text(value, MAX_TEXT_BYTES);
-            }
             SettingChange::DownloadFolder { value } => {
                 self.download_folder = valid_download_folder(value);
-            }
-            SettingChange::MessTimings { windows } => {
-                self.mess_timings = valid_mess_timings(windows);
-            }
-            SettingChange::MessSheet { value } => {
-                self.mess_sheet = bounded_text(value, MAX_TEXT_BYTES)
             }
             SettingChange::DesignConfig { value } => {
                 self.design_config = bounded_design_text(value);
@@ -896,7 +802,6 @@ impl Settings {
                 }
             }
             SettingChange::ForgetStudent => {
-                self.otp_source = None;
                 self.background_sync = false;
                 // Host surfaces showing this student (live notification, class-mode DND,
                 // the phone calendar, Android's assistant reading saved classes/marks):
@@ -909,14 +814,11 @@ impl Settings {
                 self.calendar_sync = false;
                 self.assistant = false;
                 self.sync_health = SyncHealth::OK;
-                self.sync_course = None;
                 self.wrapped_seen.clear();
                 self.wrapped_hide_grades.clear();
                 self.wrapped_hide_name = false;
-                self.wrapped_hide_hostel = false;
                 self.storage_note_seen = false;
                 self.student = None;
-                self.outing_contact = None;
                 self.avatar_path = None;
                 // The hidden Developer unlock (and Inspect traffic's proxy +
                 // user-CA trust, which must not outlive it) belong to whoever
@@ -943,9 +845,6 @@ pub enum SettingChange {
     },
     StorageNoteSeen {
         value: bool,
-    },
-    OtpSource {
-        value: Option<OtpSource>,
     },
     Haptics {
         value: bool,
@@ -1016,36 +915,20 @@ pub enum SettingChange {
     WrappedHideName {
         value: bool,
     },
-    WrappedHideHostel {
-        value: bool,
-    },
     SyncHours {
         value: i32,
     },
     SyncHealth {
         value: SyncHealth,
     },
-    SyncCourse {
-        value: Option<String>,
-    },
-    OutingContact {
-        value: Option<String>,
-    },
     DownloadFolder {
         value: DownloadFolder,
-    },
-    /// None resets to MITAOE's.
-    MessTimings {
-        windows: Option<Vec<MealWindow>>,
-    },
-    MessSheet {
-        value: Option<String>,
     },
     DesignConfig {
         value: Option<String>,
     },
     Notifies {
-        kind: ChangeKind,
+        kind: ErpInboxKind,
         on: bool,
     },
     /// One kind of Live update on or off; Live updates itself stays as it is.
@@ -1078,7 +961,6 @@ pub struct StoredSettings {
     show_skip_advice: bool,
     calculated_insights: bool,
     storage_note_seen: bool,
-    otp_source: Option<OtpSource>,
     haptics: bool,
     auto_refresh: bool,
     show_background_errors: bool,
@@ -1103,21 +985,16 @@ pub struct StoredSettings {
     wrapped_seen: Vec<String>,
     wrapped_hide_grades: Vec<String>,
     wrapped_hide_name: bool,
-    wrapped_hide_hostel: bool,
     sync_hours: i32,
     sync_paused: Option<String>,
     sync_otp_misses: i32,
-    sync_course: Option<String>,
-    notify_off: Vec<ChangeKind>,
+    notify_off: Vec<ErpInboxKind>,
     live_updates_off: Vec<LiveUpdateKind>,
     tuned: BTreeMap<String, i32>,
     erp_compact: bool,
     erp_desktop: bool,
     semester_picker: bool,
-    outing_contact: Option<String>,
     download_folder: DownloadFolder,
-    mess_timings: Option<Vec<MealWindow>>,
-    mess_sheet: Option<String>,
     design_config: Option<String>,
 }
 
@@ -1245,7 +1122,6 @@ impl<'de> Deserialize<'de> for StoredSettings {
             show_skip_advice: stored_field(map, "show_skip_advice", d.show_skip_advice),
             calculated_insights: stored_field(map, "calculated_insights", d.calculated_insights),
             storage_note_seen: stored_field(map, "storage_note_seen", d.storage_note_seen),
-            otp_source: stored_field(map, "otp_source", d.otp_source),
             haptics: stored_field(map, "haptics", d.haptics),
             auto_refresh: stored_field(map, "auto_refresh", d.auto_refresh),
             show_background_errors: stored_field(
@@ -1278,11 +1154,9 @@ impl<'de> Deserialize<'de> for StoredSettings {
                 d.wrapped_hide_grades,
             ),
             wrapped_hide_name: stored_field(map, "wrapped_hide_name", d.wrapped_hide_name),
-            wrapped_hide_hostel: stored_field(map, "wrapped_hide_hostel", d.wrapped_hide_hostel),
             sync_hours: stored_field(map, "sync_hours", d.sync_hours),
             sync_paused: stored_field(map, "sync_paused", d.sync_paused),
             sync_otp_misses: stored_field(map, "sync_otp_misses", d.sync_otp_misses),
-            sync_course: stored_field(map, "sync_course", d.sync_course),
             notify_off: stored_kind_list(map, "notify_off", d.notify_off),
             live_updates_off: stored_kind_list(map, "live_updates_off", d.live_updates_off),
             // Entry by entry, like the lists: one mistyped tunable must not
@@ -1305,10 +1179,7 @@ impl<'de> Deserialize<'de> for StoredSettings {
             erp_compact: stored_field(map, "erp_compact", d.erp_compact),
             erp_desktop: stored_field(map, "erp_desktop", d.erp_desktop),
             semester_picker: stored_field(map, "semester_picker", d.semester_picker),
-            outing_contact: stored_field(map, "outing_contact", d.outing_contact),
             download_folder: stored_field(map, "download_folder", d.download_folder),
-            mess_timings: stored_field(map, "mess_timings", d.mess_timings),
-            mess_sheet: stored_field(map, "mess_sheet", d.mess_sheet),
             design_config: stored_field(map, "design_config", d.design_config),
         })
     }
@@ -1341,7 +1212,6 @@ impl From<&Settings> for StoredSettings {
             show_skip_advice: s.show_skip_advice,
             calculated_insights: s.calculated_insights,
             storage_note_seen: s.storage_note_seen,
-            otp_source: s.otp_source,
             haptics: s.haptics,
             auto_refresh: s.auto_refresh,
             show_background_errors: s.show_background_errors,
@@ -1367,21 +1237,16 @@ impl From<&Settings> for StoredSettings {
             wrapped_seen: dedup_sorted(s.wrapped_seen.clone()),
             wrapped_hide_grades: dedup_sorted(s.wrapped_hide_grades.clone()),
             wrapped_hide_name: s.wrapped_hide_name,
-            wrapped_hide_hostel: s.wrapped_hide_hostel,
             sync_hours: valid_sync_hours(s.sync_hours),
             sync_paused,
             sync_otp_misses,
-            sync_course: bounded_text(s.sync_course.clone(), MAX_TEXT_BYTES),
             erp_compact: s.erp_compact,
             erp_desktop: s.erp_desktop,
             semester_picker: s.semester_picker,
-            outing_contact: bounded_text(s.outing_contact.clone(), MAX_TEXT_BYTES),
             download_folder: valid_download_folder(s.download_folder.clone()),
             notify_off,
             live_updates_off,
             tuned,
-            mess_timings: valid_mess_timings(s.mess_timings.clone()),
-            mess_sheet: bounded_text(s.mess_sheet.clone(), MAX_TEXT_BYTES),
             design_config: bounded_design_text(s.design_config.clone()),
         }
     }
@@ -1420,7 +1285,6 @@ impl From<StoredSettings> for Settings {
             show_skip_advice: stored.show_skip_advice,
             calculated_insights: stored.calculated_insights,
             storage_note_seen: stored.storage_note_seen,
-            otp_source: stored.otp_source,
             haptics: stored.haptics,
             auto_refresh: stored.auto_refresh,
             show_background_errors: stored.show_background_errors,
@@ -1448,20 +1312,15 @@ impl From<StoredSettings> for Settings {
             wrapped_seen: dedup_sorted(stored.wrapped_seen),
             wrapped_hide_grades: dedup_sorted(stored.wrapped_hide_grades),
             wrapped_hide_name: stored.wrapped_hide_name,
-            wrapped_hide_hostel: stored.wrapped_hide_hostel,
             sync_hours: valid_sync_hours(stored.sync_hours),
             sync_health,
-            sync_course: bounded_text(stored.sync_course, MAX_TEXT_BYTES),
             erp_compact: stored.erp_compact,
             erp_desktop: stored.erp_desktop,
             semester_picker: stored.semester_picker,
-            outing_contact: bounded_text(stored.outing_contact, MAX_TEXT_BYTES),
             download_folder: valid_download_folder(stored.download_folder),
             notify_off,
             live_updates_off,
             tuned,
-            mess_timings: valid_mess_timings(stored.mess_timings),
-            mess_sheet: bounded_text(stored.mess_sheet, MAX_TEXT_BYTES),
             design_config: bounded_design_text(stored.design_config),
         }
     }
@@ -1552,7 +1411,7 @@ pub fn confined_avatar_path(value: Option<String>) -> Option<String> {
 
 /// An optional text field with no blank state: `Some("")` and `Some("  ")`
 /// mean the same as `None` everywhere these are read (a blank student, colour,
-/// sheet or contact is not a value), so they never survive a set, a load or a
+/// contact is not a value), so they never survive a set, a load or a
 /// persist. Non-blank values keep their exact spelling.
 fn non_blank(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.trim().is_empty())
@@ -1561,7 +1420,7 @@ fn non_blank(value: Option<String>) -> Option<String> {
 /// Bidi override/isolate and directional-mark characters: not
 /// `char::is_control` (they are format characters), but they reorder how
 /// the text around them renders, so a restored/tampered value carrying
-/// one can spoof a row's text (a student id, a sheet name, a nav tab)
+/// one can spoof a row's text (a student id, a nav tab)
 /// wherever it is shown. Zero-width joiner/non-joiner stay allowed:
 /// Indic script names legitimately carry them.
 fn has_spoof_format(value: &str) -> bool {
@@ -1598,27 +1457,6 @@ fn bounded_design_text(value: Option<String>) -> Option<String> {
             && !v
                 .chars()
                 .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-    })
-}
-
-/// Mess timings the meal lookup can use: 1–4 windows (a legacy file may hold
-/// fewer than four; the missing meals fall back to MITAOE's), each a real
-/// stretch of the day, in meal order. Anything else — an empty list the hub
-/// would still call "Your mess timings", a fifth window, a window ending
-/// after midnight or before it starts, or windows out of order (Breakfast
-/// timed at dinner, say: `current_or_next_meal` takes the first meal whose
-/// end is still ahead, so an out-of-order set pins it to that meal all day
-/// and the meals after it never come up) — reads as no custom timings.
-fn valid_mess_timings(windows: Option<Vec<MealWindow>>) -> Option<Vec<MealWindow>> {
-    windows.filter(|windows| {
-        !windows.is_empty()
-            && windows.len() <= 4
-            && windows
-                .iter()
-                .all(|w| 0 <= w.start && w.start < w.end && w.end <= 24 * 60)
-            && windows
-                .windows(2)
-                .all(|pair| matches!(pair, [a, b] if a.start < b.start && a.end < b.end))
     })
 }
 

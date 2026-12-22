@@ -23,7 +23,6 @@ pub(super) const NO_SKIPS: i32 = 20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum StatKey {
     Early8Am,
-    CampusClock,
     DayHalf,
     SlotSpan,
     SemSpan,
@@ -39,19 +38,12 @@ pub(super) enum StatKey {
     TopFaculty,
     BusiestDay,
     TotalHours,
-    HostelNaps,
-    MovesFloors,
-    MovesHops,
-    HostelOut,
-    OutingsTrips,
-    OutingsStay,
     Crunch,
     CatChange,
     FullMarks,
     Assessments,
     ExamsCount,
     ExamHours,
-    CampusLate,
     Holidays,
     CourseLoad,
     GradesGpa,
@@ -60,18 +52,7 @@ pub(super) enum StatKey {
     Cgpa,
     BestMarks,
     PrevAtt,
-    CampusDays,
     SemOutro,
-}
-
-impl StatKey {
-    /// From hostel gates or outings: left out with Hide hostel and outings.
-    fn hostel(self) -> bool {
-        matches!(
-            self,
-            Self::HostelNaps | Self::HostelOut | Self::OutingsTrips | Self::OutingsStay
-        )
-    }
 }
 
 /// A matched rule's title, stat line and length in seconds.
@@ -92,7 +73,7 @@ pub(super) struct Rule {
 const POSITIONS: [&[WrappedTrackSlot]; 5] = [
     &[WrappedTrackSlot::Opener],
     &[WrappedTrackSlot::Attendance],
-    &[WrappedTrackSlot::Grind, WrappedTrackSlot::Campus],
+    &[WrappedTrackSlot::Grind],
     &[WrappedTrackSlot::Exams, WrappedTrackSlot::Wildcard],
     &[WrappedTrackSlot::Results, WrappedTrackSlot::Closer],
 ];
@@ -130,22 +111,6 @@ pub(super) const RULES: &[Rule] = &[
                 "Before the First Bell",
                 format!("8 AM classes: {p}%"),
                 8 * 60,
-            )
-        },
-    },
-    Rule {
-        id: "op_early_gate",
-        slot: S::Opener,
-        priority: 86,
-        grades: false,
-        key: K::CampusClock,
-        track: |r| {
-            let at = r.campus.as_ref()?.earliest_entry.as_deref()?;
-            (minute_of(at)? < 7 * 60 + 30).then_some(())?;
-            some(
-                "Campus Before Coffee",
-                format!("Earliest scan: {at}"),
-                dur_clock(at)?,
             )
         },
     },
@@ -488,126 +453,6 @@ pub(super) const RULES: &[Rule] = &[
             )
         },
     },
-    // Campus.
-    Rule {
-        id: "ca_naps",
-        slot: S::Campus,
-        priority: 91,
-        grades: false,
-        key: K::HostelNaps,
-        track: |r| {
-            let n = r.hostel.as_ref()?.naps;
-            (n >= 5).then_some(())?;
-            some(
-                "Hostel Nap Interlude",
-                format!("{n} pit stops between classes"),
-                dur_pair(n, 30),
-            )
-        },
-    },
-    Rule {
-        id: "ca_stairs",
-        slot: S::Campus,
-        priority: 89,
-        grades: false,
-        key: K::MovesFloors,
-        track: |r| {
-            let m = r.moves.as_ref().filter(|m| m.floors >= 150)?;
-            some(
-                &format!("{} Floors Up", m.floors),
-                format!(
-                    "{} floors up · {}",
-                    m.floors,
-                    plural(m.rooms, "room", "rooms")
-                ),
-                dur_secs(m.floors),
-            )
-        },
-    },
-    Rule {
-        id: "ca_hops",
-        slot: S::Campus,
-        priority: 86,
-        grades: false,
-        key: K::MovesHops,
-        track: |r| {
-            let m = r.moves.as_ref().filter(|m| m.most_hops >= 4)?;
-            // No block pair in the title: `blocks` is ranked by rooms,
-            // not by hops, so its first two may never have been
-            // hopped between.
-            some(
-                "Block-Hopping Tempo",
-                format!(
-                    "{} block hops on {}",
-                    m.most_hops,
-                    day_label(m.most_hops_day)
-                ),
-                dur_pair(m.most_hops, m.rooms),
-            )
-        },
-    },
-    Rule {
-        id: "ca_hostel_out",
-        slot: S::Campus,
-        priority: 84,
-        grades: false,
-        key: K::HostelOut,
-        track: |r| {
-            let t = r.hostel.as_ref()?.out_tenths;
-            (t >= 85).then_some(())?;
-            some(
-                "Gate-to-Gate Shift",
-                format!("{}.{} h a day out of the hostel", t / 10, t % 10),
-                dur_pair(t / 10, (t % 10) * 6),
-            )
-        },
-    },
-    Rule {
-        id: "ca_outing",
-        slot: S::Campus,
-        priority: 82,
-        grades: false,
-        key: K::OutingsTrips,
-        track: |r| {
-            let o = r.outings.as_ref()?;
-            let trips = o.leaves.saturating_add(o.weekends);
-            let place = titled(
-                o.top_place
-                    .as_deref()
-                    .filter(|p| !p.trim().is_empty() && trips >= 5)?
-                    .trim(),
-            );
-            let title = if place.chars().count() <= 10 {
-                format!("Warden Approved: {place}")
-            } else {
-                format!("Outing Pass: {}", fit(&place, 12))
-            };
-            some(
-                &title,
-                format!(
-                    "{trips} trips · {} away",
-                    plural(o.days_away, "day", "days")
-                ),
-                dur_pair(o.leaves, o.weekends),
-            )
-        },
-    },
-    Rule {
-        id: "ca_lifer",
-        slot: S::Campus,
-        priority: 76,
-        grades: false,
-        key: K::OutingsStay,
-        track: |r| {
-            let n = r.outings.as_ref()?.longest_stay_days;
-            (n >= 45).then_some(())?;
-            some(
-                "No-Outing Residency",
-                format!("{n} straight days on campus"),
-                dur_secs(n),
-            )
-        },
-    },
     // Exams.
     Rule {
         id: "ex_double",
@@ -751,22 +596,6 @@ pub(super) const RULES: &[Rule] = &[
                 "Under the Hall Clock",
                 format!("{} h in exam halls", hours(m)),
                 dur_secs(hours(m)),
-            )
-        },
-    },
-    Rule {
-        id: "wc_late_scan",
-        slot: S::Wildcard,
-        priority: 78,
-        grades: false,
-        key: K::CampusLate,
-        track: |r| {
-            let at = r.campus.as_ref()?.latest_return.as_deref()?;
-            (minute_of(at)? >= 21 * 60).then_some(())?;
-            some(
-                "After-Hours Gate Scan",
-                format!("Latest campus scan: {at}"),
-                dur_clock(at)?,
             )
         },
     },
@@ -977,22 +806,6 @@ pub(super) const RULES: &[Rule] = &[
         },
     },
     Rule {
-        id: "cl_campus_d",
-        slot: S::Closer,
-        priority: 64,
-        grades: false,
-        key: K::CampusDays,
-        track: |r| {
-            let n = r.campus.as_ref()?.days_on_campus;
-            (n >= 50).then_some(())?;
-            some(
-                "Stamped at the Gate",
-                format!("{n} days scanned on campus"),
-                dur_secs(n),
-            )
-        },
-    },
-    Rule {
         id: "cl_outro_fb",
         slot: S::Closer,
         priority: 15,
@@ -1021,21 +834,15 @@ struct Candidate {
 
 /// The tape: five tracks, one per position and fact, or none under [`MIXTAPE_MIN`] facts.
 /// `regno` seeds the near-tie breaks and the cover; `grades` false leaves out the grade rules
-/// (Hide grades) and `hostel` false the hostel and outing ones (Hide hostel and outings), which
-/// also changes the album's title and genre.
-pub(super) fn mixtape(
-    report: &WrappedReport,
-    regno: &str,
-    grades: bool,
-    hostel: bool,
-) -> Option<WrappedMixtape> {
+/// (Hide grades), which also changes the album's title and genre.
+pub(super) fn mixtape(report: &WrappedReport, regno: &str, grades: bool) -> Option<WrappedMixtape> {
     let seed = fnv1a(
         FNV_OFFSET,
         format!("{regno}:{}", report.semester_id).as_bytes(),
     );
     let candidates: Vec<Candidate> = RULES
         .iter()
-        .filter(|rule| (grades || !rule.grades) && (hostel || !rule.key.hostel()))
+        .filter(|rule| grades || !rule.grades)
         .filter_map(|rule| {
             Some(Candidate {
                 id: rule.id,
@@ -1115,10 +922,10 @@ pub(super) fn mixtape(
         })
         .collect::<Option<_>>()?;
     let total_secs = tracks.iter().map(|t| t.duration_secs).sum();
-    let title = title(&report.traits, grades, hostel);
+    let title = title(&report.traits, grades);
     Some(WrappedMixtape {
         album_title: album(report, title, seed),
-        genre: genre(report, grades, hostel).to_string(),
+        genre: genre(report, grades).to_string(),
         stamp: stamp(report),
         total_duration: clock_of(total_secs),
         total_secs,
@@ -1137,14 +944,12 @@ fn album(report: &WrappedReport, title: WrappedTitle, seed: u64) -> String {
         WrappedTitle::IronStreak => ("No-Skip Season", "Zero-Debar Tape"),
         WrappedTitle::EarlyRegular => ("8 AM Slot Deluxe", "First Bell Sessions"),
         WrappedTitle::Topper => ("Nine-Pointer Tape", "S-Grade Sessions"),
-        WrappedTitle::Explorer => ("Warden Approved EP", "Out of Gate 1"),
         WrappedTitle::LabRat => ("Lab-Coat Era", "100-Minute Loops"),
         WrappedTitle::Regular => ("Clockwork Sem", "Daily Check-In EP"),
         WrappedTitle::GhostGenius => ("Bunk and Ace EP", "Back-Bench Brilliance"),
         WrappedTitle::ExamClutch => ("Clutch Season", "CAT-2 Comeback Tape"),
         WrappedTitle::Perfectionist => ("Full Marks Only", "Out of Out EP"),
         WrappedTitle::ClubCaptain => ("On-Duty Anthems", "OD Club Mix"),
-        WrappedTitle::Stairmaster => ("Ten Floors Up", "Stairwell Sessions"),
         WrappedTitle::NightOwl => ("After 2 PM", "Late Slot Sessions"),
         WrappedTitle::EdgeWalker => ("The 75% Cut", "Debar-Line Edition"),
         WrappedTitle::SteadyCruiser if report.close_call.is_some() => {
@@ -1167,9 +972,9 @@ fn album(report: &WrappedReport, title: WrappedTitle, seed: u64) -> String {
 }
 
 /// The first genre the facts match.
-fn genre(r: &WrappedReport, grades: bool, hostel: bool) -> &'static str {
+fn genre(r: &WrappedReport, grades: bool) -> &'static str {
     let gpa = r.grades.as_ref().filter(|_| grades);
-    let rules: [(bool, &'static str); 11] = [
+    let rules: [(bool, &'static str); 9] = [
         (gpa.is_some_and(|g| g.s_record), "Honor-Roll Synth"),
         (gpa.is_some_and(|g| g.gpa >= 9.0), "Nine-Pointer Synth"),
         (
@@ -1191,17 +996,6 @@ fn genre(r: &WrappedReport, grades: bool, hostel: bool) -> &'static str {
             "Lab-Coat Ambient",
         ),
         (early(r).is_some_and(|p| p < 70), "8 AM FFCS-Regret Lo-Fi"),
-        (
-            hostel && r.hostel.as_ref().is_some_and(|h| h.naps >= 5),
-            "Hostel-Nap Dream Pop",
-        ),
-        (
-            hostel
-                && r.outings
-                    .as_ref()
-                    .is_some_and(|o| o.leaves.saturating_add(o.weekends) >= 6),
-            "Warden-Approved Indie",
-        ),
         (
             r.on_duty.as_ref().is_some_and(|o| o.classes >= 12),
             "On-Duty Club Mix",
@@ -1227,16 +1021,13 @@ fn tone(title: WrappedTitle) -> WrappedMixtapeTone {
         WrappedTitle::Comeback | WrappedTitle::GhostGenius | WrappedTitle::NightOwl => {
             WrappedMixtapeTone::Accent
         }
-        WrappedTitle::IronStreak
-        | WrappedTitle::EarlyRegular
-        | WrappedTitle::Explorer
-        | WrappedTitle::ClubCaptain => WrappedMixtapeTone::Warning,
+        WrappedTitle::IronStreak | WrappedTitle::EarlyRegular | WrappedTitle::ClubCaptain => {
+            WrappedMixtapeTone::Warning
+        }
         WrappedTitle::Topper | WrappedTitle::Regular | WrappedTitle::Perfectionist => {
             WrappedMixtapeTone::Success
         }
-        WrappedTitle::LabRat | WrappedTitle::Stairmaster | WrappedTitle::ExamClutch => {
-            WrappedMixtapeTone::Lab
-        }
+        WrappedTitle::LabRat | WrappedTitle::ExamClutch => WrappedMixtapeTone::Lab,
         WrappedTitle::SteadyCruiser | WrappedTitle::EdgeWalker => WrappedMixtapeTone::Danger,
     }
 }
@@ -1296,32 +1087,6 @@ pub(super) fn dur_pair(a: i32, b: i32) -> i32 {
 /// A count as seconds: 137 is 2:17.
 pub(super) fn dur_secs(n: i32) -> i32 {
     n.clamp(35, 1199)
-}
-
-/// "7:12 AM" as 7:12; "10:42 PM" as 10:42.
-pub(super) fn dur_clock(at: &str) -> Option<i32> {
-    let minute = minute_of(at)?;
-    let hour = match (minute / 60) % 12 {
-        0 => 12,
-        h => h,
-    };
-    Some(hour * 60 + minute % 60)
-}
-
-/// "7:12 AM" as minutes since midnight.
-pub(super) fn minute_of(at: &str) -> Option<i32> {
-    let (clock, half) = at.trim().split_once(' ')?;
-    let (h, m) = clock.split_once(':')?;
-    let (h, m): (i32, i32) = (h.parse().ok()?, m.parse().ok()?);
-    if !(1..=12).contains(&h) || !(0..60).contains(&m) {
-        return None;
-    }
-    let pm = match half {
-        "AM" => false,
-        "PM" => true,
-        _ => return None,
-    };
-    Some((h % 12 + if pm { 12 } else { 0 }) * 60 + m)
 }
 
 /// Seconds as "m:ss".

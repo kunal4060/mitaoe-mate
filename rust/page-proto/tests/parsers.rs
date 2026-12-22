@@ -18,8 +18,8 @@
 use std::path::PathBuf;
 
 use page_proto::parser::{
-    attendance, biometric, calendar, course_page, exam_schedule, grade_history, grades, hostel,
-    marks, mentor, page as login_page, profile, timetable,
+    attendance, calendar, course_page, exam_schedule, grade_history, grades, hostel, marks, mentor,
+    page as login_page, profile, timetable,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -236,14 +236,6 @@ fn grade_history_fixture() {
 }
 
 #[test]
-fn biometric_fixture() {
-    let data = biometric::parse_biometric(&fixture("biometric"), "18/07/2026", FIXED_NOW);
-    assert_eq!(data.records.len(), 2);
-    assert_eq!(data.records[1].punch_time, "19:38");
-    assert_snapshot("biometric", &data);
-}
-
-#[test]
 fn profile_fixture() {
     let data = profile::parse_profile(&fixture("profile"), FIXED_NOW);
     assert_eq!(data.name, "JANE DOE");
@@ -334,7 +326,6 @@ fn parsers_never_panic_on_truncated_pages() {
         "grade_view",
         "grade_details",
         "grade_history",
-        "biometric",
         "calendar_months",
         "calendar_month",
         "profile",
@@ -357,7 +348,6 @@ fn parsers_never_panic_on_truncated_pages() {
             grades::parse_grade_view(page, "S", FIXED_NOW);
             grades::parse_grade_view_details(page, "S", "C", FIXED_NOW);
             grade_history::parse_grade_history(page, FIXED_NOW);
-            biometric::parse_biometric(page, "01/01/2026", FIXED_NOW);
             calendar::parse_calendar_months(page);
             calendar::parse_calendar_month(page, "01-OCT-2026");
             profile::parse_profile(page, FIXED_NOW);

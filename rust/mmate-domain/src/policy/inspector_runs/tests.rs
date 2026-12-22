@@ -139,21 +139,14 @@ fn expired_session_signs_in_waits_for_the_otp_then_fetches() {
 }
 
 #[test]
-fn an_otp_step_waits_until_cancelled_or_the_prompt_is_gone() {
+fn an_otp_step_settles_as_not_entered_without_a_prompt() {
     let text = r#"
         {"ev":"start","flow":"a","msg":"marks.refresh start","src":"flow","step":"marks.refresh","t":1000}
         {"flow":"a","ms":1,"msg":"done","outcome":"OtpRequired","src":"core.fetch_marks","t":1001}
         {"ev":"failed","flow":"a","msg":"marks.refresh failed","outcome":"OtpRequired","src":"flow","step":"marks.refresh","t":1002}
     "#;
-    let mut list = runs(text, 0);
-    assert!(list[0].waiting);
-    assert_eq!(
-        chain(&list[0]),
-        "Marks (Not signed in) Skipped → OTP WaitingOtp"
-    );
-    settle_otp(&mut list, true, 0);
-    assert!(list[0].waiting);
-    settle_otp(&mut list, false, 0);
+    // No prompt can answer it: the step settles in `runs_of` itself.
+    let list = runs(text, 0);
     assert_eq!(
         chain(&list[0]),
         "Marks (Not signed in) Skipped → OTP (Not entered) Skipped"
@@ -699,7 +692,7 @@ fn unknown_route_names_no_source_and_outage_backup_failure_is_a_fallback() {
 }
 
 #[test]
-fn a_run_waiting_for_the_otp_has_no_end_yet() {
+fn a_run_that_stopped_for_the_otp_ends_at_the_step() {
     let list = runs(
         r#"
         {"ev":"start","flow":"a","msg":"marks.refresh start","src":"flow","step":"marks.refresh","t":1000}
@@ -708,8 +701,10 @@ fn a_run_waiting_for_the_otp_has_no_end_yet() {
         "#,
         0,
     );
-    assert!(list[0].waiting);
-    assert_eq!(list[0].end_t, None);
+    assert!(!list[0].waiting);
+    assert!(!list[0].running);
+    assert_eq!(list[0].end_t, list[0].steps.last().unwrap().end_t);
+    assert!(list[0].end_t.is_some());
 }
 
 #[test]

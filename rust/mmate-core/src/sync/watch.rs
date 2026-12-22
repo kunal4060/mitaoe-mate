@@ -17,7 +17,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::{BoxFuture, Shared};
-use page_client::spec;
 use tracing::warn;
 
 use mmate_domain::policy::page_state::{
@@ -28,8 +27,8 @@ use mmate_domain::policy::page_state::{
 use erp_proto::term::TermKey;
 
 use crate::erp_bridge::{
-    ErpAttendance, ErpCourseRegistered, ErpExamSchedule, ErpHolidays, ErpInternalMarks,
-    ErpPlacements, ErpProfile, ErpResults, ErpTimetable,
+    ErpCourseRegistered, ErpExamSchedule, ErpHolidays, ErpInternalMarks, ErpPlacements, ErpProfile,
+    ErpResults,
 };
 
 use super::PageFetcher;
@@ -84,43 +83,49 @@ macro_rules! row {
 
 /// The page watch, sync and sweep read and fetch each page through here.
 #[rustfmt::skip]
-const ROWS: [PageRow; 16] = [
-    row!(Some((spec::ATTENDANCE.name, "")), Attendance, |c, f, _i|
-        c.cached_attendance(f), c.fetch_attendance(f), |v| data(v.updated_at, v.courses.len())),
+const ROWS: [PageRow; 10] = [
+    // Attendance swapped to the bridge record (fees/notices pattern):
+    // envelope under the stored current term, no legacy spec name.
+    row!(None, Attendance, |c, f, _i|
+        c.cached_attendance(f), c.fetch_attendance(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.courses.len())),
     row!(None, AttendanceDetail, |c, f, i|
         c.cached_attendance_detail(f, i), c.fetch_attendance_detail(f, i),
         |v| data(v.updated_at, v.classes.len())),
-    row!(Some((spec::TIMETABLE.name, "")), Timetable, |c, f, _i|
-        c.cached_timetable(f), c.fetch_timetable(f), |v| data(v.updated_at, v.slots.len())),
-    row!(Some((spec::ACADEMIC_CALENDAR.name, "")), Calendar, |c, f, i|
-        c.cached_calendar(f, i), c.fetch_calendar(f, i), |v| data(v.updated_at, v.months.len())),
-    row!(Some((spec::MARKS.name, "")), Marks, |c, f, i|
-        c.cached_marks(f, i), c.fetch_marks(f, i), |v| data(v.updated_at, v.courses.len())),
-    row!(Some((spec::EXAM_SCHEDULE.name, "")), Exams, |c, f, i|
-        c.cached_exams(f, i), c.fetch_exams(f, i), |v| data(v.updated_at, exam_rows(&v))),
-    row!(None, Grades, |c, f, i|
-        c.cached_grades(f, i), c.fetch_grades(f, i), |v| data(v.updated_at, v.courses.len())),
-    row!(Some((spec::GRADE_HISTORY.name, "")), GradeHistory, |c, f, _i|
-        c.cached_grade_history(f), c.fetch_grade_history(f), |v| PageData {
-            updated_at: v.updated_at,
-            count: Some(v.course_count),
-        }),
-    row!(Some((spec::PROFILE.name, "")), Profile, |c, f, _i|
-        c.cached_profile(f), c.fetch_profile(f), |v| data(v.updated_at, v.details.len())),
-    row!(Some((spec::GENERAL_OUTING.name, "general")), GeneralOuting, |c, f, _i|
-        c.cached_general_outing(f), c.fetch_general_outing(f),
-        |v| data(v.updated_at, v.requests.len())),
-    row!(Some((spec::WEEKEND_OUTING.name, "weekend")), WeekendOuting, |c, f, _i|
-        c.cached_weekend_outing(f), c.fetch_weekend_outing(f),
-        |v| data(v.updated_at, v.requests.len())),
-    row!(None, Biometric, |c, f, i|
-        day(&i).ok().and_then(|day| c.cached_biometric(f, day)), c.fetch_biometric(f, day(&i)?),
-        |v| data(v.updated_at, v.punches.len())),
-    row!(Some((spec::COURSE_PAGE_COURSES.name, "")), CoursePage, |c, f, _i|
-        c.cached_course_page(f), c.fetch_course_page(f), |v| data(v.updated_at, v.groups.len())),
-    row!(Some((spec::VACATION_OUTING.name, "vacation")), VacationOuting, |c, f, _i|
-        c.cached_vacation_outing(f), c.fetch_vacation_outing(f),
-        |v| data(v.updated_at, v.requests.len())),
+    // Timetable swapped to the bridge record (fees/notices pattern):
+    // envelope under the stored current term, no legacy spec name.
+    row!(None, Timetable, |c, f, _i|
+        c.cached_timetable(f), c.fetch_timetable(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.slots.len())),
+    // Calendar swapped to the light clean model (fees/notices
+    // pattern): holidays + exam sittings merged at read from their
+    // bridge envelopes, no legacy spec name, no semester item.
+    row!(None, Calendar, |c, f, _i|
+        c.cached_calendar(f), c.fetch_calendar(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.events.len())),
+    // Marks swapped to the bridge record (fees/notices pattern):
+    // envelope under the stored current term, no legacy spec name.
+    row!(None, Marks, |c, f, _i|
+        c.cached_marks(f), c.fetch_marks(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.courses.len())),
+    // Exams swapped to the bridge record (fees/notices pattern):
+    // envelope under the stored current term, no legacy spec name.
+    row!(None, Exams, |c, f, _i|
+        c.cached_exams(f), c.fetch_exams(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.exams.len())),
+    // Grades swapped to the bridge record (fees/notices pattern):
+    // envelope under the stored current term, no legacy spec name.
+    // Real Result Details rows are the per-semester summaries; the
+    // legacy/mock course rows count only when no summary exists.
+    row!(None, Grades, |c, f, _i|
+        c.cached_results(f), c.fetch_results(f),
+        |v| data(unix_i64(v.fetched_at_unix),
+            if v.summaries.is_empty() { v.courses.len() } else { v.summaries.len() })),
+    // Profile swapped to the bridge record (fees/notices pattern):
+    // global envelope, no legacy spec name, redacted subset only.
+    row!(None, Profile, |c, f, _i|
+        c.cached_profile(f), c.fetch_profile(f),
+        |v| data(unix_i64(v.fetched_at_unix), 1)),
     // MITAOE ERP pages: cached from the bridge cache envelopes
     // (`erp_bridge::cache_io`); no legacy spec name, so `of_spec`
     // never resolves them through the legacy page set. Fetch refuses
@@ -145,28 +150,27 @@ fn unix_i64(unix: u64) -> i64 {
 // pattern (bridge-envelope cache read + honest fetch refusal, demo
 // answers only from its seeded demo-namespace envelope), dispatched
 // by [`ErpBridgePage`] until the FFI increment gives these pages
-// `PageId`/`PageContent` variants in `mmate-domain` — attendance /
-// timetable / marks / exams / profile ids still carry the legacy
-// records there, and results / holidays / placements /
-// course-registered have no id yet, so no legacy row above is
-// repointed at bridge data it cannot type. When the domain variants
-// land, each becomes one `row!` entry delegating here; nothing in
-// the cache/fetch behaviour changes. Term-scoped pages take the
+// `PageId`/`PageContent` variants in `mmate-domain` — holidays /
+// placements / course-registered have no id yet, so no legacy row
+// above is repointed at bridge data it cannot type. (Internal
+// marks, results, exam schedule and profile have since landed as
+// `row!` entries above; their bridge rows stay as the term-taking
+// dispatch.) When the remaining domain variants land, each becomes
+// one `row!` entry delegating here; nothing in the cache/fetch
+// behaviour changes. Term-scoped pages take the
 // caller's term explicitly (session discovery owns the current
 // term; without one they read as absent, never another term's
 // envelope). No payment surface exists on any of these pages.
 // ---------------------------------------------------------------------------
 
-/// One MITAOE ERP bridge page with a watch row, fees/notices aside
-/// (those already ride [`PageId::Fees`]/[`PageId::Notices`]).
+/// One MITAOE ERP bridge page with a watch row, fees/notices/
+/// attendance/timetable aside (those already ride their `PageId` rows above).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(
     dead_code,
     reason = "domain PageId/PageContent variants land with the FFI increment; dispatch is tested here"
 )]
 pub(crate) enum ErpBridgePage {
-    Attendance,
-    Timetable,
     InternalMarks,
     Results,
     ExamSchedule,
@@ -182,9 +186,7 @@ pub(crate) enum ErpBridgePage {
 )]
 impl ErpBridgePage {
     /// Every bridge page with a row, in row order.
-    pub(crate) const ALL: [Self; 9] = [
-        Self::Attendance,
-        Self::Timetable,
+    pub(crate) const ALL: [Self; 7] = [
         Self::InternalMarks,
         Self::Results,
         Self::ExamSchedule,
@@ -198,8 +200,6 @@ impl ErpBridgePage {
     /// flows and the transport-pending refusal all name it this way.
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Attendance => "attendance",
-            Self::Timetable => "timetable",
             Self::InternalMarks => "internal_marks",
             Self::Results => "results",
             Self::ExamSchedule => "exam_schedule",
@@ -214,12 +214,9 @@ impl ErpBridgePage {
     /// the spec's `term_scoped`; pinned against the specs in tests).
     pub(crate) fn term_scoped(self) -> bool {
         match self {
-            Self::Attendance
-            | Self::Timetable
-            | Self::InternalMarks
-            | Self::Results
-            | Self::ExamSchedule
-            | Self::CourseRegistered => true,
+            Self::InternalMarks | Self::Results | Self::ExamSchedule | Self::CourseRegistered => {
+                true
+            }
             Self::Holidays | Self::Placements | Self::Profile => false,
         }
     }
@@ -233,8 +230,6 @@ impl ErpBridgePage {
     reason = "domain PageId/PageContent variants land with the FFI increment; dispatch is tested here"
 )]
 pub(crate) enum ErpBridgeContent {
-    Attendance { data: ErpAttendance },
-    Timetable { data: ErpTimetable },
     InternalMarks { data: ErpInternalMarks },
     Results { data: ErpResults },
     ExamSchedule { data: ErpExamSchedule },
@@ -286,9 +281,7 @@ macro_rules! erp_row {
 }
 
 #[rustfmt::skip]
-const ERP_ROWS: [ErpBridgeRow; 9] = [
-    erp_row!(Attendance, cached_erp_attendance, fetch_erp_attendance, |v| v.courses.len()),
-    erp_row!(Timetable, cached_erp_timetable, fetch_erp_timetable, |v| v.slots.len()),
+const ERP_ROWS: [ErpBridgeRow; 7] = [
     erp_row!(InternalMarks, cached_erp_internal_marks, fetch_erp_internal_marks, |v| v.courses.len()),
     // Real Result Details rows are the per-semester summaries; the
     // legacy/mock course rows count only when no summary exists.
@@ -305,8 +298,6 @@ const ERP_ROWS: [ErpBridgeRow; 9] = [
 
 fn erp_row(page: ErpBridgePage) -> &'static ErpBridgeRow {
     let [
-        attendance,
-        timetable,
         internal_marks,
         results,
         exam_schedule,
@@ -316,8 +307,6 @@ fn erp_row(page: ErpBridgePage) -> &'static ErpBridgeRow {
         profile,
     ] = &ERP_ROWS;
     match page {
-        ErpBridgePage::Attendance => attendance,
-        ErpBridgePage::Timetable => timetable,
         ErpBridgePage::InternalMarks => internal_marks,
         ErpBridgePage::Results => results,
         ErpBridgePage::ExamSchedule => exam_schedule,
@@ -364,7 +353,7 @@ pub(crate) fn fetch_erp_page(
 }
 
 /// Every [`PageId`] without payload fields (for [`of_spec`] lookup).
-const STATIC_PAGES: [PageId; 16] = [
+const STATIC_PAGES: [PageId; 10] = [
     PageId::Attendance,
     PageId::AttendanceDetail,
     PageId::Timetable,
@@ -372,23 +361,10 @@ const STATIC_PAGES: [PageId; 16] = [
     PageId::Marks,
     PageId::Exams,
     PageId::Grades,
-    PageId::GradeHistory,
     PageId::Profile,
-    PageId::GeneralOuting,
-    PageId::WeekendOuting,
-    PageId::Biometric,
-    PageId::CoursePage,
-    PageId::VacationOuting,
     PageId::Fees,
     PageId::Notices,
 ];
-
-/// A biometric page's item: its day.
-fn day(item: &str) -> Result<i32, CoreError> {
-    item.parse().map_err(|_| CoreError::Other {
-        reason: format!("not a day: {item}"),
-    })
-}
 
 fn row(page: &PageId) -> Option<&'static PageRow> {
     Some(match page {
@@ -399,17 +375,10 @@ fn row(page: &PageId) -> Option<&'static PageRow> {
         PageId::Marks => &ROWS[4],
         PageId::Exams => &ROWS[5],
         PageId::Grades => &ROWS[6],
-        PageId::GradeHistory => &ROWS[7],
-        PageId::Profile => &ROWS[8],
-        PageId::GeneralOuting => &ROWS[9],
-        PageId::WeekendOuting => &ROWS[10],
-        PageId::Biometric => &ROWS[11],
-        PageId::CoursePage => &ROWS[12],
-        PageId::VacationOuting => &ROWS[13],
-        PageId::CoursePageCourse { .. } => return None,
+        PageId::Profile => &ROWS[7],
         // MITAOE ERP pages: bridge-envelope cache rows (see ROWS).
-        PageId::Fees => &ROWS[14],
-        PageId::Notices => &ROWS[15],
+        PageId::Fees => &ROWS[8],
+        PageId::Notices => &ROWS[9],
     })
 }
 
@@ -430,24 +399,6 @@ pub(crate) fn cached_with_content(
     flow: &str,
     item: &str,
 ) -> Option<(PageData, PageContent)> {
-    if let PageId::CoursePageCourse {
-        course_id,
-        class_id,
-        insights,
-    } = page
-    {
-        return core
-            .cached_course_view(
-                flow.to_owned(),
-                course_id.clone(),
-                class_id.clone(),
-                *insights,
-            )
-            .map(|v| {
-                let summary = data(v.updated_at, view_rows(&v));
-                (summary, PageContent::CourseView { data: v })
-            });
-    }
     let row = row(page)?;
     (row.cached)(core, flow.to_owned(), item.to_owned())
 }
@@ -474,21 +425,6 @@ pub(crate) fn fetch_with_content(
     flow: String,
     item: String,
 ) -> BoxFuture<'static, Result<(PageData, PageContent), CoreError>> {
-    if let PageId::CoursePageCourse {
-        course_id,
-        class_id,
-        insights,
-    } = page
-    {
-        return async move {
-            let v = core
-                .fetch_course_view(flow, course_id, class_id, insights)
-                .await?;
-            let summary = data(v.updated_at, view_rows(&v));
-            Ok((summary, PageContent::CourseView { data: v }))
-        }
-        .boxed();
-    }
     let Some(row) = row(&page) else {
         return futures::future::ready(Err(CoreError::Other {
             reason: format!("page not wired yet: {}", page.name()),
@@ -525,16 +461,6 @@ fn data(updated_at: i64, count: usize) -> PageData {
         updated_at,
         count: rows(count),
     }
-}
-
-fn view_rows(view: &erp_analytics::course_page::CourseView) -> usize {
-    view.plan
-        .as_ref()
-        .map_or(view.sections.len(), |plan| plan.lectures.len())
-}
-
-fn exam_rows(exams: &erp_analytics::exams::Exams) -> usize {
-    exams.groups.iter().map(|group| group.papers.len()).sum()
 }
 
 /// The `ui.<id>` line's fields for `status` after `what`, as Kotlin's `PageHandle.log` wrote
@@ -1011,19 +937,14 @@ impl PageWatch {
     }
 
     /// Staleness window in seconds for this watched page: slow-changing pages (timetable,
-    /// calendar, grades, grade history, profile, course list) stay fresh for at least
+    /// calendar, grades, profile) stay fresh for at least
     /// `CalendarMaxAge` (24 h default), while dynamic pages use `PageMaxAge` (6 h default).
     fn max_age_s(&self) -> i64 {
         let settings = self.fetcher.settings();
         let page_s = i64::from(settings.tunable(TunableKey::PageMaxAge)) * 3600;
         let slow = matches!(
             self.page,
-            PageId::Timetable
-                | PageId::Calendar
-                | PageId::Grades
-                | PageId::GradeHistory
-                | PageId::Profile
-                | PageId::CoursePage
+            PageId::Timetable | PageId::Calendar | PageId::Grades | PageId::Profile
         );
         if slow {
             let cal_s = i64::from(settings.tunable(TunableKey::CalendarMaxAge)) * 3600;
@@ -1378,7 +1299,7 @@ impl PageWatch {
     }
 
     /// One fetch of the page, with what follows from it once (however many watches wait for
-    /// it). A re-login that wants the OTP waits for it in Rust (the prompt opens), then goes on.
+    /// it).
     fn download(
         &self,
         flow: String,
@@ -1391,7 +1312,6 @@ impl PageWatch {
         async move {
             let clock = fetcher.schedule().runtime.clock().clone();
             let start = clock.now_ms();
-            let prompts = fetcher.otp_mark();
             let fetched = fetcher
                 .schedule()
                 .activity
@@ -1404,11 +1324,8 @@ impl PageWatch {
                 )
                 .await?;
             let ms = clock.now_ms().saturating_sub(start);
-            // A fetch that waited for the student's code says nothing about the link. (The
-            // queue's lanes hear of each request itself, in `Core::page`.)
-            if !fetcher.otp_opened_since(prompts) {
-                fetcher.schedule().sweep.after_fetch(&fetcher, ms);
-            }
+            // The queue's lanes hear of each request itself, in `Core::page`.
+            fetcher.schedule().sweep.after_fetch(&fetcher, ms);
             if page == PageId::Attendance
                 && let Some(semester) = fetcher.selected_semester()
             {
@@ -1771,32 +1688,24 @@ impl Drop for Cancelled<'_> {
 mod erp_bridge_tests {
     use futures_lite::future::block_on;
 
-    use super::{ErpBridgeContent, ErpBridgePage, cached_erp_page, fetch_erp_page};
+    use super::{
+        ErpBridgeContent, ErpBridgePage, PageContent, PageId, cached_erp_page, fetch_erp_page,
+    };
     use crate::erp_bridge::cache_io::CacheNamespace;
     use crate::runtime::ManualClock;
     use erp_proto::pagespec::{
         ATTENDANCE, COURSE_REGISTERED, EXAM_SCHEDULE, HOLIDAYS, INTERNAL_MARKS, PLACEMENT, PROFILE,
-        Query, RESULTS, TIMETABLE,
+        Query, RESULTS,
     };
     use erp_proto::term::TermKey;
     use mmate_domain::policy::problem::CoreError;
 
     #[test]
-    fn erp_bridge_rows_cover_the_nine_pages_and_match_their_specs() {
+    fn erp_bridge_rows_cover_the_seven_pages_and_match_their_specs() {
         // Names and term-scoping are pinned against the erp-proto
         // specs themselves, so a spec rename/rescope cannot drift
         // the watch table silently.
         let specs = [
-            (
-                ErpBridgePage::Attendance,
-                ATTENDANCE.name,
-                ATTENDANCE.term_scoped,
-            ),
-            (
-                ErpBridgePage::Timetable,
-                TIMETABLE.name,
-                TIMETABLE.term_scoped,
-            ),
             (
                 ErpBridgePage::InternalMarks,
                 INTERNAL_MARKS.name,
@@ -1831,7 +1740,7 @@ mod erp_bridge_tests {
 
     #[test]
     fn erp_bridge_pages_read_envelopes_and_refuse_fetch_for_a_real_account() {
-        // The fees/notices watch behaviour for the other 9 bridge
+        // The fees/notices watch behaviour for the other 7 bridge
         // pages: nothing stored reads as nothing, a real account's
         // fetch refuses by spec name (never mock/legacy data), and
         // a stored envelope is served with its stamp as updated_at.
@@ -1859,7 +1768,10 @@ mod erp_bridge_tests {
             );
         }
         // A term-scoped page without a term reads absent too.
-        assert!(cached_erp_page(ErpBridgePage::Attendance, &core, "f", None).is_none());
+        assert!(cached_erp_page(ErpBridgePage::InternalMarks, &core, "f", None).is_none());
+        // Attendance rides its PageId row now: no stored current
+        // term reads absent, never the legacy page cache.
+        assert!(super::cached_with_content(&PageId::Attendance, &core, "f", "").is_none());
 
         // Seed one term-scoped and one global envelope, as the
         // sweep (or demo seeding, in the demo mirror) writes them.
@@ -1895,14 +1807,20 @@ mod erp_bridge_tests {
         )
         .unwrap();
 
-        let (data, content) = cached_erp_page(ErpBridgePage::Attendance, &core, "f", Some(&term))
+        // The seeded attendance envelope serves through the PageId
+        // watch row once its term is the stored current term.
+        core.erp_store_current_term(CacheNamespace::Real, &term)
+            .unwrap();
+        let (data, content) = super::cached_with_content(&PageId::Attendance, &core, "f", "")
             .expect("seeded attendance envelope");
         assert_eq!(data.updated_at, 1_700_000_060);
         assert_eq!(data.count, Some(3));
-        assert!(matches!(content, ErpBridgeContent::Attendance { .. }));
-        // Wrong term: the envelope is not served under another term.
+        assert!(matches!(content, PageContent::Attendance { .. }));
+        // Wrong stored term: the envelope is not served under it.
         let other = TermKey::new("2026-27", "Sem 6").unwrap();
-        assert!(cached_erp_page(ErpBridgePage::Attendance, &core, "f", Some(&other)).is_none());
+        core.erp_store_current_term(CacheNamespace::Real, &other)
+            .unwrap();
+        assert!(super::cached_with_content(&PageId::Attendance, &core, "f", "").is_none());
 
         let (data, content) = cached_erp_page(ErpBridgePage::Holidays, &core, "f", None)
             .expect("seeded holidays envelope");

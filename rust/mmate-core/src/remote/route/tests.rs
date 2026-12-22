@@ -45,7 +45,6 @@ fn only_read_only_pages_are_optimizable() {
     for read in [
         "/erp/processViewStudentAttendance",
         "/erp/examinations/doStudentMarkView?x=1",
-        "/erp/hostel/StudentGeneralOuting",
     ] {
         assert!(is_optimizable_erp_url(&url(read)), "{read}");
     }

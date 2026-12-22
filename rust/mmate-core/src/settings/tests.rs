@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::*;
-use erp_analytics::changes_diff::ChangeKind;
+use mmate_domain::erp_pages::ErpInboxKind;
 use mmate_domain::foundations::session_phase::Setup;
 use mmate_domain::policy::settings_rows::*;
 use mmate_domain::policy::sync_health::{PauseReason, SyncHealth};
@@ -65,7 +65,7 @@ fn set_persists_then_reopen_reads_it() {
             ids: vec!["marks".into(), "exams".into()],
         });
         store.set(SettingChange::Notifies {
-            kind: ChangeKind::Marks,
+            kind: ErpInboxKind::Notices,
             on: false,
         });
         store.set(SettingChange::Tunable {
@@ -85,7 +85,7 @@ fn set_persists_then_reopen_reads_it() {
     let s = reopened.get();
     assert_eq!(s.theme_mode, ThemeMode::Dark);
     assert_eq!(s.nav_tabs, vec!["marks", "exams", "more"]);
-    assert_eq!(s.notify_off, vec![ChangeKind::Marks]);
+    assert_eq!(s.notify_off, vec![ErpInboxKind::Notices]);
     assert_eq!(s.live_updates_off, vec![LiveUpdateKind::Exams]);
     assert_eq!(s.tunable(TunableKey::PageMaxAge), 24);
     let _ = fs::remove_dir_all(&dir);
@@ -98,17 +98,11 @@ fn forget_student_clears_student_fields_and_keeps_device_prefs() {
     store.set(SettingChange::ThemeMode {
         value: ThemeMode::Dark,
     });
-    store.set(SettingChange::OtpSource {
-        value: Some(OtpSource::Gmail),
-    });
     store.set(SettingChange::BackgroundSync { value: true });
     store.set(SettingChange::SyncHealth {
         value: SyncHealth::Paused {
             reason: PauseReason::NoCode,
         },
-    });
-    store.set(SettingChange::SyncCourse {
-        value: Some("CSE1001".into()),
     });
     store.set(SettingChange::WrappedSeen {
         ids: vec!["AP1".into()],
@@ -117,7 +111,6 @@ fn forget_student_clears_student_fields_and_keeps_device_prefs() {
         ids: vec!["AP1".into()],
     });
     store.set(SettingChange::WrappedHideName { value: true });
-    store.set(SettingChange::WrappedHideHostel { value: true });
     store.set(SettingChange::StorageNoteSeen { value: true });
     store.set(SettingChange::Student {
         value: Some("22BCE0001".into()),
@@ -132,7 +125,6 @@ fn forget_student_clears_student_fields_and_keeps_device_prefs() {
 
     let s = store.set(SettingChange::ForgetStudent);
     assert_eq!(s.theme_mode, ThemeMode::Dark);
-    assert_eq!(s.otp_source, None);
     assert!(!s.background_sync);
     // Host surfaces of the last student don't carry over to the next.
     assert!(!s.live_updates);
@@ -140,11 +132,9 @@ fn forget_student_clears_student_fields_and_keeps_device_prefs() {
     assert!(!s.class_mode);
     assert!(!s.calendar_sync);
     assert_eq!(s.sync_health, SyncHealth::Active { otp_misses: 0 });
-    assert_eq!(s.sync_course, None);
     assert!(s.wrapped_seen.is_empty());
     assert!(s.wrapped_hide_grades.is_empty());
     assert!(!s.wrapped_hide_name);
-    assert!(!s.wrapped_hide_hostel);
     assert!(!s.storage_note_seen);
     assert_eq!(s.student, None);
     let _ = fs::remove_dir_all(&dir);

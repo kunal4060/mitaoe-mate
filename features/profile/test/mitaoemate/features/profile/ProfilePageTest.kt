@@ -2,13 +2,12 @@ package mitaoemate.features.profile
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
 /**
- * Bridge-switch seam (ProfilePage.kt): demo data only on the
- * explicit demo account, bridge states for everyone else, and
- * absent bridge optionals stay absent in the mirror record.
+ * Bridge seam (ProfilePage.kt): demo data only on the explicit
+ * demo account, the bridge record for everyone else, and absent
+ * bridge optionals stay absent in the mirror record.
  */
 class ProfilePageTest {
     @Test
@@ -25,13 +24,6 @@ class ProfilePageTest {
         assertEquals(ProfileDataSource.Bridge, profileDataSource(demoStanding = false, username = null))
         assertEquals(ProfileDataSource.Bridge, profileDataSource(demoStanding = false, username = ""))
         assertEquals(ProfileDataSource.Bridge, profileDataSource(demoStanding = false, username = "DEMO2027"))
-    }
-
-    @Test
-    fun bridgeProblemIsHonestAndNotRetryable() {
-        val problem = profileBridgeProblem()
-        assertEquals("Profile isn't wired yet", problem.title)
-        assertFalse(problem.retryable)
     }
 
     @Test

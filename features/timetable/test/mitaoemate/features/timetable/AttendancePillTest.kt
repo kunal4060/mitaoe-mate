@@ -64,7 +64,10 @@ class AttendancePillTest {
         // ClassSheet's big ring number: "–", never the placeholder 0.
         assertEquals("–", bigPercentText(course(total = 0)))
         assertEquals("–", bigPercentText(course(total = 4, sessionsHeld = 0)))
-        assertEquals("75", bigPercentText(course(total = 4, percent = 74.6)))
+        // A computed figure floors, never rounds across the 75% line:
+        // 74.6% reads "74" / "74% est.", not "75" beside a "need N" hint.
+        assertEquals("74", bigPercentText(course(total = 4, percent = 74.6)))
+        assertEquals("74% est.", percentLabel(course(total = 4, percent = 74.6)))
     }
 
     @Test

@@ -25,7 +25,7 @@ class OpenRequestTest {
     fun `an import finishing after the student moved on does not hijack navigation`() {
         val import = pending(expectedTopKey = "timetable", conditional = true)
         assertFalse(openRequestLands(import, "attendance", now = 5_000))
-        assertFalse(openRequestLands(import, "detail:coursepage", now = 5_000))
+        assertFalse(openRequestLands(import, "detail:marks", now = 5_000))
     }
 
     @Test

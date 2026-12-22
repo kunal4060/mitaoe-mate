@@ -179,7 +179,6 @@ pub struct AccessKey {
     pub id: String,
     pub label: String,
     pub kind: KeyKind,
-    pub outings: bool,
     pub session: bool,
     pub created_at: i64,
     pub last_used_at: Option<i64>,

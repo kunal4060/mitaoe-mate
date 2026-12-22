@@ -53,7 +53,6 @@ pub enum ForwardingAction {
 pub enum KeyAction {
     Rename { id: String, name: String },
     Revoke { id: String },
-    SetOutings { id: String, outings: bool },
     SetSession { id: String, session: bool },
 }
 
@@ -280,11 +279,10 @@ impl Core {
     pub async fn create_key(
         &self,
         flow: String,
-        outings: bool,
         pair_code: Option<String>,
         name: Option<String>,
     ) -> Result<NewKey, CoreError> {
-        catch_async_result(self.0.create_key(flow, outings, pair_code, name)).await
+        catch_async_result(self.0.create_key(flow, pair_code, name)).await
     }
 
     #[cfg(feature = "remote-server")]
@@ -303,9 +301,6 @@ impl Core {
             match action {
                 KeyAction::Rename { id, name } => self.0.rename_key(flow, id, name).await,
                 KeyAction::Revoke { id } => self.0.revoke_key(flow, id).await,
-                KeyAction::SetOutings { id, outings } => {
-                    self.0.set_key_outings(flow, id, outings).await
-                }
                 KeyAction::SetSession { id, session } => {
                     self.0.set_key_session(flow, id, session).await
                 }

@@ -291,15 +291,11 @@ internal fun PageContent.payload(): Any? = when (this) {
     is PageContent.Marks -> data
     is PageContent.Exams -> data
     is PageContent.Grades -> data
-    is PageContent.GradeHistory -> data
     is PageContent.Profile -> data
-    is PageContent.CoursePage -> data
-    is PageContent.CourseView -> data
-    // MITAOE ERP pages (fees read-only; no watch row yet, so these only
-    // arrive once the bridge cache row lands — docs/DATA-LAYER-BRIDGE.md).
+    // MITAOE ERP pages (fees read-only) on bridge cache rows —
+    // docs/DATA-LAYER-BRIDGE.md.
     is PageContent.Fees -> data
     is PageContent.Notices -> data
-    // Pages MITAOE Mate does not have (the ERP has no outing or biometric-punch module).
     else -> null
 }
 

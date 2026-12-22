@@ -17,8 +17,8 @@
      disableIfNoEncryptionCapabilities, so the Drive copy is not conditioned on the
      device being able to encrypt it (e.g. a lock screen) - also part of that decision.
      WARNING: settings.json is not pure preferences. StoredSettings also carries the student
-     id, the last outing contact number, the avatar file name, Wrapped seen/hidden id lists
-     and hide-name/hostel flags, the sync course, a chosen download-folder (SAF tree) URI and
+     id, the avatar file name, Wrapped seen/hidden id lists
+     and hide-name flag, the sync course, a chosen download-folder (SAF tree) URI and
      legacy sync/OTP state (otp_source, sync_paused, sync_otp_misses), plus the
      developer/inspect-traffic/http-engine and
      background-sync/live-updates/class-mode/calendar-sync/assistant toggles, so those

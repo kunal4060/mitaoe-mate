@@ -29,9 +29,9 @@ class AttendancePageTest {
     }
 
     @Test
-    fun bridgeProblemIsHonestAndNotRetryable() {
-        val problem = attendanceBridgeProblem()
-        assertEquals("Attendance isn't wired yet", problem.title)
+    fun historyProblemIsHonestAndNotRetryable() {
+        val problem = attendanceHistoryProblem()
+        assertEquals("Class history isn't wired yet", problem.title)
         assertFalse(problem.retryable)
     }
 
@@ -104,5 +104,41 @@ class AttendancePageTest {
         assertNull(course.skippable)
         assertNull(course.classesNeeded)
         assertNull(record().semester)
+    }
+}
+
+class AttendancePlannerLineTest {
+    private fun course(skippable: UInt?, needed: UInt?) = AttendanceCourseRecord(
+        courseCode = "CS101",
+        courseName = "Computing",
+        courseType = "Theory",
+        component = null,
+        facultyName = null,
+        classesTotal = 40u,
+        classesPresent = 34u,
+        classesAbsent = 6u,
+        classesOd = null,
+        erpPercent = 85.0f,
+        computedPercent = 85.0f,
+        countsAddUp = true,
+        skippable = skippable,
+        classesNeeded = needed,
+    )
+
+    @Test
+    fun unknownRuleMeansNoPlannerLine() {
+        // Threshold/OD rule unmeasured: verdicts are null and no
+        // skip/attend line is derived from a guessed target.
+        assertNull(plannerLine(course(skippable = null, needed = null)))
+    }
+
+    @Test
+    fun measuredVerdictRendersAsIs() {
+        assertEquals("Can skip 2", plannerLine(course(skippable = 2u, needed = 0u)))
+        assertEquals("Don't skip", plannerLine(course(skippable = 0u, needed = 0u)))
+        assertEquals(
+            "Attend 3 in a row to reach the threshold",
+            plannerLine(course(skippable = 0u, needed = 3u)),
+        )
     }
 }

@@ -529,7 +529,9 @@ pub fn plan_courses(data: &TimetableData) -> Vec<PlanCourse> {
 
 /// `courses`' GPA, with credits looked up by code in `history` (P and other
 /// grades without points, and courses without credits, left out).
-#[cfg_attr(feature = "ffi", boltffi::export)]
+/// Not FFI-exported: this grade-point scale is unverified for
+/// MITAOE, so no screen may recompute a GPA from it — results are
+/// the ERP's printed figures, display-only.
 pub fn semester_summary(
     courses: Vec<GradeCourse>,
     history: Option<GradeHistory>,
@@ -577,8 +579,9 @@ pub fn semester_summary(
 
 /// The planner: the semester GPA of `courses`, the CGPA after it from
 /// `cgpa` over `completed_credits` (as typed), and what `target` (else
-/// the next quarter point) needs.
-#[cfg_attr(feature = "ffi", boltffi::export)]
+/// the next quarter point) needs. Not FFI-exported: MITAOE's
+/// grade-point scale and CGPA rules are unverified, so the app
+/// offers no GPA planner rather than inventing the rules.
 pub fn plan_gpa(
     courses: Vec<PlannedCourse>,
     cgpa: String,

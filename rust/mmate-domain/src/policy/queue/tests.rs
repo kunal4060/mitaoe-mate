@@ -1,8 +1,5 @@
 //! Unit tests for fetch queue priority, AIMD lanes, cooldowns, logs and [`RunKey`] identity.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-
 use super::*;
 
 fn page_key(page: PageId, semester: Option<&str>) -> RunKey {
@@ -119,7 +116,7 @@ fn logs(effects: &[QueueEffect]) -> Vec<String> {
 }
 
 #[test]
-fn run_key_display_lanes_and_course_page_identity() {
+fn run_key_display_and_lanes() {
     let detail = RunKey::Page {
         page: PageId::AttendanceDetail,
         item: "CSE1001.TH".into(),
@@ -148,43 +145,6 @@ fn run_key_display_lanes_and_course_page_identity() {
         assert_eq!((key.to_string().as_str(), key.uses_lane()), (shown, lane));
     }
 
-    // CoursePageCourse ignores `item` for Eq/Ord/Hash/Display; other pages keep it distinct.
-    let hash_of = |key: &RunKey| {
-        let mut h = DefaultHasher::new();
-        key.hash(&mut h);
-        h.finish()
-    };
-    let page = PageId::CoursePageCourse {
-        course_id: "CSE1001".into(),
-        class_id: Some("AP202601".into()),
-        insights: true,
-    };
-    let a = RunKey::Page {
-        page: page.clone(),
-        item: String::new(),
-        semester: Some("AP1".into()),
-    };
-    let b = RunKey::Page {
-        page,
-        item: "stray-item".into(),
-        semester: Some("AP1".into()),
-    };
-    assert_eq!(a, b);
-    assert_eq!(a.cmp(&b), Ordering::Equal);
-    assert_eq!(hash_of(&a), hash_of(&b));
-    assert_eq!(a.to_string(), "coursepage_course/CSE1001/AP202601/1/AP1");
-    assert_eq!(a.to_string(), b.to_string());
-
-    let c = RunKey::Page {
-        page: PageId::CoursePageCourse {
-            course_id: "CSE1001".into(),
-            class_id: Some("AP202601".into()),
-            insights: false,
-        },
-        item: String::new(),
-        semester: Some("AP1".into()),
-    };
-    assert_ne!(a, c);
     let detail_b = RunKey::Page {
         page: PageId::AttendanceDetail,
         item: "CSE1002.TH".into(),

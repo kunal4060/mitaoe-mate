@@ -24,7 +24,6 @@ fn doc(id: &str, name: &str, added: i64, opened: Option<i64>, kind: DocKind, siz
         source: "import".into(),
         added_at: added,
         last_opened_at: opened,
-        as_mess_menu: false,
         page: 0,
         zoom: 1.0,
     }
@@ -39,7 +38,7 @@ fn existing_index_json_reads_unchanged() {
     let dir = scratch("existing-index");
     let docs_dir = dir.join("docs");
     fs::create_dir_all(&docs_dir).unwrap();
-    let fixture = r#"{"sort":"RecentlyAdded","docs":[{"id":"doc-1","name":"Mess menu","file":"Mess menu.xlsx","uri":"content://media/1","kind":"Spreadsheet","size":2048,"source":"import","addedAt":1700000000000,"lastOpenedAt":null,"asMessMenu":true,"page":2,"zoom":1.5},{"id":"doc-2","name":"Syllabus","file":"Syllabus.pdf","uri":"content://media/2","kind":"","size":1024,"source":"coursepage","addedAt":1700000005000,"lastOpenedAt":1700000009000,"asMessMenu":false,"page":0,"zoom":1}]}"#;
+    let fixture = r#"{"sort":"RecentlyAdded","docs":[{"id":"doc-1","name":"Mess menu","file":"Mess menu.xlsx","uri":"content://media/1","kind":"Spreadsheet","size":2048,"source":"import","addedAt":1700000000000,"lastOpenedAt":null,"asMessMenu":true,"page":2,"zoom":1.5},{"id":"doc-2","name":"Syllabus","file":"Syllabus.pdf","uri":"content://media/2","kind":"","size":1024,"source":"import","addedAt":1700000005000,"lastOpenedAt":1700000009000,"asMessMenu":false,"page":0,"zoom":1}]}"#;
     fs::write(docs_dir.join("index.json"), fixture).unwrap();
 
     let core = Core::for_test(&dir);
@@ -48,17 +47,12 @@ fn existing_index_json_reads_unchanged() {
     assert_eq!(list.len(), 2);
     assert_eq!(list[0].id, "doc-1");
     assert_eq!(list[0].kind, DocKind::Spreadsheet);
-    assert!(list[0].as_mess_menu);
     assert_eq!(list[0].page, 2);
     assert_eq!(list[0].zoom, 1.5);
     // Empty kind in index.json falls back to extension.
     assert_eq!(list[1].id, "doc-2");
     assert_eq!(list[1].kind, DocKind::Pdf);
     assert_eq!(list[1].last_opened_at, Some(1_700_000_009_000));
-    assert_eq!(
-        core.docs_active_mess_menu("f".into()).map(|d| d.id),
-        Some("doc-1".into())
-    );
     assert_eq!(
         ids(core.docs_query("f".into(), DocSort::RecentlyAdded, String::new(), None)),
         vec!["doc-2", "doc-1"]
@@ -72,6 +66,8 @@ fn existing_index_json_reads_unchanged() {
     assert_eq!(stored.sort, "NameAscending");
     assert_eq!(stored.docs.len(), 2);
     assert_eq!(stored.docs[0].id, "doc-1");
+    // The legacy `asMessMenu` mark in the fixture is gone on write.
+    assert!(!raw.contains("asMessMenu"), "{raw}");
     assert_eq!(stored.docs[1].kind, "Pdf");
 
     let _ = fs::remove_dir_all(&dir);
@@ -126,14 +122,11 @@ fn operations_reconcile_remap_and_downloads_persist() {
         doc("d1", "Menu", 10, None, DocKind::Spreadsheet, 100),
     )
     .unwrap();
-    core.doc_set_mess_menu("f".into(), "d1".into(), true)
-        .unwrap();
     core.doc_opened("f".into(), "d1".into(), 555).unwrap();
     core.doc_save_view("f".into(), "d1".into(), 3, 2.25)
         .unwrap();
 
     let d = &core.docs("f".into())[0];
-    assert!(d.as_mess_menu);
     assert_eq!(d.last_opened_at, Some(555));
     assert_eq!(d.page, 3);
     assert_eq!(d.zoom, 2.25);
@@ -432,10 +425,6 @@ fn noop_mutations_do_not_persist_or_fail_on_a_full_disk() {
         )
         .is_ok()
     );
-    assert!(
-        core.doc_set_mess_menu("f".into(), "a".into(), false)
-            .is_ok()
-    );
     assert!(core.doc_opened("f".into(), "a".into(), 555).is_ok());
     assert!(core.doc_save_view("f".into(), "a".into(), 0, 1.0).is_ok());
     assert!(
@@ -531,8 +520,6 @@ fn demo_preview_mutates_no_docs_or_recent_files() {
     let core = Core::for_test(&dir);
     core.doc_add("f".into(), doc("a", "Original", 1, None, DocKind::Pdf, 10))
         .unwrap();
-    core.doc_set_mess_menu("f".into(), "a".into(), true)
-        .unwrap();
     core.docs_sort_set("f".into(), DocSort::NameAscending)
         .unwrap();
     core.downloads_saved(
@@ -569,7 +556,6 @@ fn demo_preview_mutates_no_docs_or_recent_files() {
             .is_empty()
     );
     assert_eq!(core.docs_sort("f".into()), DocSort::default());
-    assert!(core.docs_active_mess_menu("f".into()).is_none());
     assert!(core.downloads_saved_list("f".into()).is_empty());
     let reconciled = core.docs_reconcile("f".into(), Vec::new(), 999);
     assert!(!reconciled.changed);

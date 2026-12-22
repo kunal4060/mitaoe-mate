@@ -4,11 +4,10 @@
 //! Fetches ERP's pages for background sync and More → Fetch all ([`Core::sync`]), and class
 //! histories in the background ([`Core::histories_refresh`]). Log src `sync`.
 //!
-//! Semesters and attendance go first, then the rest through the fetch queue's lanes (several at
+//! Semesters go first, then the rest through the fetch queue's lanes (several at
 //! once on a fast link; Fetch all as the student's, background sync at the lowest priority). A
-//! page that fails is logged and skipped; the others still run. When ERP asks for the OTP, it
-//! must be accepted (background: auto-fill alone, [`Core::solve_otp`]; Fetch all: the prompt),
-//! asked once however many pages need it, or the run stops.
+//! page that fails is logged and skipped; the others still run. When ERP asks for an OTP, the
+//! run stops: MasterSoft sign-in is manual-captcha, so there is no emailed code to accept.
 
 pub(crate) mod activity;
 pub(crate) mod flight;
@@ -27,9 +26,9 @@ use futures::future::BoxFuture;
 
 pub(crate) use activity::{Activity, ActivityPush};
 #[cfg(test)]
-pub(crate) use flight::RunResult;
-pub(crate) use flight::{Flight, FlightError, QueueLog, RunOpts, asking};
-pub(crate) use freshness::{Freshness, flow_id, log};
+pub(crate) use flight::asking;
+pub(crate) use flight::{Flight, FlightError, QueueLog, RunOpts};
+pub(crate) use freshness::Freshness;
 pub(crate) use sweep::Sweep;
 pub(crate) use tries::Tries;
 pub use watch::{PageListener, PageWatch};
@@ -37,12 +36,11 @@ pub use watch::{PageListener, PageWatch};
 use crate::Core;
 use crate::runtime::{Runtime, TimedOut};
 use crate::settings::SettingsStore;
-use erp_analytics::outing::OutingStanding;
 use mmate_domain::activity::{SyncKind, SyncOutcome, SyncResult};
 use mmate_domain::policy::page_state::{PageContent, PageData, PageId};
 use mmate_domain::policy::problem::{CoreError, Problem};
 use mmate_domain::policy::queue::{QueueConfig, RunKey, RunSource};
-use mmate_domain::policy::settings_rows::{SettingChange, Settings, TunableKey};
+use mmate_domain::policy::settings_rows::{Settings, TunableKey};
 use mmate_domain::policy::sync_health::{PauseReason, SyncHealth};
 
 /// The queue's limits and priority weights, read from their tunables at each event
@@ -164,16 +162,8 @@ pub(crate) trait PageFetcher: Send + Sync {
     fn mark_unattended(&self, flow: &str, on: bool);
     fn report_background_problem(&self, problem: Problem);
 
-    fn otp_mark(&self) -> Option<u64> {
-        Some(0)
-    }
-
     /// A remote kill-switch pauses automatic background fetching.
     fn background_sync_paused(&self) -> bool {
-        false
-    }
-
-    fn otp_opened_since(&self, _mark: Option<u64>) -> bool {
         false
     }
 
@@ -229,11 +219,6 @@ pub(crate) trait PageFetcher: Send + Sync {
         _flow: String,
     ) -> BoxFuture<'static, Result<(), CoreError>> {
         futures::future::ready(Ok(())).boxed()
-    }
-
-    /// Course keys whose cached attendance history lags the summary.
-    fn mismatched_attendance_details(&self, _flow: &str) -> Vec<String> {
-        Vec::new()
     }
 
     /// Whether `semester`'s cached exam schedule has any paper on `day` (IST epoch day).
@@ -293,17 +278,9 @@ impl PageFetcher for Core {
         });
     }
 
-    fn otp_mark(&self) -> Option<u64> {
-        self.shared.otp.mark()
-    }
-
     fn background_sync_paused(&self) -> bool {
         self.paused_for(mmate_domain::client_config::SCOPE_BACKGROUND_SYNC)
             .is_some()
-    }
-
-    fn otp_opened_since(&self, mark: Option<u64>) -> bool {
-        self.shared.otp.opened_since(mark)
     }
 
     fn cached_page(&self, page: &PageId, item: &str, flow: &str) -> Option<PageData> {
@@ -353,18 +330,15 @@ impl PageFetcher for Core {
         async move { Core::fetch_semesters(&self, flow).await.map(drop) }.boxed()
     }
 
-    fn mismatched_attendance_details(&self, flow: &str) -> Vec<String> {
-        Core::mismatched_attendance_details(self, flow.to_owned())
-    }
-
-    fn has_exam_on(&self, flow: &str, semester: &str, day: i32) -> bool {
-        self.cached_exams(flow.to_owned(), semester.to_owned())
-            .is_some_and(|exams| {
-                exams
-                    .groups
-                    .iter()
-                    .any(|group| group.papers.iter().any(|paper| paper.day == Some(day)))
-            })
+    fn has_exam_on(&self, flow: &str, _semester: &str, day: i32) -> bool {
+        // Clean record, stored current term only: a legacy semester
+        // id names no bridge term, so it cannot select a schedule.
+        self.cached_exams(flow.to_owned()).is_some_and(|exams| {
+            exams
+                .exams
+                .iter()
+                .any(|exam| page_client::dates::parse_iso_date(&exam.date) == Some(i64::from(day)))
+        })
     }
 }
 
@@ -378,14 +352,7 @@ pub(crate) fn page_label(page: &PageId) -> &'static str {
         PageId::Marks => "marks",
         PageId::Exams => "exams",
         PageId::Grades => "grades",
-        PageId::GradeHistory => "grade history",
         PageId::Profile => "profile",
-        PageId::GeneralOuting => "general outing",
-        PageId::WeekendOuting => "weekend outing",
-        PageId::VacationOuting => "vacation request",
-        PageId::Biometric => "biometric",
-        PageId::CoursePage => "course page",
-        PageId::CoursePageCourse { .. } => "course",
         PageId::Fees => "fees",
         PageId::Notices => "notices",
     }
@@ -403,19 +370,7 @@ impl SyncPage {
         Self::Page(page, String::new())
     }
 
-    /// One course's sections and lecture plan, matched to the timetable as Settings say.
-    fn course_files(core: &Core, id: &str) -> Self {
-        Self::Page(
-            PageId::CoursePageCourse {
-                course_id: id.to_owned(),
-                class_id: None,
-                insights: core.settings().calculated_insights,
-            },
-            String::new(),
-        )
-    }
-
-    /// The name in logs (`biometric`).
+    /// The name in logs (`attendance`).
     fn name(&self) -> &'static str {
         match self {
             Self::Semesters => "semesters",
@@ -423,11 +378,10 @@ impl SyncPage {
         }
     }
 
-    /// Student-facing lowercase label for activity rows (`"Syncing general outing"`).
+    /// Student-facing lowercase label for activity rows (`"Syncing attendance"`).
     fn label(&self) -> &'static str {
         match self {
             Self::Semesters => "semesters",
-            Self::Page(PageId::CoursePageCourse { .. }, _) => "course files",
             Self::Page(page, _) => page_label(page),
         }
     }
@@ -435,7 +389,7 @@ impl SyncPage {
     /// The id in `page` fields (`history.<key>`).
     fn id(&self) -> String {
         match self {
-            Self::Page(PageId::AttendanceDetail | PageId::Biometric, item) => {
+            Self::Page(PageId::AttendanceDetail, item) => {
                 format!("{}.{item}", self.name())
             }
             _ => self.name().into(),
@@ -458,34 +412,10 @@ pub(crate) trait SyncSource: Send + Sync {
     fn fetch(&self, flow: String, page: SyncPage) -> BoxFuture<'static, Result<(), CoreError>>;
     /// Reads the cached semester list into the choice; the pick.
     fn read_semesters(&self, flow: &str) -> Option<String>;
-    /// Course keys whose history no longer matches the attendance summary.
-    fn mismatched(&self, flow: &str) -> Vec<String>;
-    /// Biometric days from `from` to `to` cached after they ended.
-    fn complete_days(&self, flow: &str, from: i32, to: i32) -> HashSet<i32>;
-    /// The course parts in the cached course page.
-    fn course_ids(&self, flow: &str) -> Vec<String>;
-    /// A trip ahead is pending in the cached outings.
-    fn pending_outing(&self, flow: &str) -> bool;
-    /// Per-kind pending outing flags `[general, weekend, vacation]`; defaults to `pending_outing`
-    /// for fakes that don't distinguish outing kinds.
-    fn pending_outings(&self, flow: &str) -> [bool; 3] {
-        let any = self.pending_outing(flow);
-        [any, any, any]
-    }
     /// Cached `updated_at` (unix seconds) of `page`, when known on disk; None forces a fetch.
     fn cached_at(&self, _flow: &str, _page: &SyncPage) -> Option<i64> {
         None
     }
-    /// Whether the cached exam schedule has any paper scheduled today or tomorrow (IST).
-    fn exam_soon(&self, _flow: &str, _today: i32) -> bool {
-        false
-    }
-    /// Drops the half-done sign-in waiting on a code nobody gives.
-    fn cancel_otp(&self, flow: String) -> BoxFuture<'static, ()>;
-    /// Gets the OTP mailed at `issued_at` (unix seconds; None when unknown) accepted for a
-    /// `kind` run: true once ERP took one, false to stop the run.
-    fn otp(&self, flow: String, kind: SyncKind, issued_at: Option<u64>)
-    -> BoxFuture<'static, bool>;
 }
 
 struct CoreSource(Arc<Core>);
@@ -508,58 +438,6 @@ impl SyncSource for CoreSource {
         self.0.selected_semester()
     }
 
-    fn mismatched(&self, flow: &str) -> Vec<String> {
-        self.0.mismatched_attendance_details(flow.into())
-    }
-
-    fn complete_days(&self, flow: &str, from: i32, to: i32) -> HashSet<i32> {
-        self.0
-            .cached_biometric_range(flow.into(), from, to)
-            .into_iter()
-            .filter(|day| day.complete)
-            .map(|day| day.day)
-            .collect()
-    }
-
-    fn course_ids(&self, flow: &str) -> Vec<String> {
-        self.0
-            .cached_course_page(flow.into())
-            .map_or_default(|page| page.groups)
-            .into_iter()
-            .flat_map(|group| group.parts.into_iter().map(|part| part.id))
-            .collect()
-    }
-
-    fn pending_outing(&self, flow: &str) -> bool {
-        self.pending_outings(flow).into_iter().any(|p| p)
-    }
-
-    fn pending_outings(&self, flow: &str) -> [bool; 3] {
-        let has_pending = |requests: Option<Vec<erp_analytics::outing::OutingRequest>>| {
-            requests
-                .into_iter()
-                .flatten()
-                .any(|r| r.standing == OutingStanding::Pending && r.highlight.is_some())
-        };
-        [
-            has_pending(
-                self.0
-                    .cached_general_outing(flow.into())
-                    .map(|o| o.requests),
-            ),
-            has_pending(
-                self.0
-                    .cached_weekend_outing(flow.into())
-                    .map(|o| o.requests),
-            ),
-            has_pending(
-                self.0
-                    .cached_vacation_outing(flow.into())
-                    .map(|o| o.requests),
-            ),
-        ]
-    }
-
     fn cached_at(&self, flow: &str, page: &SyncPage) -> Option<i64> {
         match page {
             SyncPage::Semesters => self
@@ -571,88 +449,6 @@ impl SyncSource for CoreSource {
             }
         }
     }
-
-    fn exam_soon(&self, flow: &str, today: i32) -> bool {
-        self.0
-            .cached_exams(flow.into(), String::new())
-            .is_some_and(|exams| {
-                exams.groups.iter().any(|group| {
-                    group.papers.iter().any(|paper| {
-                        paper
-                            .day
-                            .is_some_and(|d| d >= today && d <= today.saturating_add(1))
-                    })
-                })
-            })
-    }
-
-    fn cancel_otp(&self, flow: String) -> BoxFuture<'static, ()> {
-        let core = self.0.clone();
-        async move {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "nothing pending, or signed out meanwhile, is fine: the call logged it"
-            )]
-            let _ = core.cancel_otp(flow).await;
-        }
-        .boxed()
-    }
-
-    fn otp(
-        &self,
-        flow: String,
-        kind: SyncKind,
-        issued_at: Option<u64>,
-    ) -> BoxFuture<'static, bool> {
-        let core = self.0.clone();
-        async move {
-            match kind {
-                // The fetches wait for the prompt themselves; one that still wanted the code
-                // waits again (the prompt stayed open past their wait), or stops once closed.
-                SyncKind::FetchAll => core.await_otp(flow).await.is_ok(),
-                SyncKind::Background => {
-                    let why = core.solve_otp(&flow, issued_at).await;
-                    let solved = why.is_none();
-                    core.sync_health_after_otp(flow, why);
-                    solved
-                }
-            }
-        }
-        .boxed()
-    }
-}
-
-/// The newest `n` of the 14 days to `today` not in `complete`, newest first; today always
-/// counts.
-pub(crate) fn biometric_days(today: i32, complete: &HashSet<i32>, n: usize) -> Vec<i32> {
-    (today.saturating_sub(13)..=today)
-        .rev()
-        .filter(|day| *day == today || !complete.contains(day))
-        .take(n)
-        .collect()
-}
-
-/// The id after `last` in `ids`, wrapping round; the first when `last` is gone.
-/// A duplicated id (the same course part under two groups) is skipped over:
-/// landing on it again would re-check that course every run and starve the
-/// rest of the rotation, since `last` would never move past it.
-pub(crate) fn next_after(ids: &[String], last: Option<&str>) -> Option<String> {
-    // Rotate over the distinct ids in first-seen order: with a non-adjacent
-    // duplicate ([a, b, a, c]) rotating over the raw list from the first `a`
-    // cycles a -> b -> a forever and `c` is never checked.
-    let mut distinct: Vec<&String> = Vec::new();
-    for id in ids {
-        if !distinct.contains(&id) {
-            distinct.push(id);
-        }
-    }
-    let first = distinct.first()?;
-    let Some(at) = last.and_then(|last| distinct.iter().position(|id| id.as_str() == last)) else {
-        return Some((*first).clone());
-    };
-    distinct
-        .get((at + 1) % distinct.len())
-        .map(|id| (*id).clone())
 }
 
 /// Why a run stopped before its end.
@@ -660,18 +456,9 @@ pub(crate) fn next_after(ids: &[String], last: Option<&str>) -> Option<String> {
 enum Stop {
     /// ERP turned the password down: every other page would be too.
     Rejected,
-    /// The OTP wasn't given.
+    /// ERP asked for an OTP; there is no code path to answer it.
     Otp,
     Cancelled,
-}
-
-/// The OTP rounds of one run: pages that run into it together share one ask.
-#[derive(Default)]
-struct OtpRounds {
-    /// Codes accepted.
-    rounds: u32,
-    /// One wasn't given; the run stops.
-    stopped: bool,
 }
 
 /// Progress counters shared with `RunKey::FetchAll` so sign-out cancellation reports what landed.
@@ -690,7 +477,6 @@ struct Run {
     kind: SyncKind,
     page_timeout_ms: Option<u64>,
     counts: Arc<SyncCounts>,
-    rounds: async_lock::Mutex<OtpRounds>,
 }
 
 /// How a queued page ended.
@@ -714,68 +500,44 @@ impl Run {
         ]
     }
 
-    /// `page` through the queue; this page asks for one OTP round at most, after which it is
-    /// fetched again. An attempt that joined a run started before another page's round was
-    /// solved retries without asking again: that run failed on the old, unauthenticated
-    /// session, not on the code just accepted.
+    /// `page` through the queue. A page ERP answers with an OTP demand
+    /// stops the run: MasterSoft sign-in is manual-captcha, so no code
+    /// can be given for it here.
     async fn page(&self, page: SyncPage) -> Result<(), Stop> {
-        let mut asked = false;
-        loop {
-            let round = self.rounds.lock().await.rounds;
-            match self.queued(&page).await {
-                Ok(Fetched::Ok) => {
-                    self.counts.fetched.fetch_add(1, Ordering::SeqCst);
-                    return Ok(());
-                }
-                Ok(Fetched::TimedOut) => {
-                    self.counts.failed.fetch_add(1, Ordering::SeqCst);
-                    sync_log(
-                        "warn",
-                        "sync",
-                        &self.flow,
-                        "page timed out",
-                        [("page", page.id())],
-                    );
-                    return Ok(());
-                }
-                Err(FlightError::Failed(CoreError::InvalidCredentials)) => {
-                    return Err(Stop::Rejected);
-                }
-                Err(FlightError::Failed(CoreError::OtpRequired { issued_at, .. })) => {
-                    let mut rounds = self.rounds.lock().await;
-                    if rounds.stopped {
-                        return Err(Stop::Otp);
-                    }
-                    if rounds.rounds == round {
-                        if asked {
-                            return Err(Stop::Otp);
-                        }
-                        asked = true;
-                        let solved = self.source.otp(self.flow.clone(), self.kind, issued_at);
-                        if !solved.await {
-                            rounds.stopped = true;
-                            return Err(Stop::Otp);
-                        }
-                        rounds.rounds = rounds.rounds.saturating_add(1);
-                    }
-                }
-                Err(FlightError::Cancelled) => return Err(Stop::Cancelled),
-                Err(error) => {
-                    self.counts.failed.fetch_add(1, Ordering::SeqCst);
-                    let kind = match &error {
-                        FlightError::Failed(error) => error.kind(),
-                        FlightError::Dropped => "Dropped",
-                        FlightError::Cancelled => "Cancelled",
-                    };
-                    sync_log(
-                        "warn",
-                        "sync",
-                        &self.flow,
-                        &format!("page failed: {kind}"),
-                        [("page", page.id())],
-                    );
-                    return Ok(());
-                }
+        match self.queued(&page).await {
+            Ok(Fetched::Ok) => {
+                self.counts.fetched.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            Ok(Fetched::TimedOut) => {
+                self.counts.failed.fetch_add(1, Ordering::SeqCst);
+                sync_log(
+                    "warn",
+                    "sync",
+                    &self.flow,
+                    "page timed out",
+                    [("page", page.id())],
+                );
+                Ok(())
+            }
+            Err(FlightError::Failed(CoreError::InvalidCredentials)) => Err(Stop::Rejected),
+            Err(FlightError::Failed(CoreError::OtpRequired { .. })) => Err(Stop::Otp),
+            Err(FlightError::Cancelled) => Err(Stop::Cancelled),
+            Err(error) => {
+                self.counts.failed.fetch_add(1, Ordering::SeqCst);
+                let kind = match &error {
+                    FlightError::Failed(error) => error.kind(),
+                    FlightError::Dropped => "Dropped",
+                    FlightError::Cancelled => "Cancelled",
+                };
+                sync_log(
+                    "warn",
+                    "sync",
+                    &self.flow,
+                    &format!("page failed: {kind}"),
+                    [("page", page.id())],
+                );
+                Ok(())
             }
         }
     }
@@ -874,130 +636,53 @@ impl Run {
 
     /// Every page in order; Err when the run stopped.
     async fn pages(&self) -> Result<(), Stop> {
-        const HOUR: i64 = 3_600;
         const DAY: i64 = 86_400;
         let everything = self.kind == SyncKind::FetchAll;
         let settings = self.core.settings();
         let now_ms = self.core.schedule.runtime.clock().now_ms();
         let now_s = now_ms / 1000;
-        let today = erp_analytics::records::ist_day(now_ms);
         let muted = |kind| !everything && settings.notify_off.contains(&kind);
-        let just_fetched_s = i64::from(settings.tunable(TunableKey::JustFetched)) * 60;
-        // Attendance skips only if foreground already refreshed it recently (within max(1h, JustFetched)).
-        let att_min_age_s = HOUR.max(just_fetched_s);
-
-        // Semesters and attendance first: the pick and the histories to fetch come from them.
+        // Semesters first: the pick comes from them. Attendance is
+        // not scheduled: it rides the bridge envelope now
+        // (fees/notices pattern) and its fetch refuses until the
+        // Phase F transport lands, so scheduling it would stop
+        // every sweep; class histories have no bridge record yet.
+        // Re-add both when the transport can fetch them.
         if self.bg_due(&SyncPage::Semesters, now_s, 7 * DAY) {
             self.page(SyncPage::Semesters).await?;
         }
-        let selected = self.source.read_semesters(&self.flow);
-        if self.bg_due(&SyncPage::of(PageId::Attendance), now_s, att_min_age_s) {
-            self.page(SyncPage::of(PageId::Attendance)).await?;
-        }
-        let flow = self.flow.as_str();
-        // A duplicated course key would join its own run and count one fetch twice.
-        let mut seen_histories = HashSet::new();
-        let mut pages: Vec<SyncPage> = self
-            .source
-            .mismatched(flow)
-            .into_iter()
-            .filter(|key| seen_histories.insert(key.clone()))
-            .map(|key| SyncPage::Page(PageId::AttendanceDetail, key))
-            .collect();
+        let _selected = self.source.read_semesters(&self.flow);
+        let mut pages: Vec<SyncPage> = Vec::new();
 
-        let cal_max_age_s = i64::from(settings.tunable(TunableKey::CalendarMaxAge)) * HOUR;
-        let exam_max_age_s = if self.source.exam_soon(flow, today) {
-            att_min_age_s
-        } else {
-            12 * HOUR
-        };
-        let scheduled: [(PageId, erp_analytics::changes_diff::ChangeKind, i64); 4] = [
-            (
-                PageId::Timetable,
-                erp_analytics::changes_diff::ChangeKind::Timetable,
-                DAY,
-            ),
-            (
-                PageId::Marks,
-                erp_analytics::changes_diff::ChangeKind::Marks,
-                6 * HOUR,
-            ),
-            (
-                PageId::Exams,
-                erp_analytics::changes_diff::ChangeKind::Exams,
-                exam_max_age_s,
-            ),
-            (
-                PageId::Calendar,
-                erp_analytics::changes_diff::ChangeKind::Calendar,
-                cal_max_age_s,
-            ),
-        ];
+        // Timetable, exams, marks and calendar are not scheduled:
+        // they ride the bridge envelope now (fees/notices pattern)
+        // and their fetches refuse until the Phase F transport
+        // lands, so scheduling them would stop every sweep. Re-add
+        // them here when the transport can fetch them. (The
+        // calendar is the light holidays+exams model; it has no
+        // legacy page left to ask for.)
+        let scheduled: [(PageId, mmate_domain::erp_pages::ErpInboxKind, i64); 0] = [];
         for (page_id, kind, max_age_s) in scheduled {
             let sync_page = SyncPage::of(page_id);
             if !muted(kind) && self.bg_due(&sync_page, now_s, max_age_s) {
                 pages.push(sync_page);
             }
         }
-        if !muted(erp_analytics::changes_diff::ChangeKind::Grades) {
-            if let Some(semester) = selected {
-                let grades = SyncPage::Page(PageId::Grades, semester);
-                if self.bg_due(&grades, now_s, DAY) {
-                    pages.push(grades);
-                }
-            }
-            let history = SyncPage::of(PageId::GradeHistory);
-            if self.bg_due(&history, now_s, 7 * DAY) {
-                pages.push(history);
-            }
-        }
-        // Recent biometric days not final yet, so campus times build up over the semester.
-        // Today refreshes at most every 6h in background; older incomplete days once per 12h.
-        let complete = self
-            .source
-            .complete_days(flow, today.saturating_sub(13), today);
-        let days = settings.tunable(TunableKey::SyncBiometricDays);
-        let days = biometric_days(today, &complete, usize::try_from(days).unwrap_or(0));
-        for day in days {
-            let bio_page = SyncPage::Page(PageId::Biometric, day.to_string());
-            let max_age_s = if day == today { 6 * HOUR } else { 12 * HOUR };
-            if self.bg_due(&bio_page, now_s, max_age_s) {
-                pages.push(bio_page);
-            }
-        }
-        if everything {
-            pages.extend([PageId::Profile, PageId::CoursePage].map(SyncPage::of));
-        } else if !muted(erp_analytics::changes_diff::ChangeKind::Files)
-            && let Some(id) = self.next_course()
-        {
-            // One course's lecture plan a run, in turn, so new files reach the inbox.
-            let course = SyncPage::course_files(&self.core, &id);
-            if self.bg_due(&course, now_s, 12 * HOUR) {
-                pages.push(course);
-            }
-        }
-        // Outings while a trip ahead is pending, fetching only the kind(s) with pending trips.
-        if !muted(erp_analytics::changes_diff::ChangeKind::Outing) {
-            let pending = if everything {
-                [true, true, true]
-            } else {
-                self.source.pending_outings(flow)
-            };
-            let kinds = [
-                (pending[0], PageId::GeneralOuting, "general"),
-                (pending[1], PageId::WeekendOuting, "weekend"),
-                (pending[2], PageId::VacationOuting, "vacation"),
-            ];
-            for (due, page_id, item) in kinds {
-                if due {
-                    pages.push(SyncPage::Page(page_id, item.into()));
-                }
-            }
-        }
+        // Grades are not scheduled either: they ride the bridge
+        // envelope now (fees/notices pattern) and the fetch refuses
+        // until the Phase F transport lands, so scheduling them
+        // would stop every sweep. Re-add when the transport can
+        // fetch them. (The summaries are the history; there is no
+        // separate grade-history page to schedule.)
+        // Profile is not scheduled either, FetchAll included: it
+        // rides the bridge envelope now (fees/notices pattern) and
+        // its fetch refuses until the Phase F transport lands, so
+        // scheduling it would fail every FetchAll. Re-add it here
+        // when the transport can fetch it.
         // The rest at once; the lanes keep them in this order. Every page settles
         // before a stop is reported: dropping the other futures would not cancel
-        // their queued runs, which would keep fetching (and could re-ask the OTP)
-        // after the run had already reported its outcome and counts.
+        // their queued runs, which would keep fetching after the run had
+        // already reported its outcome and counts.
         let results =
             futures::future::join_all(pages.into_iter().map(|page| self.page(page))).await;
         for stop in [Stop::Rejected, Stop::Cancelled, Stop::Otp] {
@@ -1006,26 +691,6 @@ impl Run {
             }
         }
         Ok(())
-    }
-
-    /// The course part after the one checked last ([`mmate_domain::policy::settings_rows::Settings::sync_course`]).
-    fn next_course(&self) -> Option<String> {
-        // Read-pick-save as one step: two overlapping background runs would
-        // otherwise both read the same `sync_course`, check the same course
-        // and advance the rotation only once between them.
-        let _rotating = self
-            .core
-            .sync
-            .course_rotation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let ids = self.source.course_ids(&self.flow);
-        let last = self.core.settings().sync_course;
-        let next = next_after(&ids, last.as_deref())?;
-        self.core.settings.set(SettingChange::SyncCourse {
-            value: Some(next.clone()),
-        });
-        Some(next)
     }
 }
 
@@ -1153,7 +818,6 @@ impl Core {
             kind,
             page_timeout_ms,
             counts,
-            rounds: async_lock::Mutex::default(),
         };
         let outcome = match run.pages().await {
             Ok(()) => {
@@ -1171,7 +835,6 @@ impl Core {
                 SyncOutcome::Rejected
             }
             Err(Stop::Otp) => {
-                run.source.cancel_otp(flow.clone()).await;
                 sync_log("info", "sync", &flow, "stopped at the otp", run.counts());
                 SyncOutcome::StoppedAtOtp
             }
@@ -1188,7 +851,7 @@ impl Core {
                         reason: PauseReason::PasswordRejected,
                     });
                 }
-                // A run that fetched nothing (offline, ERP down) says nothing about auto-fill.
+                // A run that fetched nothing (offline, ERP down) says nothing about health.
                 SyncOutcome::Done if fetched > 0 => {
                     self.change_sync_health(&flow, |_| SyncHealth::OK);
                 }
@@ -1211,8 +874,6 @@ const HISTORY_RETRY_MS: i64 = 15 * 60_000;
 pub(crate) struct SyncState {
     pub(crate) choice: crate::semester_choice::Choice,
     pub(crate) health: Mutex<()>,
-    /// Serialises the course-files rotation pick (`Run::next_course`).
-    course_rotation: Mutex<()>,
     fetch_all_counts: Mutex<Arc<SyncCounts>>,
 }
 
@@ -1356,10 +1017,9 @@ pub(crate) async fn histories_refresh_on(
 }
 
 impl Core {
-    /// Fetches ERP's pages in `flow`: semesters and attendance first, then the rest through
+    /// Fetches ERP's pages in `flow`: semesters first, then the rest through
     /// the queue. Each page gets `page_timeout_ms` once it has a lane (None: the transports'
-    /// own timeouts). A background run is unattended and fills in the OTP by itself; Fetch all
-    /// waits for the prompt.
+    /// own timeouts).
     pub async fn sync(
         self: Arc<Self>,
         flow: String,

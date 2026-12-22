@@ -17,7 +17,6 @@ struct Told {
 }
 
 impl SystemPort for Told {
-    fn open_url(&self, _url: String) {}
     fn connectivity(&self) -> ProofConnectivity {
         // No proof in tests: it would ask the server.
         ProofConnectivity {

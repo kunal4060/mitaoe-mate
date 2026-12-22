@@ -391,6 +391,34 @@ impl<T: Transport> ErpClient<T> {
         &self.menu
     }
 
+    /// The session's landing/dashboard URL, once a signed-in page
+    /// has been adopted (login, menu refresh). In-memory only: the
+    /// path is session-encrypted, so it is never persisted or
+    /// logged. The in-app WebView starts here; `None` until ERP
+    /// has confirmed the session this process.
+    pub fn landing_url(&self) -> Option<&str> {
+        self.landing_url.as_deref()
+    }
+
+    /// Adopt session cookies the host store holds for this origin
+    /// (restored after a restart, or rotated inside the in-app
+    /// WebView, whose jar the host owns) as `Set-Cookie` lines.
+    /// The jar re-validates every line against the host pin, so a
+    /// foreign-domain cookie can never enter through here. This
+    /// claims nothing about validity: a signed-out client with
+    /// adopted cookies is only `Unknown` until a fetch
+    /// ([`Self::refresh_menu`]) proves ERP still accepts them.
+    pub fn adopt_host_cookies(&mut self, set_cookies: &[String], now_unix: u64) {
+        if set_cookies.is_empty() {
+            return;
+        }
+        self.jar
+            .store_from_response(self.config.origin.host(), "/", set_cookies, now_unix);
+        if self.state == SessionState::SignedOut && !self.jar.is_empty() {
+            self.state = SessionState::Unknown;
+        }
+    }
+
     pub fn jar(&self) -> &CookieJar {
         &self.jar
     }

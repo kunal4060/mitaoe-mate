@@ -63,8 +63,6 @@ internal fun reason(t: WrappedTitle, r: WrappedReport): String? = when (t) {
         if (hoursRounded(it.labMinutes) > 0 && hoursRounded(it.minutes) > 0) "${hoursRounded(it.labMinutes)} of your ${hoursRounded(it.minutes)} class hours in labs"
         else "${it.labMinutes} of your ${it.minutes} class minutes in labs"
     }
-    WrappedTitle.EXPLORER -> null // outing-derived; not a MITAOE Mate title
-    WrappedTitle.STAIRMASTER -> null // biometric-punch-derived; not a MITAOE Mate title
     WrappedTitle.NIGHT_OWL -> r.dayHalf?.takeIf { it.percent in 0..100 }?.let { "${it.percent}% of your classes started at 2 PM or later" }
     WrappedTitle.STEADY_CRUISER -> r.attendance?.takeIf { it.percent in 0..100 && r.courses > 0 }?.let { "${it.percent}% across ${count(r.courses, "course")}, no drama" } ?: "You did this semester your own way"
 }
@@ -94,8 +92,6 @@ private fun short(t: WrappedTitle, r: WrappedReport): String = when (t) {
     WrappedTitle.LAB_RAT -> r.time?.takeIf { it.minutes > 0 && it.labMinutes in 1..it.minutes }?.let {
         if (hoursRounded(it.labMinutes) > 0) "${hoursRounded(it.labMinutes)} h of labs" else "${it.labMinutes} min of labs"
     }
-    WrappedTitle.EXPLORER -> null
-    WrappedTitle.STAIRMASTER -> null
     WrappedTitle.NIGHT_OWL -> r.dayHalf?.takeIf { it.percent in 0..100 }?.let { "${it.percent}% after 2 PM" }
     WrappedTitle.STEADY_CRUISER -> r.attendance?.takeIf { it.percent in 0..100 }?.let { "${it.percent}% attendance" }
 }.orEmpty()

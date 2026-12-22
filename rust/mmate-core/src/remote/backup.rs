@@ -941,12 +941,7 @@ impl Core {
     ) -> (Result<T, ErpError>, u64) {
         let session = slot.read().await;
         let seen_logins = session.logins;
-        let result = if session.is_awaiting_otp() {
-            // Asking ERP now would end the sign-in the code is for (see `signed_in!`).
-            Err(ErpError::SessionExpired)
-        } else {
-            session.client.fetch(spec, query).await
-        };
+        let result = session.client.fetch(spec, query).await;
         // Noted before the session is let go, so a sign-in waiting for it is noted after.
         let now = self.shared.unix_now();
         let plan = &mut self.shared.backup().plan;

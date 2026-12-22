@@ -9,7 +9,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.unit.*
-import mitaoemate.core.MarksCourse
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.tone
 
@@ -17,18 +16,17 @@ import mitaoemate.ui.tone
  * One segment per ERP component, sized by that component's Max Marks and
  * filled to Marks Obtained / Max Marks. The bar's whole width is the sum of
  * the components' maxima — there is no 100-mark course scale behind it.
- * A re-evaluation folds into the component it re-marks (better attempt), so
- * it never gets a second segment or widens the bar. Unposted (or absent)
- * components stay unfilled; they are not zeroes. If any component has no
- * usable Max its segment cannot be sized, so no bar is drawn at all —
- * an empty track would read as 0% for the ERP's obtained-only marks
- * (Internal Marks prints no Max), and renormalising over the remaining
- * components would imply a course percentage the totals refuse to print.
+ * Undeclared components stay unfilled; they are not zeroes. If any
+ * component has no usable Max its segment cannot be sized, so no bar is
+ * drawn at all — an empty track would read as 0% for the ERP's
+ * obtained-only marks (Internal Marks prints no Max), and renormalising
+ * over the remaining components would imply a course percentage the
+ * record's percent refuses to print.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun MarksBar(course: MarksCourse, modifier: Modifier = Modifier, thickness: Dp = 12.dp) {
-    val components = course.foldedComponents
+internal fun MarksBar(course: MarksCourseRecord, modifier: Modifier = Modifier, thickness: Dp = 12.dp) {
+    val components = course.components
     // Normalise by the largest Max before Float: a corrupt huge Max would
     // otherwise overflow to Infinity and turn every segment width NaN.
     val largest = components.mapNotNull { it.validMax }.maxOrNull()
@@ -37,7 +35,7 @@ internal fun MarksBar(course: MarksCourse, modifier: Modifier = Modifier, thickn
     } else {
         components.map { component ->
             Triple(
-                (component.validMax!! / largest).toFloat(),
+                component.validMax!! / largest,
                 ((component.percent ?: 0.0) / 100).toFloat().coerceIn(0f, 1f),
                 component.displayBand.tone(),
             )

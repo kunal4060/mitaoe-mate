@@ -1,38 +1,16 @@
-//! ERP page read, fetch, write, calendar, outings, biometric, wrapped and changes exports on
+//! ERP page read, fetch, write, calendar, wrapped and changes exports on
 //! [`Core`].
 
-use std::sync::Arc;
-
-use erp_analytics::calendar::AcademicCalendar;
 use erp_analytics::calendar_diff::{CalendarDiff, CalendarRow};
-use erp_analytics::changes_diff::{Change, ChangeKind, NotificationBatch};
-use erp_analytics::course_page::FileLink;
-use erp_analytics::exams::Exams;
-use erp_analytics::grades_plan::{GradeDetails, GradeHistory, Grades, PlanCourse};
-use erp_analytics::marks::Marks;
-use erp_analytics::outing::{
-    GeneralOuting, GeneralOutingForm, OutingKind, OutingResult, WeekendOuting, WeekendOutingForm,
-};
-use erp_analytics::profile::Profile;
-use erp_analytics::records::{
-    Attendance, AttendanceDetail, CourseOutlook, Timetable, TimetableDay,
-};
+use erp_analytics::records::{AttendanceDetail, CourseOutlook, TimetableDay};
 use erp_analytics::wrapped::{WrappedReport, WrappedStale};
-use mmate_domain::biometric_job::{BiometricRun, BiometricRunEnd};
+use mmate_domain::erp_pages::{
+    ErpAcademicCalendar, ErpAttendance, ErpExamSchedule, ErpInboxChange, ErpInboxKind,
+    ErpInboxNotificationBatch, ErpInternalMarks, ErpProfile, ErpResults, ErpTimetable,
+};
 use mmate_domain::policy::problem::CoreError;
 
-use crate::host::{self, BiometricProgress};
-use crate::{Core, catch_async_or, catch_async_result};
-
-/// Write actions on ERP outings.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[boltffi::data]
-pub enum OutingAction {
-    ApplyGeneral { form: GeneralOutingForm },
-    ApplyWeekend { form: WeekendOutingForm },
-    Cancel { kind: OutingKind, cancel_id: String },
-    ApplyVacation { form: GeneralOutingForm },
-}
+use crate::{Core, catch_async_result};
 
 /// Widest day window a sync export will build. The analytics scan runs
 /// `from_day..=last_class_day` and materialises `count` days (each cloning
@@ -62,7 +40,7 @@ fn day_window(from_day: i32, count: i32) -> Option<(i32, i32)> {
 pub enum ChangesAction {
     MarkNotified { at_ms: i64 },
     MarkAllSeen,
-    MarkPageSeen { kind: ChangeKind },
+    MarkPageSeen { kind: ErpInboxKind },
     Clear,
 }
 
@@ -70,11 +48,11 @@ pub enum ChangesAction {
 impl Core {
     // --- Attendance & Timetable ---
 
-    pub fn cached_attendance(&self, flow: String) -> Option<Attendance> {
+    pub fn cached_attendance(&self, flow: String) -> Option<ErpAttendance> {
         self.0.cached_attendance(flow)
     }
 
-    pub async fn fetch_attendance(&self, flow: String) -> Result<Attendance, CoreError> {
+    pub async fn fetch_attendance(&self, flow: String) -> Result<ErpAttendance, CoreError> {
         catch_async_result(self.0.fetch_attendance(flow)).await
     }
 
@@ -109,7 +87,7 @@ impl Core {
         }
     }
 
-    pub fn cached_timetable(&self, flow: String) -> Option<Timetable> {
+    pub fn cached_timetable(&self, flow: String) -> Option<ErpTimetable> {
         self.0.cached_timetable(flow)
     }
 
@@ -120,197 +98,53 @@ impl Core {
         }
     }
 
-    pub async fn fetch_timetable(&self, flow: String) -> Result<Timetable, CoreError> {
+    pub async fn fetch_timetable(&self, flow: String) -> Result<ErpTimetable, CoreError> {
         catch_async_result(self.0.fetch_timetable(flow)).await
     }
 
     // --- Calendar, Marks, Exams, Grades & Profile ---
 
-    pub fn cached_calendar(&self, flow: String, semester_id: String) -> Option<AcademicCalendar> {
-        self.0.cached_calendar(flow, semester_id)
+    pub fn cached_calendar(&self, flow: String) -> Option<ErpAcademicCalendar> {
+        self.0.cached_calendar(flow)
     }
 
-    pub async fn fetch_calendar(
-        &self,
-        flow: String,
-        semester_id: String,
-    ) -> Result<AcademicCalendar, CoreError> {
-        catch_async_result(self.0.fetch_calendar(flow, semester_id)).await
+    pub async fn fetch_calendar(&self, flow: String) -> Result<ErpAcademicCalendar, CoreError> {
+        catch_async_result(self.0.fetch_calendar(flow)).await
     }
 
     pub fn calendar_plan(&self, flow: String, at_ms: i64, rows: Vec<CalendarRow>) -> CalendarDiff {
         self.0.calendar_plan(flow, at_ms, rows)
     }
 
-    pub fn cached_marks(&self, flow: String, semester_id: String) -> Option<Marks> {
-        self.0.cached_marks(flow, semester_id)
+    pub fn cached_marks(&self, flow: String) -> Option<ErpInternalMarks> {
+        self.0.cached_marks(flow)
     }
 
-    pub async fn fetch_marks(&self, flow: String, semester_id: String) -> Result<Marks, CoreError> {
-        catch_async_result(self.0.fetch_marks(flow, semester_id)).await
+    pub async fn fetch_marks(&self, flow: String) -> Result<ErpInternalMarks, CoreError> {
+        catch_async_result(self.0.fetch_marks(flow)).await
     }
 
-    pub fn cached_exams(&self, flow: String, semester_id: String) -> Option<Exams> {
-        self.0.cached_exams(flow, semester_id)
+    pub fn cached_exams(&self, flow: String) -> Option<ErpExamSchedule> {
+        self.0.cached_exams(flow)
     }
 
-    pub async fn fetch_exams(&self, flow: String, semester_id: String) -> Result<Exams, CoreError> {
-        catch_async_result(self.0.fetch_exams(flow, semester_id)).await
+    pub async fn fetch_exams(&self, flow: String) -> Result<ErpExamSchedule, CoreError> {
+        catch_async_result(self.0.fetch_exams(flow)).await
     }
 
-    pub async fn fetch_grades(
-        &self,
-        flow: String,
-        semester_id: String,
-    ) -> Result<Grades, CoreError> {
-        catch_async_result(self.0.fetch_grades(flow, semester_id)).await
+    pub fn cached_results(&self, flow: String) -> Option<ErpResults> {
+        self.0.cached_results(flow)
     }
 
-    pub fn cached_grade_details(
-        &self,
-        flow: String,
-        semester_id: String,
-        course_id: String,
-    ) -> Option<GradeDetails> {
-        self.0.cached_grade_details(flow, semester_id, course_id)
+    pub async fn fetch_results(&self, flow: String) -> Result<ErpResults, CoreError> {
+        catch_async_result(self.0.fetch_results(flow)).await
     }
 
-    pub async fn fetch_grade_details(
-        &self,
-        flow: String,
-        semester_id: String,
-        course_id: String,
-    ) -> Result<GradeDetails, CoreError> {
-        catch_async_result(self.0.fetch_grade_details(flow, semester_id, course_id)).await
-    }
-
-    pub fn cached_grade_history(&self, flow: String) -> Option<GradeHistory> {
-        self.0.cached_grade_history(flow)
-    }
-
-    pub async fn fetch_grade_history(&self, flow: String) -> Result<GradeHistory, CoreError> {
-        catch_async_result(self.0.fetch_grade_history(flow)).await
-    }
-
-    pub fn planner_courses(&self, flow: String) -> Vec<PlanCourse> {
-        self.0.planner_courses(flow)
-    }
-
-    pub fn cached_profile(&self, flow: String) -> Option<Profile> {
+    pub fn cached_profile(&self, flow: String) -> Option<ErpProfile> {
         self.0.cached_profile(flow)
     }
 
-    // --- Course Page Links ---
-
-    pub async fn course_file_link(
-        &self,
-        flow: String,
-        path: String,
-    ) -> Result<FileLink, CoreError> {
-        catch_async_result(self.0.course_file_link(flow, path)).await
-    }
-
-    pub async fn course_plan_link(
-        &self,
-        flow: String,
-        class_id: String,
-    ) -> Result<FileLink, CoreError> {
-        catch_async_result(self.0.course_plan_link(flow, class_id)).await
-    }
-
-    // --- Outings ---
-
-    pub fn cached_general_outing(&self, flow: String) -> Option<GeneralOuting> {
-        self.0.cached_general_outing(flow)
-    }
-
-    pub async fn fetch_general_outing(&self, flow: String) -> Result<GeneralOuting, CoreError> {
-        catch_async_result(self.0.fetch_general_outing(flow)).await
-    }
-
-    pub fn cached_weekend_outing(&self, flow: String) -> Option<WeekendOuting> {
-        self.0.cached_weekend_outing(flow)
-    }
-
-    pub async fn fetch_weekend_outing(&self, flow: String) -> Result<WeekendOuting, CoreError> {
-        catch_async_result(self.0.fetch_weekend_outing(flow)).await
-    }
-
-    pub fn cached_vacation_outing(&self, flow: String) -> Option<GeneralOuting> {
-        self.0.cached_vacation_outing(flow)
-    }
-
-    pub async fn fetch_vacation_outing(&self, flow: String) -> Result<GeneralOuting, CoreError> {
-        catch_async_result(self.0.fetch_vacation_outing(flow)).await
-    }
-
-    pub async fn outing_action(
-        &self,
-        flow: String,
-        action: OutingAction,
-    ) -> Result<OutingResult, CoreError> {
-        catch_async_result(async move {
-            match action {
-                OutingAction::ApplyGeneral { form } => {
-                    self.0.apply_general_outing(flow, form).await
-                }
-                OutingAction::ApplyWeekend { form } => {
-                    self.0.apply_weekend_outing(flow, form).await
-                }
-                OutingAction::Cancel { kind, cancel_id } => {
-                    self.0.cancel_outing(flow, kind, cancel_id).await
-                }
-                OutingAction::ApplyVacation { form } => {
-                    self.0.apply_vacation_outing(flow, form).await
-                }
-            }
-        })
-        .await
-    }
-
-    pub async fn outing_pass_link(
-        &self,
-        flow: String,
-        kind: OutingKind,
-        pass_id: String,
-    ) -> Result<FileLink, CoreError> {
-        catch_async_result(self.0.outing_pass_link(flow, kind, pass_id)).await
-    }
-
-    // --- Biometric & Wrapped ---
-
-    pub fn biometric_refetch(&self, flow: String, day: i32) -> bool {
-        self.0.biometric_refetch(flow, day)
-    }
-
-    pub async fn biometric_run(
-        &self,
-        flow: String,
-        semester: String,
-        total: u32,
-        attempt: u32,
-        progress: Arc<dyn BiometricProgress>,
-    ) -> BiometricRunEnd {
-        catch_async_or(
-            self.0.biometric_run(
-                flow,
-                semester,
-                total,
-                attempt,
-                host::biometric_progress(progress),
-            ),
-            // Keep the caller's known denominator: `done: 0, total: 0`
-            // would hand Kotlin a 0/0 progress on the panic path. The
-            // core treats a caller `total` of 0 as "count the missing
-            // days yourself", so that case needs the floor too.
-            move |_| BiometricRunEnd {
-                outcome: BiometricRun::GiveUp,
-                done: 0,
-                total: total.max(1),
-            },
-        )
-        .await
-    }
+    // --- Wrapped ---
 
     pub fn cached_wrapped(&self, flow: String) -> Option<WrappedReport> {
         self.0.cached_wrapped(flow)
@@ -320,21 +154,17 @@ impl Core {
         self.0.wrapped_stale(flow, semester_id)
     }
 
-    pub fn wrapped_missing_days(&self, flow: String) -> Vec<i32> {
-        self.0.wrapped_missing_days(flow)
-    }
-
     pub async fn fetch_wrapped_previous(&self, flow: String) -> Result<(), CoreError> {
         catch_async_result(self.0.fetch_wrapped_previous(flow)).await
     }
 
     // --- Changes ---
 
-    pub fn changes(&self, flow: String) -> Vec<Change> {
+    pub fn changes(&self, flow: String) -> Vec<ErpInboxChange> {
         self.0.changes(flow)
     }
 
-    pub fn changes_to_notify(&self, flow: String) -> NotificationBatch {
+    pub fn changes_to_notify(&self, flow: String) -> ErpInboxNotificationBatch {
         self.0.changes_to_notify(flow)
     }
 

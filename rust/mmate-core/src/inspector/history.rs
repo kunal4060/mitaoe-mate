@@ -14,9 +14,7 @@ use tracing::{info, warn};
 
 use super::{LogView, locked};
 use crate::store::write_atomic;
-use mmate_domain::policy::inspector_runs::{
-    PageHit, Run, RunKind, RunStep, RunTrigger, StepState, settle_otp,
-};
+use mmate_domain::policy::inspector_runs::{PageHit, Run, RunKind, RunStep, RunTrigger, StepState};
 
 const FILE: &str = "activity.jsonl";
 /// Upper bound on log lines scanned when archiving finished runs (app.jsonl + .1 hold ~2 MiB).
@@ -212,14 +210,10 @@ pub fn activity_save(cache_dir: String, since: i64) {
     let cache = Path::new(&cache_dir);
     let view = LogView::open(cache, MAX_SAVE_LOG_LINES);
     view.poll();
-    let mut candidates = view.finished_runs(since);
-    // Settle OTP waits from before this process (pending = true settles
-    // only those): unsettled they read as waiting, the filter below drops
-    // them, and a run that ended at the OTP prompt is never archived —
-    // Activity shows it settled from the log until the log rolls over,
-    // then it is gone. A wait from this process may still be answered,
-    // so it stays waiting and unarchived until a later save.
-    settle_otp(&mut candidates, true, since);
+    // `runs_of` settles OTP waits itself (no prompt can answer one), so a
+    // run that stopped for the OTP archives instead of reading as waiting
+    // and being dropped by the filter below.
+    let candidates = view.finished_runs(since);
     let _lock = locked(&LOCK);
     // By id, not time: a run stamped while the phone's clock was ahead would hold back every later one.
     let saved: HashSet<String> = load_unlocked(cache).into_iter().map(|run| run.id).collect();

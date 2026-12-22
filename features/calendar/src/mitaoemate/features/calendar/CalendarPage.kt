@@ -1,46 +1,31 @@
 package mitaoemate.features.calendar
 
 import androidx.compose.runtime.Composable
+import mitaoemate.core.ErpAcademicCalendar
+import mitaoemate.core.ErpCalendarEventKind
+import mitaoemate.core.PageId
 import mitaoemate.data.AppStore
-import mitaoemate.data.PageState
-import mitaoemate.data.Problem
-import mitaoemate.data.ProblemKind
 import mitaoemate.data.demo
+import mitaoemate.data.rememberPage
 import mitaoemate.data.username
 import mitaoemate.ui.PageScaffold
 
 /**
- * Calendar data source, prepared for the bridge switch on the
- * Fees/Notices pattern (`FeesPage.kt` / `NoticesPage.kt`): fictional
- * demo calendar only on the explicit demo account (standing or
+ * Calendar data source, on the Fees/Notices pattern (`FeesPage.kt` /
+ * `NoticesPage.kt`): the light clean academic calendar over the page
+ * watch (`rememberPage<ErpAcademicCalendar>` -> Rust watch row ->
+ * holidays + exam-schedule bridge envelopes merged at read),
+ * rendered through the same record the demo bundle uses. Fictional
+ * demo events appear only on the explicit demo account (standing or
  * identity, as the shell judges it — the account can name DEMO2026
- * before its standing flips); a real account gets bridge data in
- * Loading/Failed/Ready states, never the demo bundle and never the
- * legacy page record.
+ * before its standing flips); a real account with no cached
+ * envelope yet gets the watch's honest Loading/Failed state, never
+ * demo data and never the legacy page record.
  *
- * Exact gap (22 Dec 2026), one step further back than the other
- * screens: there is no bridge academic-calendar record at all.
- * The closest bridge record is `ErpHolidays` / `ErpHoliday` in
- * `rust/mmate-core/src/erp_bridge.rs` (holiday title/date/day
- * only), and even it has not moved to
- * `rust/mmate-domain/src/erp_pages.rs`, has no
- * `#[cfg_attr(feature = "ffi", boltffi::data)]`, no `PageId` /
- * `PageContent` variant of its own (the existing `PageId.Calendar`
- * still carries the legacy `mitaoemate.core.AcademicCalendar`),
- * no watch row reading bridge cache envelopes, and therefore no
- * generated Kotlin type. Holidays alone cannot feed this screen:
- * the month grid, working days and events the legacy record
- * carries have no bridge source yet, and deriving them from the
- * holiday list would be invented data.
- *
- * So the seam is: [CalendarRecord] mirrors `ErpHolidays` field
- * for field — the one bridge shape that exists — and until an
- * academic-calendar bridge record plus its FFI increment land, a
- * real account gets the honest Failed state below instead of
- * demo or legacy data. When they land, only this file's real
- * branch changes: `rememberPage<...>(PageId.Calendar)` +
- * `PageScaffold` Loading/Failed/Ready + a 1:1 field copy,
- * exactly as `FeesPage` does.
+ * Shape notes: the record is holidays and exam sittings only. It
+ * carries no months grid, no working-day count, no days-left and no
+ * semester start/end — the clean ERP sources print none of those,
+ * and none is invented here or in Rust.
  */
 
 /** Which bundle feeds the calendar screen; see the file doc. */
@@ -58,52 +43,72 @@ internal fun calendarDataSource(demoStanding: Boolean, username: String?): Calen
         CalendarDataSource.Bridge
     }
 
-/**
- * The real-account state until a bridge calendar record lands:
- * not wired, not retryable (a retry cannot conjure the record),
- * and never a demo calendar in its place.
- */
-internal fun calendarBridgeProblem(): Problem = Problem(
-    ProblemKind.UNEXPECTED,
-    "Calendar isn't wired yet",
-    "Your ERP calendar can't be shown in the app yet. Nothing here is demo data — check the ERP for now.",
-    "calendar.bridge",
-    retryable = false,
-    userInitiated = false,
-    scope = null,
-)
-
 @Composable
 fun CalendarPage() {
     val account = AppStore.view.account
     when (calendarDataSource(account.demo, account.username)) {
-        // The demo bundle is legacy-shaped, so the demo account
-        // keeps the existing screen (labelled demo data on it).
-        CalendarDataSource.DemoBundle -> CalendarScreen()
-        CalendarDataSource.Bridge -> PageScaffold<CalendarRecord>(
-            PageState.Failed(calendarBridgeProblem()),
-            onRefresh = {},
-            isEmpty = { false },
-            empty = {},
-        ) {}
+        CalendarDataSource.DemoBundle -> CalendarScreen(demoCalendar, isDemo = true)
+        CalendarDataSource.Bridge -> {
+            val page = rememberPage<ErpAcademicCalendar>(PageId.Calendar)
+            PageScaffold(
+                page.state,
+                { page.refresh("pull") },
+                // CalendarScreen owns its empty state.
+                isEmpty = { false },
+                empty = {},
+            ) { data ->
+                CalendarScreen(data.toCalendarRecord(), isDemo = false)
+            }
+        }
     }
 }
 
+/** FFI record -> display record: a 1:1 field copy. */
+internal fun ErpAcademicCalendar.toCalendarRecord(): CalendarRecord = CalendarRecord(
+    events = events.map { event ->
+        CalendarEventRecord(
+            date = event.date,
+            kind = when (event.kind) {
+                ErpCalendarEventKind.HOLIDAY -> CalendarEventKindRecord.Holiday
+                ErpCalendarEventKind.EXAM -> CalendarEventKindRecord.Exam
+            },
+            title = event.title,
+            subtitle = event.subtitle,
+            startMin = event.startMin,
+            endMin = event.endMin,
+        )
+    },
+    holidayCount = holidayCount,
+    examCount = examCount,
+    fetchedAtUnix = fetchedAtUnix,
+)
+
 /**
- * Kotlin-side mirror of the bridge record `ErpHolidays`
- * (rust/mmate-core/src/erp_bridge.rs), field for field: holidays
- * in date order. This is not an academic calendar — see the file
- * doc for what is still missing.
+ * Kotlin-side mirror of the bridge record `ErpAcademicCalendar`
+ * (rust/mmate-domain/src/erp_pages.rs), field for field: holidays
+ * and exam sittings merged in date order by Rust, with its counts
+ * rendered, never recomputed. No semester scaffolding exists in
+ * the shape to render.
  */
 internal data class CalendarRecord(
-    val holidays: List<CalendarHolidayRecord>,
+    val events: List<CalendarEventRecord>,
+    val holidayCount: UInt,
+    val examCount: UInt,
     val fetchedAtUnix: ULong,
 )
 
-/** One holiday of [CalendarRecord] (`ErpHoliday`). */
-internal data class CalendarHolidayRecord(
-    val title: String,
+/** One event of [CalendarRecord] (`ErpCalendarEvent`). */
+internal data class CalendarEventRecord(
+    /** ISO date when the source printed one, else its raw text. */
     val date: String,
-    /** Weekday only as ERP printed it; null when unprinted. */
-    val day: String?,
+    val kind: CalendarEventKindRecord,
+    val title: String,
+    /** Printed weekday (holiday) or code/slot/kind line (exam). */
+    val subtitle: String?,
+    /** Sitting minutes from midnight; null for a holiday. */
+    val startMin: UShort?,
+    val endMin: UShort?,
 )
+
+/** What one calendar event is (`ErpCalendarEventKind`). */
+internal enum class CalendarEventKindRecord { Holiday, Exam }

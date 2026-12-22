@@ -57,16 +57,20 @@ internal object ErpScripts {
   // simply fails in the catches below and leaves the genuine one in place.
   // Locking the property stops a later script replacing it.
   // Captured, not read back at call time: a later page script overwriting
-  // window.mitaoemate must not be able to swallow the messages below.
+  // window.mitaoemate must not be able to swallow the messages below. The
+  // origin-restricted object's postMessage is bound once, here, for the
+  // same reason; iOS's handler shim has no postMessage and falls to call.
   const nativeBridge = window.mitaoemate;
+  const nativePostMessage = typeof window.mitaoemate.postMessage === 'function'
+    ? window.mitaoemate.postMessage.bind(nativeBridge) : null;
   const bridge = {
     __mateBridge: true,
     callHandler: function(name) {
       try {
         const args = Array.prototype.slice.call(arguments, 1);
         // Android's origin-restricted message object, or iOS's handler shim.
-        if (typeof nativeBridge.postMessage === 'function') {
-          nativeBridge.postMessage(JSON.stringify([name].concat(args)));
+        if (nativePostMessage) {
+          nativePostMessage(JSON.stringify([name].concat(args)));
         } else {
           nativeBridge.call(name, JSON.stringify(args));
         }

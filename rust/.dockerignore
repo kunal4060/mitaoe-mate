@@ -10,7 +10,6 @@ erp-convex
 **/.alchemy
 # The fuzzers are their own nightly workspaces, excluded from the Cargo one; a corpus alone is ~50 MB
 page-proto/fuzz
-page-proof/fuzz
 # Local page dumps / bench output (rust/.gitignore: personal data) and the
 # generated iOS framework: no server build reads them, and COPY . . in
 # Dockerfile.engine/.verifier must not pull them into the build context.

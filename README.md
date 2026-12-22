@@ -84,3 +84,7 @@ MITAOE runs a MasterSoft/IITMS ERP (`mitaoe.mastersofterp.in`). The parsers will
 ## Credits
 
 - Design and architecture inspired by [MITAOE Mate](https://github.com/itsAster0/mitaoe-mate) by itsAster0 and contributors (MIT licensed; copyright notice retained in LICENSE)
+
+## Contributors
+
+- [Anuj-Kadlag](https://github.com/Anuj-Kadlag)

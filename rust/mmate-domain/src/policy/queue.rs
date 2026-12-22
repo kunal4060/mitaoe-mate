@@ -20,9 +20,6 @@ const RECENT: usize = 3;
 pub const MAX_AGE_BONUS: i64 = 600;
 
 /// Typed key for the fetch queue, flight deduplication and retry cooldowns.
-///
-/// For [`PageId::CoursePageCourse`], course identity lives inside the `PageId` variant itself, so
-/// `item` is normalized to `""` for equality, hashing, ordering and [`fmt::Display`].
 #[derive(Clone, Debug)]
 pub enum RunKey {
     /// One ERP page under a semester (None when none is picked yet).
@@ -33,8 +30,8 @@ pub enum RunKey {
     },
     /// The semester list itself.
     Semesters { semester: Option<String> },
-    /// A request for spec `name` with no [`PageId`] of its own (grade details, a biometric day,
-    /// the mentor), its argument values joined by `,`.
+    /// A request for spec `name` with no [`PageId`] of its own (grade details, the mentor),
+    /// its argument values joined by `,`.
     Spec {
         name: &'static str,
         args: String,
@@ -87,10 +84,7 @@ impl RunKey {
                 semester,
             } => CanonicalRunKey::Page {
                 page,
-                item: match page {
-                    PageId::CoursePageCourse { .. } => "",
-                    _ => item.as_str(),
-                },
+                item: item.as_str(),
                 semester: semester.as_deref(),
             },
             Self::Semesters { semester } => CanonicalRunKey::Semesters {
@@ -180,23 +174,11 @@ impl fmt::Display for RunKey {
                 item,
                 semester,
             } => {
-                let item_display = match page {
-                    PageId::CoursePageCourse {
-                        course_id,
-                        class_id,
-                        insights,
-                    } => {
-                        let picked = class_id.as_deref().unwrap_or("");
-                        let flag = u8::from(*insights);
-                        format!("{course_id}/{picked}/{flag}")
-                    }
-                    _ => item.clone(),
-                };
                 write!(
                     f,
                     "{}/{}/{}",
                     page.name(),
-                    item_display,
+                    item,
                     semester.as_deref().unwrap_or("null")
                 )
             }

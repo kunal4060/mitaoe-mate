@@ -18,751 +18,372 @@
       ],
       "update_time": 1797811200
     },
-    "attendance@2026-27-SEM3": {
-      "records": [
+    "attendance": {
+      "semester": "Semester 3",
+      "session": "2026-27",
+      "summary": {
+        "total": 166,
+        "present": 139,
+        "absent": 27,
+        "od": 0,
+        "percent": 83.7
+      },
+      "courses": [
         {
-          "serial": "1",
-          "category": "Program Core",
-          "course_name": "Data Structures",
           "course_code": "23CS301",
+          "course_name": "Data Structures",
           "course_type": "Theory",
-          "faculty_detail": "Demo Faculty A",
-          "classes_attended": "34",
-          "total_classes": "40",
-          "attendance_percentage": "85%",
-          "attendence_fat_cat": "0",
-          "debar_status": "-",
-          "course_id": "DEMO-CS301"
+          "component": null,
+          "faculty_name": "Demo Faculty A",
+          "classes_total": 40,
+          "classes_present": 34,
+          "classes_absent": 6,
+          "classes_od": null,
+          "erp_percent": 85.0,
+          "history": []
         },
         {
-          "serial": "2",
-          "category": "Program Core",
-          "course_name": "Database Management Systems",
           "course_code": "23CS302",
+          "course_name": "Database Management Systems",
           "course_type": "Theory",
-          "faculty_detail": "Demo Faculty B",
-          "classes_attended": "30",
-          "total_classes": "38",
-          "attendance_percentage": "79%",
-          "attendence_fat_cat": "0",
-          "debar_status": "-",
-          "course_id": "DEMO-CS302"
+          "component": null,
+          "faculty_name": "Demo Faculty B",
+          "classes_total": 38,
+          "classes_present": 30,
+          "classes_absent": 8,
+          "classes_od": null,
+          "erp_percent": 79.0,
+          "history": []
         },
         {
-          "serial": "3",
-          "category": "Program Core",
-          "course_name": "Operating Systems",
           "course_code": "23CS303",
+          "course_name": "Operating Systems",
           "course_type": "Theory",
-          "faculty_detail": "Demo Faculty C",
-          "classes_attended": "36",
-          "total_classes": "40",
-          "attendance_percentage": "90%",
-          "attendence_fat_cat": "0",
-          "debar_status": "-",
-          "course_id": "DEMO-CS303"
+          "component": null,
+          "faculty_name": "Demo Faculty C",
+          "classes_total": 40,
+          "classes_present": 36,
+          "classes_absent": 4,
+          "classes_od": null,
+          "erp_percent": 90.0,
+          "history": []
         },
         {
-          "serial": "4",
-          "category": "Program Core",
-          "course_name": "Discrete Mathematics",
           "course_code": "23MA301",
+          "course_name": "Discrete Mathematics",
           "course_type": "Theory",
-          "faculty_detail": "Demo Faculty D",
-          "classes_attended": "28",
-          "total_classes": "36",
-          "attendance_percentage": "78%",
-          "attendence_fat_cat": "0",
-          "debar_status": "-",
-          "course_id": "DEMO-MA301"
+          "component": null,
+          "faculty_name": "Demo Faculty D",
+          "classes_total": 36,
+          "classes_present": 28,
+          "classes_absent": 8,
+          "classes_od": null,
+          "erp_percent": 78.0,
+          "history": []
         },
         {
-          "serial": "5",
-          "category": "Program Core",
-          "course_name": "Data Structures Lab",
           "course_code": "23CS304",
+          "course_name": "Data Structures Lab",
           "course_type": "Lab",
-          "faculty_detail": "Demo Faculty A",
-          "classes_attended": "11",
-          "total_classes": "12",
-          "attendance_percentage": "92%",
-          "attendence_fat_cat": "0",
-          "debar_status": "-",
-          "course_id": "DEMO-CS304"
+          "component": null,
+          "faculty_name": "Demo Faculty A",
+          "classes_total": 12,
+          "classes_present": 11,
+          "classes_absent": 1,
+          "classes_od": null,
+          "erp_percent": 92.0,
+          "history": []
         }
       ],
-      "semester_id": "2026-27-SEM3",
-      "update_time": 1797811200
+      "fetched_at_unix": 1797811200
     },
-    "full_attendance@2026-27-SEM3?course_id=DEMO-CS301&course_type=Theory": {
-      "records": [
-        {
-          "serial": "1",
-          "date": "14-Dec-2026",
-          "slot": "1",
-          "day_time": "MON / 09:00-10:00",
-          "status": "Present",
-          "remark": ""
-        },
-        {
-          "serial": "2",
-          "date": "16-Dec-2026",
-          "slot": "1",
-          "day_time": "WED / 09:00-10:00",
-          "status": "Present",
-          "remark": ""
-        },
-        {
-          "serial": "3",
-          "date": "18-Dec-2026",
-          "slot": "2",
-          "day_time": "FRI / 10:00-11:00",
-          "status": "Absent",
-          "remark": "Demo record"
-        }
-      ],
-      "semester_id": "2026-27-SEM3",
-      "update_time": 1797811200,
-      "course_id": "DEMO-CS301",
-      "course_type": "Theory"
-    },
-    "timetable@2026-27-SEM3": {
+    "timetable": {
+      "semester": "Semester 3",
+      "session": "2026-27",
       "slots": [
         {
-          "serial": "1",
-          "day": "MON",
-          "slot": "1",
+          "weekday": "Mon",
+          "slot_label": "09:00-10:00",
+          "start_min": 540,
+          "end_min": 600,
           "course_code": "23CS301",
-          "course_type": "Theory",
-          "room_no": "204",
-          "block": "Main Building",
-          "start_time": "09:00",
-          "end_time": "10:00",
-          "name": "Data Structures",
-          "kind": "Theory",
-          "faculty": "Demo Faculty A",
-          "credits": "4"
+          "course_name": "Data Structures",
+          "faculty": null,
+          "room": null
         },
         {
-          "serial": "2",
-          "day": "MON",
-          "slot": "2",
+          "weekday": "Mon",
+          "slot_label": "10:00-11:00",
+          "start_min": 600,
+          "end_min": 660,
           "course_code": "23CS302",
-          "course_type": "Theory",
-          "room_no": "204",
-          "block": "Main Building",
-          "start_time": "10:00",
-          "end_time": "11:00",
-          "name": "Database Management Systems",
-          "kind": "Theory",
-          "faculty": "Demo Faculty B",
-          "credits": "4"
+          "course_name": "Database Management Systems",
+          "faculty": null,
+          "room": null
         },
         {
-          "serial": "3",
-          "day": "TUE",
-          "slot": "3",
+          "weekday": "Tue",
+          "slot_label": "09:00-10:00",
+          "start_min": 540,
+          "end_min": 600,
           "course_code": "23CS303",
-          "course_type": "Theory",
-          "room_no": "205",
-          "block": "Main Building",
-          "start_time": "09:00",
-          "end_time": "10:00",
-          "name": "Operating Systems",
-          "kind": "Theory",
-          "faculty": "Demo Faculty C",
-          "credits": "3"
+          "course_name": "Operating Systems",
+          "faculty": null,
+          "room": null
         },
         {
-          "serial": "4",
-          "day": "TUE",
-          "slot": "4",
+          "weekday": "Tue",
+          "slot_label": "11:00-12:00",
+          "start_min": 660,
+          "end_min": 720,
           "course_code": "23MA301",
-          "course_type": "Theory",
-          "room_no": "205",
-          "block": "Main Building",
-          "start_time": "11:00",
-          "end_time": "12:00",
-          "name": "Discrete Mathematics",
-          "kind": "Theory",
-          "faculty": "Demo Faculty D",
-          "credits": "3"
+          "course_name": "Discrete Mathematics",
+          "faculty": null,
+          "room": null
         },
         {
-          "serial": "5",
-          "day": "WED",
-          "slot": "5",
+          "weekday": "Wed",
+          "slot_label": "09:00-10:00",
+          "start_min": 540,
+          "end_min": 600,
           "course_code": "23CS301",
-          "course_type": "Theory",
-          "room_no": "204",
-          "block": "Main Building",
-          "start_time": "09:00",
-          "end_time": "10:00",
-          "name": "Data Structures",
-          "kind": "Theory",
-          "faculty": "Demo Faculty A",
-          "credits": "4"
+          "course_name": "Data Structures",
+          "faculty": null,
+          "room": null
         },
         {
-          "serial": "6",
-          "day": "WED",
-          "slot": "6",
+          "weekday": "Wed",
+          "slot_label": "14:00-16:00",
+          "start_min": 840,
+          "end_min": 960,
           "course_code": "23CS304",
-          "course_type": "Lab",
-          "room_no": "Lab 3",
-          "block": "Main Building",
-          "start_time": "14:00",
-          "end_time": "16:00",
-          "name": "Data Structures Lab",
-          "kind": "Lab",
-          "faculty": "Demo Faculty A",
-          "credits": "1"
+          "course_name": "Data Structures Lab",
+          "faculty": null,
+          "room": null
         },
         {
-          "serial": "7",
-          "day": "THU",
-          "slot": "7",
+          "weekday": "Thu",
+          "slot_label": "09:00-10:00",
+          "start_min": 540,
+          "end_min": 600,
           "course_code": "23CS302",
-          "course_type": "Theory",
-          "room_no": "206",
-          "block": "Main Building",
-          "start_time": "09:00",
-          "end_time": "10:00",
-          "name": "Database Management Systems",
-          "kind": "Theory",
-          "faculty": "Demo Faculty B",
-          "credits": "4"
+          "course_name": "Database Management Systems",
+          "faculty": null,
+          "room": null
         },
         {
-          "serial": "8",
-          "day": "THU",
-          "slot": "8",
+          "weekday": "Thu",
+          "slot_label": "10:00-11:00",
+          "start_min": 600,
+          "end_min": 660,
           "course_code": "23CS303",
-          "course_type": "Theory",
-          "room_no": "206",
-          "block": "Main Building",
-          "start_time": "10:00",
-          "end_time": "11:00",
-          "name": "Operating Systems",
-          "kind": "Theory",
-          "faculty": "Demo Faculty C",
-          "credits": "3"
+          "course_name": "Operating Systems",
+          "faculty": null,
+          "room": null
         },
         {
-          "serial": "9",
-          "day": "FRI",
-          "slot": "9",
+          "weekday": "Fri",
+          "slot_label": "09:00-10:00",
+          "start_min": 540,
+          "end_min": 600,
           "course_code": "23MA301",
-          "course_type": "Theory",
-          "room_no": "207",
-          "block": "Main Building",
-          "start_time": "09:00",
-          "end_time": "10:00",
-          "name": "Discrete Mathematics",
-          "kind": "Theory",
-          "faculty": "Demo Faculty D",
-          "credits": "3"
+          "course_name": "Discrete Mathematics",
+          "faculty": null,
+          "room": null
         },
         {
-          "serial": "10",
-          "day": "FRI",
-          "slot": "10",
+          "weekday": "Fri",
+          "slot_label": "10:00-11:00",
+          "start_min": 600,
+          "end_min": 660,
           "course_code": "23CS301",
-          "course_type": "Theory",
-          "room_no": "207",
-          "block": "Main Building",
-          "start_time": "10:00",
-          "end_time": "11:00",
-          "name": "Data Structures",
-          "kind": "Theory",
-          "faculty": "Demo Faculty A",
-          "credits": "4"
+          "course_name": "Data Structures",
+          "faculty": null,
+          "room": null
         }
       ],
+      "fetched_at_unix": 1797811200
+    },
+    "internal_marks": {
+      "semester": "Semester 3",
+      "session": "2026-27",
       "courses": [
         {
           "course_code": "23CS301",
-          "name": "Data Structures",
-          "course_type": "Theory",
-          "credits": "4"
+          "course_name": "Data Structures",
+          "obtained": 32.0,
+          "components": [
+            {
+              "assessment_type": "Internal Assessment 1",
+              "obtained": 24.0,
+              "max": 30.0
+            },
+            {
+              "assessment_type": "Assignment 1",
+              "obtained": 8.0,
+              "max": 10.0
+            }
+          ]
         },
         {
           "course_code": "23CS302",
-          "name": "Database Management Systems",
-          "course_type": "Theory",
-          "credits": "4"
+          "course_name": "Database Management Systems",
+          "obtained": 33.0,
+          "components": [
+            {
+              "assessment_type": "Internal Assessment 1",
+              "obtained": 25.0,
+              "max": 30.0
+            },
+            {
+              "assessment_type": "Assignment 1",
+              "obtained": 8.0,
+              "max": 10.0
+            }
+          ]
         },
         {
           "course_code": "23CS303",
-          "name": "Operating Systems",
-          "course_type": "Theory",
-          "credits": "3"
+          "course_name": "Operating Systems",
+          "obtained": 34.0,
+          "components": [
+            {
+              "assessment_type": "Internal Assessment 1",
+              "obtained": 26.0,
+              "max": 30.0
+            },
+            {
+              "assessment_type": "Assignment 1",
+              "obtained": 8.0,
+              "max": 10.0
+            }
+          ]
         },
         {
           "course_code": "23MA301",
-          "name": "Discrete Mathematics",
-          "course_type": "Theory",
-          "credits": "3"
-        },
-        {
-          "course_code": "23CS304",
-          "name": "Data Structures Lab",
-          "course_type": "Lab",
-          "credits": "1"
-        }
-      ],
-      "semester_id": "2026-27-SEM3",
-      "update_time": 1797811200
-    },
-    "marks@2026-27-SEM3": {
-      "records": [
-        {
-          "serial": "1",
-          "coursecode": "23CS301",
-          "coursetitle": "Data Structures",
-          "coursetype": "Theory",
-          "faculity": "Demo Faculty A",
-          "slot": "1",
-          "marks": [
+          "course_name": "Discrete Mathematics",
+          "obtained": 35.0,
+          "components": [
             {
-              "serial": "1",
-              "markstitle": "Internal Assessment 1",
-              "maxmarks": "30",
-              "weightage": "15",
-              "status": "Present",
-              "scoredmark": "24",
-              "weightagemark": "12.00",
-              "remark": ""
+              "assessment_type": "Internal Assessment 1",
+              "obtained": 27.0,
+              "max": 30.0
             },
             {
-              "serial": "2",
-              "markstitle": "Assignment 1",
-              "maxmarks": "10",
-              "weightage": "5",
-              "status": "Present",
-              "scoredmark": "8",
-              "weightagemark": "4.00",
-              "remark": "Demo record"
-            }
-          ]
-        },
-        {
-          "serial": "2",
-          "coursecode": "23CS302",
-          "coursetitle": "Database Management Systems",
-          "coursetype": "Theory",
-          "faculity": "Demo Faculty B",
-          "slot": "2",
-          "marks": [
-            {
-              "serial": "1",
-              "markstitle": "Internal Assessment 1",
-              "maxmarks": "30",
-              "weightage": "15",
-              "status": "Present",
-              "scoredmark": "25",
-              "weightagemark": "12.50",
-              "remark": ""
-            },
-            {
-              "serial": "2",
-              "markstitle": "Assignment 1",
-              "maxmarks": "10",
-              "weightage": "5",
-              "status": "Present",
-              "scoredmark": "8",
-              "weightagemark": "4.00",
-              "remark": "Demo record"
-            }
-          ]
-        },
-        {
-          "serial": "3",
-          "coursecode": "23CS303",
-          "coursetitle": "Operating Systems",
-          "coursetype": "Theory",
-          "faculity": "Demo Faculty C",
-          "slot": "3",
-          "marks": [
-            {
-              "serial": "1",
-              "markstitle": "Internal Assessment 1",
-              "maxmarks": "30",
-              "weightage": "15",
-              "status": "Present",
-              "scoredmark": "26",
-              "weightagemark": "13.00",
-              "remark": ""
-            },
-            {
-              "serial": "2",
-              "markstitle": "Assignment 1",
-              "maxmarks": "10",
-              "weightage": "5",
-              "status": "Present",
-              "scoredmark": "8",
-              "weightagemark": "4.00",
-              "remark": "Demo record"
-            }
-          ]
-        },
-        {
-          "serial": "4",
-          "coursecode": "23MA301",
-          "coursetitle": "Discrete Mathematics",
-          "coursetype": "Theory",
-          "faculity": "Demo Faculty D",
-          "slot": "4",
-          "marks": [
-            {
-              "serial": "1",
-              "markstitle": "Internal Assessment 1",
-              "maxmarks": "30",
-              "weightage": "15",
-              "status": "Present",
-              "scoredmark": "27",
-              "weightagemark": "13.50",
-              "remark": ""
-            },
-            {
-              "serial": "2",
-              "markstitle": "Assignment 1",
-              "maxmarks": "10",
-              "weightage": "5",
-              "status": "Present",
-              "scoredmark": "8",
-              "weightagemark": "4.00",
-              "remark": "Demo record"
+              "assessment_type": "Assignment 1",
+              "obtained": 8.0,
+              "max": 10.0
             }
           ]
         }
       ],
-      "semester_id": "2026-27-SEM3",
-      "update_time": 1797811200
+      "fetched_at_unix": 1797811200
     },
-    "exam_schedule@2026-27-SEM3": {
+    "results": {
+      "semester": "Semester 3",
+      "session": "2026-27",
+      "courses": [],
+      "summaries": [
+        {
+          "session": "2025-26",
+          "section": null,
+          "registered_courses": 6,
+          "failed_courses": 0,
+          "registered_credits": 22.0,
+          "earned_credits": 22.0,
+          "sgpa": 8.42,
+          "cgpa": 8.42,
+          "result_date": null
+        },
+        {
+          "session": "2025-26",
+          "section": null,
+          "registered_courses": 6,
+          "failed_courses": 0,
+          "registered_credits": 22.0,
+          "earned_credits": 22.0,
+          "sgpa": 8.71,
+          "cgpa": 8.56,
+          "result_date": null
+        }
+      ],
+      "sgpa": 8.71,
+      "cgpa": 8.56,
+      "fetched_at_unix": 1797811200
+    },
+    "exam_schedule": {
+      "semester": "Semester 3",
       "exams": [
         {
-          "exam_type": "End Semester",
-          "records": [
-            {
-              "serial": "1",
-              "slot": "Morning",
-              "course_name": "Data Structures",
-              "course_code": "23CS301",
-              "course_type": "Theory",
-              "course_id": "DEMO-CS301",
-              "exam_date": "05-Jan-2027",
-              "exam_session": "FN",
-              "reporting_time": "09:30 AM",
-              "exam_time": "10:00 AM - 01:00 PM",
-              "venue": "Main Building",
-              "seat_location": "Room 204",
-              "seat_no": "10"
-            },
-            {
-              "serial": "2",
-              "slot": "Morning",
-              "course_name": "Database Management Systems",
-              "course_code": "23CS302",
-              "course_type": "Theory",
-              "course_id": "DEMO-CS302",
-              "exam_date": "06-Jan-2027",
-              "exam_session": "FN",
-              "reporting_time": "09:30 AM",
-              "exam_time": "10:00 AM - 01:00 PM",
-              "venue": "Main Building",
-              "seat_location": "Room 204",
-              "seat_no": "11"
-            },
-            {
-              "serial": "3",
-              "slot": "Morning",
-              "course_name": "Operating Systems",
-              "course_code": "23CS303",
-              "course_type": "Theory",
-              "course_id": "DEMO-CS303",
-              "exam_date": "07-Jan-2027",
-              "exam_session": "FN",
-              "reporting_time": "09:30 AM",
-              "exam_time": "10:00 AM - 01:00 PM",
-              "venue": "Main Building",
-              "seat_location": "Room 204",
-              "seat_no": "12"
-            },
-            {
-              "serial": "4",
-              "slot": "Morning",
-              "course_name": "Discrete Mathematics",
-              "course_code": "23MA301",
-              "course_type": "Theory",
-              "course_id": "DEMO-MA301",
-              "exam_date": "08-Jan-2027",
-              "exam_session": "FN",
-              "reporting_time": "09:30 AM",
-              "exam_time": "10:00 AM - 01:00 PM",
-              "venue": "Main Building",
-              "seat_location": "Room 204",
-              "seat_no": "13"
-            }
-          ]
-        }
-      ],
-      "semester_id": "2026-27-SEM3",
-      "update_time": 1797811200
-    },
-    "grades@2026-27-SEM3": {
-      "courses": [
-        {
-          "serial": "1",
-          "course_code": "23CS301",
-          "course_title": "Data Structures",
-          "course_type": "Theory",
-          "grading_type": "RG",
-          "grand_total": "78",
-          "grade": "A",
-          "course_id": "DEMO-CS301"
-        },
-        {
-          "serial": "2",
-          "course_code": "23CS302",
-          "course_title": "Database Management Systems",
-          "course_type": "Theory",
-          "grading_type": "RG",
-          "grand_total": "81",
-          "grade": "B",
-          "course_id": "DEMO-CS302"
-        },
-        {
-          "serial": "3",
-          "course_code": "23CS303",
-          "course_title": "Operating Systems",
-          "course_type": "Theory",
-          "grading_type": "RG",
-          "grand_total": "84",
-          "grade": "A",
-          "course_id": "DEMO-CS303"
-        },
-        {
-          "serial": "4",
-          "course_code": "23MA301",
-          "course_title": "Discrete Mathematics",
-          "course_type": "Theory",
-          "grading_type": "RG",
-          "grand_total": "87",
-          "grade": "B",
-          "course_id": "DEMO-MA301"
-        },
-        {
-          "serial": "5",
-          "course_code": "23CS304",
-          "course_title": "Data Structures Lab",
-          "course_type": "Lab",
-          "grading_type": "RG",
-          "grand_total": "90",
-          "grade": "S",
-          "course_id": "DEMO-CS304"
-        }
-      ],
-      "semesters": [
-        {
-          "id": "2026-27-SEM3",
-          "name": "Semester 3 (2026-27)"
-        },
-        {
-          "id": "2025-26-SEM2",
-          "name": "Semester 2 (2025-26)"
-        },
-        {
-          "id": "2025-26-SEM1",
-          "name": "Semester 1 (2025-26)"
-        }
-      ],
-      "semester_id": "2026-27-SEM3",
-      "update_time": 1797811200
-    },
-    "academic_calendar@2026-27-SEM3": {
-      "entries": [
-        {
-          "date": "2026-12-21",
-          "kind": "Instructional Day",
-          "group": "Semester 3",
-          "note": "WorkingDay"
-        },
-        {
-          "date": "2026-12-25",
-          "kind": "Holiday",
-          "group": "Semester 3",
-          "note": "Christmas"
-        },
-        {
-          "date": "2027-01-01",
-          "kind": "Holiday",
-          "group": "Semester 3",
-          "note": "New Year"
-        },
-        {
-          "date": "2027-01-04",
-          "kind": "Instructional Day",
-          "group": "Semester 3",
-          "note": "WorkingDay"
-        },
-        {
           "date": "2027-01-05",
-          "kind": "End Semester Examination",
-          "group": "Semester 3",
-          "note": "Exam Days"
-        }
-      ],
-      "semester_id": "2026-27-SEM3",
-      "update_time": 1797811200
-    },
-    "grade_details@2026-27-SEM3?course_id=DEMO-CS301": {
-      "semester_id": "2026-27-SEM3",
-      "course_id": "DEMO-CS301",
-      "class_number": "DEMO-CLASS-301",
-      "class_course_type": "Theory",
-      "grand_total": "78",
-      "marks": [
-        {
-          "serial": "1",
-          "mark_title": "Internal Assessment 1",
-          "max_mark": "30",
-          "weightage": "15",
-          "status": "Present",
-          "scored_mark": "24",
-          "weightage_mark": "12.00"
+          "slot_label": "10:00 AM - 01:00 PM",
+          "start_min": 600,
+          "end_min": 780,
+          "course_code": "23CS301",
+          "course_name": "Data Structures",
+          "semester": "Semester 3",
+          "registration_kind": "Regular"
         },
         {
-          "serial": "2",
-          "mark_title": "Assignment 1",
-          "max_mark": "10",
-          "weightage": "5",
-          "status": "Present",
-          "scored_mark": "8",
-          "weightage_mark": "4.00"
-        }
-      ],
-      "grade_ranges": [
-        {
-          "grade": "S",
-          "range": ">= 90"
+          "date": "2027-01-06",
+          "slot_label": "10:00 AM - 01:00 PM",
+          "start_min": 600,
+          "end_min": 780,
+          "course_code": "23CS302",
+          "course_name": "Database Management Systems",
+          "semester": "Semester 3",
+          "registration_kind": "Regular"
         },
         {
-          "grade": "A",
-          "range": ">= 80 < 90"
+          "date": "2027-01-07",
+          "slot_label": "10:00 AM - 01:00 PM",
+          "start_min": 600,
+          "end_min": 780,
+          "course_code": "23CS303",
+          "course_name": "Operating Systems",
+          "semester": "Semester 3",
+          "registration_kind": "Regular"
         },
         {
-          "grade": "B",
-          "range": ">= 70 < 80"
+          "date": "2027-01-08",
+          "slot_label": "10:00 AM - 01:00 PM",
+          "start_min": 600,
+          "end_min": 780,
+          "course_code": "23MA301",
+          "course_name": "Discrete Mathematics",
+          "semester": "Semester 3",
+          "registration_kind": "Regular"
         }
       ],
-      "update_time": 1797811200
+      "fetched_at_unix": 1797811200
     },
-    "grade_history": {
-      "student": {
-        "reg_no": "DEMO2026",
-        "name": "Demo Student",
-        "programme_branch": "B.Tech Computer Engineering",
-        "programme_mode": "Regular",
-        "study_system": "Semester",
-        "gender": "",
-        "year_joined": "2025",
-        "edu_status": "Active",
-        "school": "MIT Academy of Engineering",
-        "campus": "Alandi, Pune"
-      },
-      "records": [
+    "holidays": {
+      "holidays": [
         {
-          "serial": "1",
-          "course_code": "23CS201",
-          "course_title": "Programming in C",
-          "course_type": "Theory",
-          "credits": "4",
-          "grade": "A",
-          "exam_month": "May-2026",
-          "result_declared": "15-Jun-2026",
-          "course_distribution": "PC",
-          "attempts": [
-            {
-              "course_code": "23CS201",
-              "course_title": "Programming in C",
-              "course_type": "Theory",
-              "credits": "4",
-              "grade": "A",
-              "exam_month": "May-2026",
-              "result_declared": "15-Jun-2026"
-            }
-          ]
+          "title": "Christmas",
+          "date": "2026-12-25",
+          "day": "Friday"
+        },
+        {
+          "title": "New Year",
+          "date": "2027-01-01",
+          "day": "Friday"
         }
       ],
-      "cgpa": {
-        "credits_registered": "40",
-        "credits_earned": "40",
-        "cgpa": "8.50",
-        "s_grades": "2",
-        "a_grades": "5",
-        "b_grades": "3",
-        "c_grades": "0",
-        "d_grades": "0",
-        "e_grades": "0",
-        "f_grades": "0",
-        "n_grades": "0"
-      },
-      "update_time": 1797811200
-    },
-    "biometric?date=21-Dec-2026": {
-      "records": [
-        {
-          "serial": "1",
-          "punch_date": "21/12/2026",
-          "punch_time": "08:45",
-          "venue": "Main Gate (Demo)"
-        }
-      ],
-      "requested_date": "21/12/2026",
-      "update_time": 1797811200
+      "fetched_at_unix": 1797811200
     },
     "profile": {
       "name": "Demo Student",
-      "registration_number": "DEMO2026",
-      "vit_email": "",
-      "program": "B.Tech Computer Engineering",
-      "school": "MIT Academy of Engineering, Alandi",
-      "photo": "",
-      "sections": [
-        {
-          "title": "STUDENT INFORMATION",
-          "groups": [
-            {
-              "title": "",
-              "fields": [
-                {
-                  "label": "Name",
-                  "value": "Demo Student"
-                },
-                {
-                  "label": "Registration Number",
-                  "value": "DEMO2026"
-                },
-                {
-                  "label": "Branch",
-                  "value": "Computer Engineering"
-                },
-                {
-                  "label": "Semester",
-                  "value": "3"
-                },
-                {
-                  "label": "Note",
-                  "value": "Fictional demo data — not a real ERP account"
-                }
-              ]
-            }
-          ]
-        }
-      ],
-      "update_time": 1797811200
+      "prn": "DEMO2026",
+      "programme": "B.Tech",
+      "branch": "Computer Engineering",
+      "semester": "Semester 3",
+      "division": null,
+      "batch": null,
+      "email": null,
+      "phone": null,
+      "extra": [],
+      "fetched_at_unix": 1797811200
     },
     "mentor": {
       "details": [
@@ -795,220 +416,6 @@
               "value": "This is fictional demo data."
             }
           ]
-        }
-      ],
-      "update_time": 1797811200
-    },
-    "general_outing": {
-      "student": {
-        "registration_number": "DEMO2026",
-        "name": "Demo Student",
-        "application_no": "DEMO-APP-1",
-        "gender": "",
-        "hostel_block": "Demo Hostel",
-        "room_number": "101",
-        "parent_contact_number": ""
-      },
-      "notice": "Demo data only.",
-      "records": [
-        {
-          "serial": "1",
-          "place": "Pune",
-          "purpose": "Demo outing",
-          "from_date": "2026-12-26",
-          "from_time": "09:00 AM",
-          "to_date": "2026-12-27",
-          "to_time": "06:00 PM",
-          "status": "Approved",
-          "pass_id": "DEMO-PASS-1",
-          "cancel_id": ""
-        }
-      ],
-      "out_hours": [
-        6,
-        7,
-        8,
-        9,
-        10
-      ],
-      "in_hours": [
-        17,
-        18,
-        19,
-        20
-      ],
-      "place_max_length": 100,
-      "purpose_max_length": 200,
-      "max_days_ahead": 30,
-      "max_days_away": 7,
-      "update_time": 1797811200
-    },
-    "vacation_outing": {
-      "student": {
-        "registration_number": "DEMO2026",
-        "name": "Demo Student",
-        "application_no": "DEMO-APP-1",
-        "gender": "",
-        "hostel_block": "Demo Hostel",
-        "room_number": "101",
-        "parent_contact_number": ""
-      },
-      "notice": "Demo data only.",
-      "records": [],
-      "out_hours": [
-        6,
-        7,
-        8,
-        9,
-        10
-      ],
-      "in_hours": [
-        17,
-        18,
-        19,
-        20
-      ],
-      "place_max_length": 100,
-      "purpose_max_length": 200,
-      "max_days_ahead": 60,
-      "max_days_away": 30,
-      "update_time": 1797811200
-    },
-    "weekend_outing": {
-      "student": {
-        "registration_number": "DEMO2026",
-        "name": "Demo Student",
-        "application_no": "DEMO-APP-1",
-        "gender": "",
-        "hostel_block": "Demo Hostel",
-        "room_number": "101",
-        "parent_contact_number": ""
-      },
-      "notice": "Demo data only.",
-      "records": [
-        {
-          "serial": "1",
-          "hostel_block": "Demo Hostel",
-          "room_number": "101",
-          "place": "Alandi",
-          "purpose": "Demo outing",
-          "time_slot": "09:00 AM - 06:00 PM",
-          "date": "2026-12-26",
-          "status": "Approved",
-          "pass_id": "DEMO-PASS-2",
-          "cancel_id": ""
-        }
-      ],
-      "places": [
-        {
-          "value": "alandi",
-          "label": "Alandi"
-        },
-        {
-          "value": "pune",
-          "label": "Pune"
-        }
-      ],
-      "time_slots": [
-        {
-          "value": "day",
-          "label": "09:00 AM - 06:00 PM"
-        }
-      ],
-      "purpose_max_length": 200,
-      "max_days_ahead": 14,
-      "weekdays": [
-        0,
-        6
-      ],
-      "update_time": 1797811200
-    },
-    "course_page_courses@2026-27-SEM3": {
-      "semester_id": "2026-27-SEM3",
-      "courses": [
-        {
-          "id": "DEMO-CS301",
-          "code": "23CS301",
-          "title": "Data Structures",
-          "course_type": "Theory"
-        },
-        {
-          "id": "DEMO-CS302",
-          "code": "23CS302",
-          "title": "Database Management Systems",
-          "course_type": "Theory"
-        },
-        {
-          "id": "DEMO-CS303",
-          "code": "23CS303",
-          "title": "Operating Systems",
-          "course_type": "Theory"
-        },
-        {
-          "id": "DEMO-MA301",
-          "code": "23MA301",
-          "title": "Discrete Mathematics",
-          "course_type": "Theory"
-        },
-        {
-          "id": "DEMO-CS304",
-          "code": "23CS304",
-          "title": "Data Structures Lab",
-          "course_type": "Lab"
-        }
-      ],
-      "update_time": 1797811200
-    },
-    "course_page_classes@2026-27-SEM3?course_id=DEMO-CS301": {
-      "semester_id": "2026-27-SEM3",
-      "course_id": "DEMO-CS301",
-      "classes": [
-        {
-          "class_id": "DEMO-CLASS-301",
-          "erp_id": "DEMO-F01",
-          "class_group": "A",
-          "course_code": "23CS301",
-          "course_title": "Data Structures",
-          "course_type": "Theory",
-          "slot": "1",
-          "faculty": "Demo Faculty A",
-          "faculty_school": "Computer Engineering"
-        }
-      ],
-      "update_time": 1797811200
-    },
-    "course_page_detail@2026-27-SEM3?erp_id=DEMO-F01&class_id=DEMO-CLASS-301": {
-      "semester_id": "2026-27-SEM3",
-      "class": {
-        "class_id": "DEMO-CLASS-301",
-        "erp_id": "DEMO-F01",
-        "class_group": "A",
-        "course_code": "23CS301",
-        "course_title": "Data Structures",
-        "course_type": "Theory",
-        "slot": "1",
-        "faculty": "Demo Faculty A",
-        "faculty_school": "Computer Engineering"
-      },
-      "course_id": "DEMO-CS301",
-      "all_materials_path": "",
-      "general_materials_path": "",
-      "syllabus_path": "",
-      "has_course_plan": true,
-      "lectures": [
-        {
-          "serial": "1",
-          "date": "2026-12-14",
-          "day": "MON",
-          "topic": "Trees and traversals (demo)",
-          "materials": []
-        },
-        {
-          "serial": "2",
-          "date": "2026-12-16",
-          "day": "WED",
-          "topic": "Graph basics (demo)",
-          "materials": []
         }
       ],
       "update_time": 1797811200

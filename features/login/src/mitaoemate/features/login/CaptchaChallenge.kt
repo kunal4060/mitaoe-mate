@@ -16,27 +16,34 @@ import androidx.compose.ui.unit.dp
 /**
  * Real ERP login gate — still CLOSED, deliberately.
  *
- * The full manual flow is now wired behind this gate: username/password/
- * manual-captcha fields on [LoginScreen], [FfiLoginFlowGateway] over the
- * Rust `ErpLoginFlow` FFI exports (`rust/mmate-ffi/src/login.rs`) driving
- * the MasterSoft `erp-client` login dance (form discovered as served, one
- * attempt-gate permit = one POST, submission only on the student's tap),
- * and the shell passing the gateway in. Auto-captcha is not used at all:
- * no real captcha sample has been captured (format/length/charset
- * unknown), the classifier is uncalibrated, the FFI layer hands
- * `erp-client` a solver that always declines, and the gateway maps any
- * auto outcome to manual — every challenge is typed by the student.
+ * The full manual flow is wired behind this gate, unified on the core
+ * session owner: username/password fields then a manual-captcha step
+ * on [LoginScreen], [FfiLoginFlowGateway] over the core login exports
+ * (`fetchLoginChallenge` / `refreshLoginCaptcha` / `submitLogin` in
+ * `rust/mmate-ffi/src/account.rs`) driving the MasterSoft `erp-client`
+ * login dance (form discovered as served, one attempt-gate permit =
+ * one POST, submission only on the student's tap). The core holds the
+ * pending session, installs and saves it on success (including the
+ * `AlreadySignedIn` fetch arm), persists the attempt gate's
+ * budget/cooldown, and moves the shell on through its phase
+ * transition — the standalone `ErpLoginFlow` exports are no longer
+ * used by Kotlin. Auto-captcha is not used at all: no real captcha
+ * sample has been captured (format/length/charset unknown), the
+ * classifier is uncalibrated, the core's solver declines, and the
+ * gateway maps any auto outcome to manual — every challenge is typed
+ * by the student.
  *
- * Flipping this gate to true needs, in order:
- * 1. The legacy ERP path in mmate-core replaced, adopting this flow's
- *    session (cookie jar + menu) into the core account state — today a
- *    successful submit authenticates only the FFI handle, and the shell's
- *    demo gate would still block a non-demo account.
- * 2. The attempt gate's budget/cooldown persisted across process death
- *    by that core owner (today it is process-wide in-memory only).
- * 3. The manual flow verified end-to-end against the real ERP with a
+ * Flipping this gate to true still needs, in order:
+ * 1. The manual flow verified end-to-end against the real ERP with a
  *    consented account (login mechanics are discovered from the served
  *    form, not yet captured live).
+ * 2. The shell's demo-only fail-closed gate lifted in the same change
+ *    (App.kt blocks a non-demo account while this gate is closed), so
+ *    a real sign-in can actually render.
+ * 3. Structured login failure kinds from the core, or an explicit
+ *    decision to ship without them: today captcha-wrong, cooldown,
+ *    lockout, attempt-in-flight and outcome-unknown all reach the UI
+ *    as one generic failure (see [LoginFailureKind]).
  * 4. EN/HI/MR strings for the real-login copy (inline English today).
  * Auto-captcha additionally needs consented labelled samples meeting the
  * calibration bar (docs/CAPTCHA-AUTO-SOLVE-PREP.md §5) and flipping

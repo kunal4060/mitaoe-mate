@@ -29,12 +29,7 @@ yanked = "deny"
 # either to "all" is a deliberate decision, not a default drift.
 unmaintained = "workspace"
 unsound = "workspace"
-ignore = [
-  # crypto-bigint 0.5 under p256 0.13 (page-proof), with no fixed 0.5 release (0.14 is still RC):
-  # page-proof uses P-256 only for a single-use ephemeral ECDHE scalar that is burned and revealed
-  # in plaintext after ERP logout, never for any long-term secret. Drop when p256 0.14 stabilizes.
-  { id = "RUSTSEC-2026-0387", reason = "p256 0.13 in page-proof; single-use ephemeral scalar is intentionally revealed after logout" },
-]
+ignore = []
 
 [licenses]
 # What the dependency tree uses today, all permissive (MPL-2.0 is file-level copyleft:

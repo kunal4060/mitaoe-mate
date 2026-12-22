@@ -299,21 +299,15 @@ object Settings {
             "wrappedSeen" to s.wrappedSeen,
             "wrappedHideGrades" to s.wrappedHideGrades,
             "wrappedHideName" to s.wrappedHideName,
-            "wrappedHideHostel" to s.wrappedHideHostel,
             "setup" to s.setup.name.lowercase(),
-            // Presence only, never the value: student/otp/outgoing-contact/folder/mess
+            // Presence only, never the value: student/folder
             // values are the student's, and this map lands in the state dump.
             "student" to (s.student != null),
-            "otpSource" to (s.otpSource != null),
-            "outingContact" to (s.outingContact != null),
             "downloadFolder" to when (s.downloadFolder) {
                 is DownloadFolder.Chosen -> "chosen"
                 DownloadFolder.Default -> "default"
                 else -> "unasked"
             },
-            "messTimings" to (s.messTimings != null),
-            "messSheet" to (s.messSheet != null),
-            "syncCourse" to (s.syncCourse != null),
             "syncHealth" to s.syncHealth::class.simpleName?.lowercase(),
             // tunables() is a native call: before the .so loads (or if it failed) it
             // throws an Error, which must not take the whole state dump with it.

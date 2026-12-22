@@ -98,8 +98,7 @@ fn every_option_is_on_one_hub_page() {
         (P::CalendarApps, Reach::Custom(CustomRow::Calendar)),
         (P::CalendarApps, Reach::Custom(CustomRow::Assistant)),
         (P::CalendarApps, Reach::Link("connected_apps".into())),
-        (P::MessDownloads, Reach::Custom(CustomRow::MessTimings)),
-        (P::MessDownloads, Reach::Custom(CustomRow::DownloadFolder)),
+        (P::Downloads, Reach::Custom(CustomRow::DownloadFolder)),
         (P::Advanced, Reach::Custom(CustomRow::Connection)),
         (P::Advanced, Reach::Custom(CustomRow::Server)),
         (P::Advanced, Reach::Link("activity.history".into())),
@@ -154,10 +153,6 @@ fn hub_rows_sum_up_their_page_and_show_its_warning() {
         calendar_sync: true,
         calculated_insights: true,
         show_skip_advice: true,
-        mess_timings: Some(vec![super::super::MealWindow {
-            start: 450,
-            end: 570,
-        }]),
         background_sync: true,
         sync_hours: 6,
         live_updates: true,
@@ -230,17 +225,23 @@ fn hub_rows_sum_up_their_page_and_show_its_warning() {
             false,
         ),
         (
-            P::MessDownloads,
+            P::Downloads,
             Settings::default(),
             phone(),
-            "MITAOE timings · Downloads",
+            "Downloads",
             false,
         ),
         (
-            P::MessDownloads,
-            custom,
+            P::Downloads,
+            Settings {
+                download_folder: DownloadFolder::Chosen {
+                    uri: "content://com.android.externalstorage.documents/tree/primary%3ADownload"
+                        .into(),
+                },
+                ..Settings::default()
+            },
             phone(),
-            "Your mess timings · Downloads",
+            "Your folder",
             false,
         ),
         (
@@ -258,16 +259,6 @@ fn hub_rows_sum_up_their_page_and_show_its_warning() {
             .unwrap();
         assert_eq!((got.1.as_str(), got.2), (detail, warn), "{page:?}");
     }
-    // An invalid in-memory mess list is not "your timings" on the hub.
-    let invalid = Settings {
-        mess_timings: Some(Vec::new()),
-        ..Settings::default()
-    };
-    let got = hub(&invalid, &phone())
-        .into_iter()
-        .find(|(p, ..)| *p == P::MessDownloads)
-        .unwrap();
-    assert_eq!(got.1, "MITAOE timings · Downloads");
 }
 
 #[test]
@@ -461,11 +452,6 @@ fn live_update_cards_follow_the_switch_and_the_hub_names_what_is_on() {
     };
     let mut s = on.clone();
     assert!(notifications(&s).contains("Live updates on"));
-    s.apply(SettingChange::LiveUpdate {
-        kind: LiveUpdateKind::Outings,
-        on: false,
-    });
-    assert!(notifications(&s).contains("Live classes, exams"));
     s.apply(SettingChange::LiveUpdate {
         kind: LiveUpdateKind::Timetable,
         on: false,

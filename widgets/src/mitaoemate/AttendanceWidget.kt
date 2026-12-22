@@ -18,8 +18,7 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import kotlin.math.roundToInt
-import mitaoemate.core.AttendanceCourse
-import mitaoemate.core.ClassKind
+import mitaoemate.core.ErpAttendanceCourse
 import mitaoemate.data.Settings
 import mitaoemate.data.clockMs
 import mitaoemate.observability.Log
@@ -61,8 +60,8 @@ object AttendanceWidget : GlanceAppWidget() {
     /** [updatedAtMs] is when attendance was last fetched; [demo] labels fictional bundle/preview data. */
     private class Data(val lines: List<Line>, val updatedAtMs: Long, val demo: Boolean)
 
-    // Real-data seam (docs/WIDGETS-REAL-DATA.md): only this load swaps to
-    // the erp_bridge record once it crosses FFI; Line/render stay.
+    // The clean bridge record (docs/WIDGETS-REAL-DATA.md): the
+    // seeded/cached envelope under the stored current term.
     private suspend fun load(context: Context): Data? = Widgets.cached(context, "attendance") { c, f ->
         val demo = Widgets.demoData(c, f)
         val attendance = c.cachedAttendance(f) ?: return@cached null
@@ -72,20 +71,24 @@ object AttendanceWidget : GlanceAppWidget() {
         val ordered = attendanceWidgetOrder(courses, insights)
         Log.info("widget", "attendance", f, mapOf("courses" to "${courses.size}", "insights" to "$insights"))
         ordered.map {
-            // The figure is the ERP-printed percent in both modes, at ERP
-            // precision (see attendanceWidgetPercent); insights only add
-            // the advice/ordering, never swap in the computed percent.
+            // The figure is the ERP-printed percent at ERP precision
+            // (see attendanceWidgetPercent); the computed percent
+            // never stands in for it. No safe/at-risk colouring: the
+            // threshold rule is unmeasured, so no verdict is derived.
             val percent = attendanceWidgetPercent(it)
             val label = attendanceWidgetLabel(it, insights, skips)
             // A code-only ERP row has no name; the code is the honest label (as in the app).
             // Capped: see widgetText.
-            val name = widgetText(it.name, 64).ifEmpty { widgetText(it.code, 32) }.ifEmpty { "Unnamed course" }
-            // No counted class has no standing to colour red (a corrupt
-            // safe=false beside "No classes yet" / "–"); debarred is never
-            // the neutral/safe styling, whatever its percentage says.
-            val safe = !it.debarred && (!insights || it.safe || noClassesYet(it))
-            Line(percent, name, it.kind == ClassKind.LAB, widgetText(it.code, 32), label, safe)
-        }.let { Data(it, widgetUpdatedAtMs(attendance.updatedAt), demo) }
+            val name = widgetText(it.courseName, 64).ifEmpty { widgetText(it.courseCode, 32) }.ifEmpty { "Unnamed course" }
+            Line(
+                percent,
+                name,
+                it.courseType.equals("Lab", ignoreCase = true),
+                widgetText(it.courseCode, 32),
+                label,
+                safe = true,
+            )
+        }.let { Data(it, widgetUpdatedAtMs(attendance.fetchedAtUnix.toLong()), demo) }
     }
 
     @Composable
@@ -128,44 +131,35 @@ object AttendanceWidget : GlanceAppWidget() {
 }
 
 /**
- * A course's advice/counts label as the widget prints it. Counts clamp to
- * what was held, like the percent label clamps to 0–100: a drifted
- * attended > total (or negative) must not print "50/10" / "-5/10" beside
- * that clamped percent. Advice is rebuilt from mustAttend/canSkip, never
- * the verbatim [AttendanceCourse.advice] string — the attendance screen's
- * rule: a drifted string ("Can skip 5" beside canSkip 2, or below the
- * line at all; "Attend 2" beside mustAttend 5) must not contradict the
- * figures beside it or tell the student to skip into the red. The
- * producer's own wording is exactly this rebuild, labs named as labs.
+ * A course's label as the widget prints it: the planner verdict
+ * only when the record actually carries one (insights on), else
+ * ERP's Present/Total counts. While MITAOE's threshold and OD
+ * rule are unmeasured the verdict fields are null, so the counts
+ * are the label — no skip/attend advice from a guessed target.
  */
-internal fun attendanceWidgetLabel(c: AttendanceCourse, insights: Boolean, skips: Boolean): String {
-    val counts = if (insights) {
-        "${c.sessionsAttended.coerceIn(0, c.sessionsHeld.coerceAtLeast(0))}/${c.sessionsHeld.coerceAtLeast(0)}"
-    } else {
-        "${c.attended.coerceIn(0, c.total.coerceAtLeast(0))}/${c.total.coerceAtLeast(0)}"
+internal fun attendanceWidgetLabel(c: ErpAttendanceCourse, insights: Boolean, skips: Boolean): String {
+    if (c.classesTotal == 0u) return "No classes yet"
+    if (insights) {
+        val needed = c.classesNeeded
+        val skippable = c.skippable
+        when {
+            needed != null && needed > 0u -> return "Attend $needed"
+            skips && skippable != null && skippable > 0u -> return "Can skip $skippable"
+            skips && skippable == 0u && needed == 0u -> return "Don't skip"
+        }
     }
-    fun labs(n: Int) = if (c.kind != ClassKind.LAB) "" else if (n == 1) " lab" else " labs"
-    return when {
-        c.debarred -> "At risk"
-        !insights -> if (c.total <= 0) "No classes yet" else counts
-        noClassesYet(c) -> "No classes yet"
-        !c.safe -> c.mustAttend.coerceAtLeast(1).let { "Attend $it${labs(it)}" }
-        !skips -> counts
-        c.canSkip <= 0 -> "Don't skip"
-        else -> "Can skip ${c.canSkip}${labs(c.canSkip)}"
-    }
+    return "${c.classesPresent}/${c.classesTotal}"
 }
 
 /**
- * A course's percent as the widget prints it: the ERP-printed figure
- * verbatim, insights on or off — the attendance screen's rule (its
- * badge/hero figure is always the reported percent). The app-computed
- * [AttendanceCourse.percent] never stands in for it, labelled or not:
- * when ERP printed no figure the widget shows "–", exactly like the
- * screen's badge, even though a computed percent exists.
+ * A course's percent as the widget prints it: the ERP-printed
+ * figure verbatim, insights on or off — the attendance screen's
+ * rule. The app-computed percent never stands in for it: when ERP
+ * printed no figure the widget shows "–", exactly like the
+ * screen's badge.
  */
-internal fun attendanceWidgetPercent(c: AttendanceCourse): String =
-    widgetErpPercentLabel(c.reportedPercent)
+internal fun attendanceWidgetPercent(c: ErpAttendanceCourse): String =
+    widgetErpPercentLabel(c.erpPercent?.toDouble())
 
 /**
  * An ERP-printed percent at the ERP's own precision (89.23%, 71.05%),
@@ -175,10 +169,9 @@ internal fun attendanceWidgetPercent(c: AttendanceCourse): String =
  * figure (drifted core data) reads as no figure, as in the app:
  * `roundToInt` throws on NaN, and one such course must not blank the
  * whole widget. Out-of-range figures clamp to 0–100, as the app's
- * percent labels do: a drifted 104 or -3 (or a huge finite value) must
- * not print as "104%" / "-3%" beside the app's clamped label. The
- * attendance feature carries its own copy (`erpPercentLabel`); widgets
- * cannot depend on a feature, so this is the same reading, kept in step.
+ * percent labels do. The attendance feature carries its own copy
+ * (`erpPercentLabel`); widgets cannot depend on a feature, so this
+ * is the same reading, kept in step.
  */
 internal fun widgetErpPercentLabel(reported: Double?): String {
     val value = reported?.takeIf { it.isFinite() } ?: return "–"
@@ -194,7 +187,7 @@ internal fun widgetErpPercentLabel(reported: Double?): String {
 
 /**
  * Unix seconds as milliseconds, saturating (all three widgets' fetch
- * stamps): a drifted `updatedAt` near Long.MAX_VALUE would wrap `* 1000`
+ * stamps): a drifted stamp near Long.MAX_VALUE would wrap `* 1000`
  * to a small or negative stamp, which the age line would then read as a
  * plausible (wrong) fetch time instead of the corrupt far-future stamp
  * it is.
@@ -203,46 +196,23 @@ internal fun widgetUpdatedAtMs(updatedAtSeconds: Long): Long =
     updatedAtSeconds.coerceIn(Long.MIN_VALUE / 1000, Long.MAX_VALUE / 1000) * 1000
 
 /**
- * No counted class yet (the app's reading; each module carries its own
- * copy): sessionsHeld is checked too, so a corrupt cache with a positive
- * total but no counted session reads "No classes yet" / "–" with no advice,
- * exactly like an early-semester course. Insights-off surfaces show ERP's
- * own counts and percent, so only ERP's total decides there.
+ * Widget order: lowest ERP-printed percent first (the widget's
+ * stated job), none-held and unreported last. No at-risk ordering:
+ * the threshold rule is unmeasured, so no course is ranked by a
+ * verdict the app does not have. [insights] no longer changes the
+ * order; it only gates the label's verdict.
  */
-internal fun noClassesYet(c: AttendanceCourse): Boolean = c.total <= 0 || c.sessionsHeld <= 0
-
-/** Widget order: at-risk first, none held last; see [AttendanceWidget]. */
-internal fun attendanceWidgetOrder(courses: List<AttendanceCourse>, insights: Boolean): List<AttendanceCourse> =
-    if (insights) {
-        // At-risk first (debarred even with none held, matching the app's
-        // standing precedence), then by classes to attend/spare; none held last.
-        // MITAOE detention wording is unverified, so no "debarred" claim ships (DESIGN-REVIEW P1 #5).
-        // Long, not Int: a corrupt cache can carry canSkip/mustAttend near opposite
-        // Int extremes, and Int subtraction would wrap the most-spare course to the front.
-        courses.sortedWith(
-            compareBy(
-                { !it.debarred },
-                { noClassesYet(it) },
-                { it.safe },
-                { it.canSkip.toLong() - it.mustAttend.toLong() },
-                // A non-finite percent sorts with the unreported, not first.
-                { it.percent.takeIf { p -> p.isFinite() } ?: Double.MAX_VALUE },
-            ),
-        )
-    } else {
-        // No calculated standing, but the short face still leads with the course
-        // that matters: debarred first, then lowest reported percent (the
-        // widget's stated job), none-held and unreported last. ERP order alone
-        // buried an at-risk course below the fold.
-        courses.sortedWith(
-            compareBy(
-                { !it.debarred },
-                { it.total <= 0 },
-                { it.reportedPercent?.takeIf { p -> p.isFinite() } == null },
-                { it.reportedPercent?.takeIf { p -> p.isFinite() } ?: Double.MAX_VALUE },
-            ),
-        )
-    }
+internal fun attendanceWidgetOrder(
+    courses: List<ErpAttendanceCourse>,
+    insights: Boolean,
+): List<ErpAttendanceCourse> =
+    courses.sortedWith(
+        compareBy(
+            { it.classesTotal == 0u },
+            { it.erpPercent?.takeIf { p -> p.isFinite() } == null },
+            { it.erpPercent?.takeIf { p -> p.isFinite() } ?: Float.MAX_VALUE },
+        ),
+    )
 
 class AttendanceWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = AttendanceWidget

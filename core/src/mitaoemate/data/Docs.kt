@@ -453,7 +453,7 @@ abstract class DocLibrary internal constructor() {
     /**
      * The one save for fetched files: [bytes] as [name] (an extension from [mime] is added when
      * the name has none) into the download folder ([Downloads], which asks for one the first
-     * time) and Docs, with its [source] ("erp", "coursepage", "import", ...). An [id] saved
+     * time) and Docs, with its [source] ("erp", "import", ...). An [id] saved
      * before is replaced.
      */
     abstract suspend fun save(name: String, mime: String?, bytes: ByteArray, source: String, id: String? = null, flow: String? = null): Doc
@@ -634,7 +634,6 @@ abstract class DocLibrary internal constructor() {
                 source,
                 nowMs(),
                 lastOpenedAt = null,
-                asMessMenu = false,
                 page = 0,
                 zoom = 1.0,
             )

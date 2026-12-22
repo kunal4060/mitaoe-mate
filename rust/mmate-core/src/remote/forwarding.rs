@@ -16,7 +16,6 @@ use mmate_domain::forwarding::{
 use mmate_domain::foundations::secret::SecretString;
 use mmate_domain::policy::problem::{CoreError, ForwardingOffKind};
 use mmate_domain::policy::server_code::ServerCode;
-use mmate_domain::policy::settings_rows::{OtpSource, SettingChange};
 use mmate_shared::mail_seal;
 use page_client::spec;
 use page_client::types::StudentProfile;
@@ -145,9 +144,6 @@ impl Core {
                 address,
             };
             self.save_new_mailbox(&slot, mailbox)?;
-            self.settings.set(SettingChange::OtpSource {
-                value: Some(OtpSource::Forwarding),
-            });
             Ok(self.forwarding_view())
         })
         .await

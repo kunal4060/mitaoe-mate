@@ -9,7 +9,6 @@ modules:
   - features/assignments
   - features/attendance
   - features/calendar
-  - features/coursepage
   - features/developer
   - features/docs
   - features/exams

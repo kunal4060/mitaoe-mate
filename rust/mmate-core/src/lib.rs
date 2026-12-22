@@ -6,8 +6,8 @@
 //! Every `std::sync::Mutex` in this crate follows two hard rules and a strict nesting order:
 //!
 //! 1. **Never hold a `std::sync::Mutex` across a foreign/JNI callback** (`NetPort`, `CookiePort`,
-//!    `SecretPort`, `SystemPort`, `AppEvents`, `ShellListener`, `PageListener`, `LiveListener`,
-//!    `OtpEntryListener`, `BiometricProgress`). Extract/clone what is needed under the lock, drop
+//!    `SecretPort`, `SystemPort`, `AppEvents`, `ShellListener`, `PageListener`, `LiveListener`).
+//!    Extract/clone what is needed under the lock, drop
 //!    the guard, and then invoke the host call (wrapped in `catch_unwind` for listener callbacks).
 //!    The one exception is the cookie store's dedicated gate (`store::cookies`), an `RwLock`
 //!    held across `CookiePort` mutations so a clear/sign-out cannot interleave with an
@@ -20,17 +20,17 @@
 //! When locks must nest, acquire them strictly from outer to inner (never in reverse):
 //!
 //! 1. **Async serializers** (`Shared::session_turn`, `Shared::identity_turn`, `Shared::regno_ask`,
-//!    `Shared::gmail_lock`, `store::Locks::backup`, `Slot` `RwLock`) — may be held across `.await`; never acquired while holding a sync `Mutex`.
-//!    `session_turn` serializes every async session transition (sign-in/out, the OTP
-//!    submit/resend/cancel paths, Developer set-credentials/clear-session, entering demo
+//!    `store::Locks::backup`, `Slot` `RwLock`) — may be held across `.await`; never acquired while holding a sync `Mutex`.
+//!    `session_turn` serializes every async session transition (sign-in/out,
+//!    Developer set-credentials/clear-session, entering demo
 //!    preview) so cookie activation and slot install/uninstall never interleave with a
 //!    sign-out's uninstall and cookie clear. The one synchronous transition,
 //!    [`Core::current`]'s `Locked` → `In` restore, cannot wait on it (it runs under
 //!    callers that already hold the turn, and under slot read locks): it instead
 //!    captures `Shared::session_epoch` at install and activates cookies conditionally
 //!    under the cookie gate (see [`Core::current`]).
-//! 2. **Session slot** (`Core::slot`) — dropped before calling `account_changed()`,
-//!    `identity_may_have_changed()`, or `otp::Board::close_all()`.
+//! 2. **Session slot** (`Core::slot`) — dropped before calling `account_changed()`
+//!    or `identity_may_have_changed()`.
 //! 3. **File locks** (`store::Locks`: `account` → `forwarding` → `erp_cache`; `changes`;
 //!    `device`; `demo`; `regno`; `access`; `config`; `forwarding_leave`;
 //!    `SettingsStore::write_lock`; `Shared::consent_write`; `Shared::docs_write`) — `account`
@@ -43,9 +43,10 @@
 //!    JNI calls; only the gate is (see rule 1), and a mutation never holds the session
 //!    lock while acquiring the gate.
 //! 5. **Subsystem state locks** (`Shared::backend`, `Shared::route`, `Shared::consent`,
-//!    `Shared::handover`, `Shared::docs`, `Shared::gmail`, `Shared::backup`,
+//!    `Shared::erp_gate` (its seal/open Keystore calls run outside it),
+//!    `Shared::handover`, `Shared::docs`, `Shared::backup`,
 //!    `Shared::client_config` (may nest `ShellHub` so its pushes stay in order), `Core::phase`,
-//!    `SettingsStore::state`, `otp::Board`, `sync::watch::PageWatch::state`, `sync::flight::Inner::state`,
+//!    `SettingsStore::state`, `sync::watch::PageWatch::state`, `sync::flight::Inner::state`,
 //!    `sync::activity::Activity::state`, `host::WsHub::listeners`) — independent siblings; never
 //!    acquire two subsystem locks at once.
 //! 6. **Leaf locks** (`ShellHub`, `ShellWatch`'s gate, `store::decoded::Decoded`, `obs::LOG`,
@@ -87,14 +88,11 @@ mod docs;
 pub mod erp_bridge;
 mod erp_recent;
 mod events;
-mod gmail;
 mod guides;
 mod host;
 mod inspector;
-mod mess_menu;
 mod now;
 pub mod obs;
-mod otp;
 mod pages;
 mod remote;
 mod runtime;
@@ -110,7 +108,6 @@ mod test_edge;
 #[cfg(test)]
 mod test_erp;
 mod transport;
-mod web;
 
 #[cfg(test)]
 use std::fs;
@@ -136,22 +133,13 @@ use serde::de::DeserializeOwned;
 use tracing::field::Empty;
 use tracing::{Instrument, Span, info, info_span, warn};
 
-pub use events::{AppEvents, SecretBox, SecretError, UrlOpener};
-pub use gmail::gmail_parse_client;
+pub use events::{AppEvents, SecretBox, SecretError};
 pub use host::{
     CookiePort, NetPort, PlatformCleanup, PlatformConfig, SecretOpen, SecretPort, SystemPort,
 };
 pub use inspector::LogView;
 pub use inspector::history::activity_save;
 pub use obs::log_event;
-pub use otp::{
-    OtpEntry, OtpEntryListener, otp_clipboard_candidate, otp_code_is_valid, otp_code_max_len,
-    otp_lifetime_secs,
-};
-pub use pages::biometric_job::{
-    BiometricProgress, BiometricStallNext, biometric_after_stall, biometric_backoff_secs,
-};
-pub use pages::gmail::gmail_otp;
 pub use remote::backend::{LiveListener, LiveWatch};
 pub use remote::consent::{ConsentAnswer, ConsentAsk};
 pub use remote::edge::default_server;
@@ -165,6 +153,11 @@ pub use transport::erp_intermediate_ca;
 
 const ACCOUNT: &str = "account.json";
 const SESSION: &str = "session.json";
+/// The login attempt gate's sealed secret (`erp_gate.sealed` in the data
+/// folder, Keystore-sealed like `backup_session`). Deliberately
+/// not one of [`STUDENT_FILES`]: signing out must not reset the
+/// credential budget or a cooldown, in this process or the next.
+const ERP_GATE_SECRET: &str = "erp_gate";
 const SEMESTERS: &str = spec::SEMESTERS.file;
 /// The semester the student picked; pages wait for it.
 const SELECTED: &str = "semester.json";
@@ -192,14 +185,14 @@ const STUDENT_FILES: [&str; 10] = [
     SELECTED,
     remote::forwarding::FILE,
     remote::forwarding::PROGRESS_FILE,
-    pages::changes::FILE,
+    store::LEGACY_CHANGES_FILE,
     remote::consent::FILE,
     demo::FILE,
     erp_recent::FILE,
     remote::backup::FILE,
-    // The last look's outing standings: left behind, the next student's
-    // request under the same key is judged against this one's standing.
-    now::OUTINGS_FILE,
+    // Legacy outing live-update standings (the outing pages are gone):
+    // still forgotten with the student who left them.
+    "live_outings.json",
 ];
 const ATTENDANCE: &str = spec::ATTENDANCE.file;
 const TIMETABLE: &str = spec::TIMETABLE.file;
@@ -225,21 +218,6 @@ struct Account {
 pub(crate) enum SessionPhase {
     /// Normal session (signed in or restored cookies ready to validate/relogin).
     Active,
-    /// ERP accepted the password and is waiting for the emailed security OTP.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "legacy OTP phase: MasterSoft sign-in has no emailed OTP, so nothing constructs it in production; kept for restored-session handling and tests"
-        )
-    )]
-    AwaitingOtp {
-        message: String,
-        challenge_id: u64,
-        /// When the current code was mailed (unix seconds): ERP's time for it, else when the
-        /// challenge began or the code was resent.
-        sent_at: u64,
-    },
     /// ERP rejected the saved password; no automatic sign-in is tried again (repeated failures
     /// can lock the ERP account) until the student signs in with a new one.
     PasswordRejected,
@@ -268,18 +246,6 @@ struct Session {
     /// Bumped on every sign-in, so concurrent fetches re-login once.
     logins: u64,
     phase: SessionPhase,
-    /// Monotonic id for OTP challenges on this slot so stale submissions are rejected.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "legacy OTP phase: MasterSoft sign-in has no emailed OTP, so nothing constructs it in production; kept for restored-session handling and tests"
-        )
-    )]
-    next_challenge: u64,
-    /// The OTP prompt every session shares ([`Shared::otp`]) and this session's id on it.
-    otp: Arc<otp::Board>,
-    otp_session: u64,
 }
 
 impl Session {
@@ -287,9 +253,10 @@ impl Session {
     /// (see [`Session::client`]) and, for a real account, the MasterSoft
     /// `erp-client` on the phone's transport, pinned to
     /// `https://mitaoe.mastersofterp.in` by construction. The attempt gate
-    /// a previous session left in `Shared` (sign-out harvests it) is
-    /// restored into the new client, so signing out and back in never
-    /// resets the credential budget or a cooldown.
+    /// a previous session left in `Shared` (sign-out harvests it), or the
+    /// sealed copy a previous process left, is restored into the new
+    /// client, so signing out and back in — or the process dying —
+    /// never resets the credential budget or a cooldown.
     fn new(account: Account, shared: &Arc<Shared>) -> Result<Self, CoreError> {
         Self::build(account, shared, true)
     }
@@ -344,15 +311,11 @@ impl Session {
             account,
             logins: 0,
             phase: SessionPhase::Active,
-            next_challenge: 0,
-            otp: shared.otp.clone(),
-            otp_session: shared.otp.session(),
         })
     }
 
     #[cfg(test)]
     pub(crate) fn for_test(client: PageClient, account: Account) -> Self {
-        let otp = Arc::new(otp::Board::default());
         Self {
             client,
             erp: None,
@@ -361,9 +324,6 @@ impl Session {
             account,
             logins: 0,
             phase: SessionPhase::Active,
-            next_challenge: 0,
-            otp_session: otp.session(),
-            otp,
         }
     }
 
@@ -375,86 +335,35 @@ impl Session {
         self
     }
 
-    pub(crate) fn is_awaiting_otp(&self) -> bool {
-        matches!(self.phase, SessionPhase::AwaitingOtp { .. })
-    }
-
-    pub(crate) fn otp_message(&self) -> Option<&str> {
-        match &self.phase {
-            SessionPhase::AwaitingOtp { message, .. } => Some(message.as_str()),
-            _ => None,
-        }
-    }
-
     pub(crate) fn is_password_rejected(&self) -> bool {
         matches!(self.phase, SessionPhase::PasswordRejected)
-    }
-
-    /// ERP wants the code it mailed at `sent_at` (unix seconds).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "legacy OTP phase: MasterSoft sign-in has no emailed OTP, so nothing constructs it in production; kept for restored-session handling and tests"
-        )
-    )]
-    pub(crate) fn begin_otp(&mut self, message: String, sent_at: u64) -> u64 {
-        self.next_challenge = self.next_challenge.saturating_add(1);
-        let challenge_id = self.next_challenge;
-        self.otp.challenged(self.otp_session, &message, sent_at);
-        self.phase = SessionPhase::AwaitingOtp {
-            message,
-            challenge_id,
-            sent_at,
-        };
-        challenge_id
-    }
-
-    /// When the pending challenge's code was mailed (unix seconds); None with none pending.
-    pub(crate) fn otp_sent_at(&self) -> Option<u64> {
-        match self.phase {
-            SessionPhase::AwaitingOtp { sent_at, .. } => Some(sent_at),
-            _ => None,
-        }
-    }
-
-    /// The pending challenge's text and when its code was mailed.
-    pub(crate) fn otp_challenge(&self) -> Option<(&str, u64)> {
-        match &self.phase {
-            SessionPhase::AwaitingOtp {
-                message, sent_at, ..
-            } => Some((message.as_str(), *sent_at)),
-            _ => None,
-        }
     }
 
     pub(crate) fn mark_signed_in(&mut self) {
         self.phase = SessionPhase::Active;
         self.logins = self.logins.saturating_add(1);
-        self.otp.close(self.otp_session);
     }
 
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "legacy OTP phase: MasterSoft sign-in has no emailed OTP, so nothing constructs it in production; kept for restored-session handling and tests"
+            reason = "production sets the phase in submit_login_in_turn; only tests mark a session rejected directly"
         )
     )]
     pub(crate) fn mark_password_rejected(&mut self) {
         page_client::session::CookieStore::clear(self.cookies.as_ref());
         self.phase = SessionPhase::PasswordRejected;
-        self.otp.close(self.otp_session);
     }
 
-    /// Starts over on a fresh client with no cookies: no half-finished login, cookies,
-    /// CSRF token or OTP wait. A rejected password stays rejected. The cookie place is
+    /// Starts over on a fresh client with no cookies: no half-finished login, cookies
+    /// or CSRF token. A rejected password stays rejected. The cookie place is
     /// preserved: a session that had the shared store activates its fresh (empty)
     /// cookies there (the store's go too), while one still on its own jar — a sign-in
-    /// as another student waiting on its OTP, not yet saved — stays on its own jar, so
-    /// cancelling or restarting that challenge never clears or replaces the saved
+    /// as another student, not yet saved — stays on its own jar, so
+    /// restarting it never clears or replaces the saved
     /// student's shared cookies before the switch is saved. Activating is a session
-    /// transition: callers hold `Shared::session_turn` (the OTP paths, Developer
+    /// transition: callers hold `Shared::session_turn` (Developer
     /// clear-session), so a sign-out cannot uninstall and clear between this
     /// activation and the swap below and leave the fresh cookies active signed-out.
     /// The epoch bump also invalidates a synchronous [`Core::current`] restore still
@@ -483,8 +392,6 @@ impl Session {
             }
             None => self.erp = fresh.erp.take(),
         }
-        // An open prompt stays: a fresh sign-in under it follows, or the caller closes it.
-        self.otp.touch();
         Ok(())
     }
 }
@@ -505,6 +412,22 @@ enum Signed {
         slot: Arc<Slot>,
         username: String,
     },
+}
+
+/// The attempt gate's in-process slot beside its sealed copy
+/// ([`ERP_GATE_SECRET`]): the gate a harvested client left for the next
+/// session, and the bookkeeping that keeps the sealed copy a
+/// once-per-process restore, never a second live gate.
+#[derive(Default)]
+struct ErpGateSlot {
+    /// The harvested gate, serialised, for the next real session.
+    saved: Option<String>,
+    /// The sealed copy's one read is spent (taken, or superseded by a
+    /// gate kept/persisted in this process).
+    loaded: bool,
+    /// Opening the sealed copy failed: it may hold a budget this process
+    /// never read, so nothing seals over it until the next process.
+    load_failed: bool,
 }
 
 /// The core's state that every ERP client shares: the route plan, cookie consent, the
@@ -555,8 +478,7 @@ struct Shared {
     /// Pure-RAM temporary demo preview: zero disk writes, leaves real
     /// credentials and cached files untouched.
     demo_preview: Mutex<Option<demo::DemoPreview>>,
-    /// One session transition at a time: sign-in/out, the OTP submit/resend/cancel
-    /// paths (their `Session::restart` activates fresh cookies), Developer
+    /// One session transition at a time: sign-in/out, Developer
     /// set-credentials/clear-session and entering demo preview. Cookie activation and
     /// session install (and, signing out, uninstall and the cookie clear) are separate
     /// steps, so overlapping transitions could leave the installed session's cookies
@@ -633,9 +555,11 @@ struct Shared {
     /// The attempt gate harvested from the last ERP client (sign-out, a
     /// replaced pending sign-in), serialised: the next real session
     /// restores it, so the credential budget and any cooldown survive
-    /// sign-out/sign-in within the process. (Across process death it does
-    /// not yet — persisting it sealed is the cache layer's to add.)
-    erp_gate: Mutex<Option<String>>,
+    /// sign-out/sign-in within the process. The same state is also sealed
+    /// to disk ([`ERP_GATE_SECRET`]) on every change, and the first real
+    /// session of a process restores it from there, so process death
+    /// resets neither the budget nor a cooldown either.
+    erp_gate: Mutex<ErpGateSlot>,
     /// The shared cookie store and which session's cookies it holds.
     cookies: store::cookies::Shared,
     #[cfg(feature = "remote-server")]
@@ -655,14 +579,8 @@ struct Shared {
     label: Option<String>,
     /// Without one (host tests), the password is saved as it is.
     cipher: Option<Arc<dyn PasswordCipher>>,
-    /// The OTP prompt and the calls waiting on it.
-    otp: Arc<otp::Board>,
     secrets: Option<Arc<dyn SecretBox>>,
-    urls: Option<Arc<dyn UrlOpener>>,
     system: Option<Arc<dyn SystemPort>>,
-    /// Gmail BYOK account cache and operation serializer (`gmail.rs`).
-    gmail: Mutex<gmail::State>,
-    gmail_lock: futures::lock::Mutex<()>,
     /// The Backup-AP backup's session, open sign-in and source plan (`remote/backup.rs`).
     #[cfg_attr(
         not(feature = "remote-server"),
@@ -672,8 +590,6 @@ struct Shared {
         )
     )]
     backup: Mutex<remote::backup::State>,
-    /// Skipped biometric days per `(student, semester)` (`pages/biometric_job.rs`).
-    biometric_skipped: Mutex<pages::biometric_job::Skipped>,
     /// This core's file locks and its copy of `device.json`.
     locks: store::Locks,
     /// Filesystem port for store, decoded cache and settings (`RealFs` in production,
@@ -698,9 +614,6 @@ struct Shared {
     runtime: Arc<runtime::Runtime>,
     /// Current app settings (same `Arc` as `Core::settings`), for consent timeouts and tunables.
     settings: Option<Arc<SettingsStore>>,
-    /// The server account proofs are held to, and its roots, in place of ERP's.
-    #[cfg(all(test, feature = "proof", feature = "remote-server"))]
-    proof_target: Mutex<Option<(String, Vec<page_proof::CertificateDer<'static>>)>>,
     /// Answers [`Core::page`] in place of ERP: spec name and argument values to its JSON.
     #[cfg(test)]
     test_pages: Option<TestPages>,
@@ -730,23 +643,129 @@ impl Shared {
         self
     }
 
-    /// Takes the harvested attempt gate, if one was left (see
-    /// [`Shared::erp_gate`]). An unreadable slot is dropped, never guessed.
+    /// Takes the attempt gate for a new real session: the one harvested
+    /// in this process if there is one, else — once per process — the
+    /// sealed copy a previous process left, recovered for the restart
+    /// (an attempt in flight when it died gets the base cooldown: ERP
+    /// may have counted it). An unreadable copy is dropped, never
+    /// guessed. The sealed copy is read at most once: after any gate is
+    /// live, kept or persisted in this process it must never seed a
+    /// second client beside the first, or the budget would split.
     fn take_erp_gate(&self) -> Option<erp_proto::auth::AttemptGate> {
-        let saved = self
+        {
+            let mut slot = self.erp_gate.lock().unwrap_or_else(PoisonError::into_inner);
+            // Whatever this take answers, the sealed copy's one read is
+            // spent: a harvested gate supersedes it, and a later take
+            // finding the slot empty must not resurrect it.
+            let load_sealed = !slot.loaded;
+            slot.loaded = true;
+            if let Some(saved) = slot.saved.take() {
+                return serde_json::from_str(&saved).ok();
+            }
+            if !load_sealed {
+                return None;
+            }
+        }
+        // Outside the slot lock: opening calls the Keystore.
+        let secrets = self.secrets.as_ref()?;
+        match secrets.open(ERP_GATE_SECRET.into()) {
+            Ok(Some(bytes)) => {
+                let mut gate: erp_proto::auth::AttemptGate = serde_json::from_slice(&bytes).ok()?;
+                let now = u64::try_from(self.unix_now()).unwrap_or(0);
+                gate.recover_after_restart(now);
+                Some(gate)
+            }
+            // None sealed yet, or the key went with a restore: the copy
+            // is dead, and sealing a fresh gate over it loses nothing.
+            Ok(None) => None,
+            Err(error) => {
+                // The sealed budget may still be there, just unreadable
+                // right now. This process goes on with a fresh gate, but
+                // must not seal it over the unread one — that would
+                // reset the budget the seal exists to keep.
+                warn!(%error, "attempt gate not opened; sealed copy kept");
+                self.erp_gate
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .load_failed = true;
+                None
+            }
+        }
+    }
+
+    /// Leaves `gate` for the next real session (see [`Shared::erp_gate`])
+    /// and seals it for the next process, answering the saved form it
+    /// left, if it could save one.
+    fn keep_erp_gate(&self, gate: &erp_proto::auth::AttemptGate) -> Option<String> {
+        let saved = serde_json::to_string(gate).ok()?;
+        {
+            let mut slot = self.erp_gate.lock().unwrap_or_else(PoisonError::into_inner);
+            slot.saved = Some(saved.clone());
+            slot.loaded = true;
+        }
+        self.seal_erp_gate(saved.as_bytes());
+        Some(saved)
+    }
+
+    /// Seals `gate` as it stands — a login attempt's outcome (success
+    /// reset, failure escalation, abandon cooldown) — without leaving
+    /// it in the slot: the live client still owns it, and a slot copy
+    /// could seed a second client beside it.
+    fn persist_erp_gate(&self, gate: &erp_proto::auth::AttemptGate) {
+        if let Ok(saved) = serde_json::to_string(gate) {
+            self.erp_gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .loaded = true;
+            self.seal_erp_gate(saved.as_bytes());
+        }
+    }
+
+    /// Seals `gate` as it will stand once the attempt about to be sent
+    /// begins, so a process death mid-POST restarts into
+    /// `recover_after_restart`'s base cooldown instead of a clean gate.
+    /// The attempt is begun on a copy, never the live gate; a gate that
+    /// would refuse the attempt (cooldown, lockout) seals as it stands,
+    /// since nothing is about to be sent. The outcome's
+    /// [`Shared::persist_erp_gate`] overwrites this either way.
+    fn persist_erp_gate_attempt(&self, gate: &erp_proto::auth::AttemptGate, now_unix: u64) {
+        let Ok(saved) = serde_json::to_string(gate) else {
+            return;
+        };
+        let Ok(mut copy) = serde_json::from_str::<erp_proto::auth::AttemptGate>(&saved) else {
+            return;
+        };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a refusal seals the gate as it stands; the live submit answers it"
+        )]
+        let _ = copy.begin(true, now_unix);
+        self.persist_erp_gate(&copy);
+    }
+
+    /// Seals the serialised gate under [`ERP_GATE_SECRET`], best effort:
+    /// no secret box (host tests) or a Keystore failure leaves the
+    /// in-process slot as the only copy, as before persistence existed —
+    /// except after a failed load, where sealing would overwrite a
+    /// budget this process never read (see [`Shared::take_erp_gate`]).
+    /// Callers are serialised on `session_turn`, so seals land in the
+    /// order the gate changed. Never called under the slot lock:
+    /// sealing calls the Keystore.
+    fn seal_erp_gate(&self, saved: &[u8]) {
+        if self
             .erp_gate
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()?;
-        serde_json::from_str(&saved).ok()
-    }
-
-    /// Leaves `gate` for the next real session (see [`Shared::erp_gate`]),
-    /// answering the saved form it left, if it could save one.
-    fn keep_erp_gate(&self, gate: &erp_proto::auth::AttemptGate) -> Option<String> {
-        let saved = serde_json::to_string(gate).ok()?;
-        *self.erp_gate.lock().unwrap_or_else(PoisonError::into_inner) = Some(saved.clone());
-        Some(saved)
+            .load_failed
+        {
+            return;
+        }
+        let Some(secrets) = self.secrets.as_ref() else {
+            return;
+        };
+        if let Err(error) = secrets.seal(ERP_GATE_SECRET.into(), saved.to_vec()) {
+            warn!(%error, "attempt gate not sealed");
+        }
     }
 
     /// Drops the harvested gate only while it is still exactly the
@@ -754,11 +773,14 @@ impl Shared {
     /// login-challenge fetch leaves in case its client is lost (see
     /// `session.rs`), taken back once the client returns, so no stale
     /// snapshot can seed a second client beside the live one. A
-    /// different gate kept meanwhile stays.
+    /// different gate kept meanwhile stays. The sealed copy stays too:
+    /// it equals the live client's gate as insured, so a death before
+    /// the next change restarts from the right budget, and the next
+    /// change seals over it.
     fn clear_erp_gate_if(&self, saved: &str) {
         let mut slot = self.erp_gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.as_deref() == Some(saved) {
-            *slot = None;
+        if slot.saved.as_deref() == Some(saved) {
+            slot.saved = None;
         }
     }
 
@@ -796,14 +818,9 @@ impl Shared {
             proof: None,
             label: None,
             cipher: None,
-            otp: Arc::default(),
             secrets: None,
-            urls: None,
             system: None,
-            gmail: Mutex::default(),
-            gmail_lock: futures::lock::Mutex::default(),
             backup: Mutex::default(),
-            biometric_skipped: Mutex::default(),
             locks: store::Locks::default(),
             fs: store::fs::Fs::new(fs),
             decoded: store::decoded::Decoded::default(),
@@ -815,8 +832,6 @@ impl Shared {
             events: Arc::default(),
             runtime,
             settings: None,
-            #[cfg(all(feature = "proof", feature = "remote-server"))]
-            proof_target: Mutex::default(),
             test_pages: None,
         }
     }
@@ -852,11 +867,10 @@ impl Shared {
             convex: Some(host::convex_network(net.clone(), ws.clone())),
             ws,
             #[cfg(feature = "remote-server")]
-            proof: Some(host::proof_network(net, system.clone())),
+            proof: Some(host::proof_network(net)),
             label: Some(config.device_label.trim().chars().take(64).collect()),
             cipher: Some(host::password_cipher(secrets.clone())),
             secrets: Some(host::secret_box(secrets, data_dir)),
-            urls: Some(host::url_opener(system.clone())),
             system: Some(system),
             ..Self::default()
         }
@@ -865,7 +879,8 @@ impl Shared {
 
 pub struct Core {
     dir: PathBuf,
-    /// The change inbox, which Android may clear (see [`Core::at`]).
+    /// The cache folder Android may clear (logs, activity, the
+    /// legacy inbox file; see [`Core::at`]).
     cache: PathBuf,
     slot: Mutex<Signed>,
     shared: Arc<Shared>,
@@ -883,7 +898,7 @@ pub struct Core {
 /// Every call takes the caller's flow id first; its span logs `ms` and
 /// `outcome` on close.
 impl Core {
-    /// Opens the cache in `data_dir`, the change inbox in `cache_dir`, and
+    /// Opens the cache in `data_dir`, logs/activity in `cache_dir`, and
     /// restores the saved session, reaching the world through the 4 platform ports.
     #[expect(
         clippy::too_many_arguments,
@@ -976,7 +991,6 @@ impl Core {
         ))));
         let (events, schedule) = events::wired_on(runtime.clone(), settings.clone());
         shared.events = events.clone();
-        shared.otp.set_listener(events.shell.otp_listener());
         shared.runtime = runtime;
         shared.settings = Some(settings.clone());
         let shared = Arc::new(shared);
@@ -1007,7 +1021,6 @@ impl Core {
             core.watch_account();
             core.push_unseen();
             core.push_docs();
-            core.push_gmail();
             core.push_forwarding();
             Ok(())
         })?;
@@ -1123,7 +1136,6 @@ impl Core {
         let settings = SettingsStore::open(dir.to_string_lossy().into_owned());
         let (events, schedule) = events::wired(settings.clone());
         shared.events = events.clone();
-        shared.otp.set_listener(events.shell.otp_listener());
         shared.runtime = schedule.runtime.clone();
         shared.settings = Some(settings.clone());
         #[cfg(feature = "remote-server")]
@@ -1160,7 +1172,6 @@ impl Core {
         let runtime = Arc::new(runtime::Runtime::new(clock));
         let (events, schedule) = events::wired_on(runtime.clone(), settings.clone());
         shared.events = events.clone();
-        shared.otp.set_listener(events.shell.otp_listener());
         shared.runtime = runtime;
         shared.settings = Some(settings.clone());
         #[cfg(feature = "remote-server")]
@@ -1201,7 +1212,6 @@ impl Core {
         let (events, schedule) = events::wired_on(runtime.clone(), settings.clone());
         shared.fs = store::fs::Fs::new(fs);
         shared.events = events.clone();
-        shared.otp.set_listener(events.shell.otp_listener());
         shared.runtime = runtime;
         shared.settings = Some(settings.clone());
         #[cfg(feature = "remote-server")]
@@ -1237,7 +1247,6 @@ impl Core {
         core.watch_account();
         core.push_unseen();
         core.push_docs();
-        core.push_gmail();
         core.push_forwarding();
         let core = core.into_arc();
         remote::config::start(&core);
@@ -1265,6 +1274,13 @@ impl Core {
     }
 
     /// Active runtime feature flags (lock-free read).
+    #[cfg_attr(
+        not(feature = "remote-server"),
+        expect(
+            dead_code,
+            reason = "only the frozen remote-server routes read the flags in a local-only build"
+        )
+    )]
     pub(crate) fn feature_flags(&self) -> mmate_domain::shell::FeatureFlags {
         self.shared.features.load()
     }
@@ -1303,8 +1319,6 @@ impl Core {
             self.shared.session_epoch.fetch_add(1, Ordering::Release);
             self.shared.account_epoch.fetch_add(1, Ordering::Release);
         }
-        // The last session's prompt (and the calls waiting on it) end with it.
-        self.shared.otp.close_all();
         self.shared.identity_may_have_changed();
         self.account_changed();
     }
@@ -1322,7 +1336,7 @@ impl Core {
     /// it turns out gone, the student hears they are signed out.
     ///
     /// This restore is synchronous and runs under callers that may already hold
-    /// `Shared::session_turn` (the OTP/Developer paths) or a slot read lock
+    /// `Shared::session_turn` (the Developer paths) or a slot read lock
     /// ([`Core::is_current`] from a wait), so it cannot take the turn. Instead the
     /// install captures `Shared::session_epoch` (bumped by every transition, under
     /// `self.slot` where the assignment happens) and the cookie activation that
@@ -1574,7 +1588,7 @@ impl Core {
     }
 
     /// [`Core::saved`] queued under `key` when given: a page fetched with arguments (a course's
-    /// history, a semester's grades, a biometric day) names its page's key, so a direct fetch
+    /// history, a semester's grades) names its page's key, so a direct fetch
     /// and that page's watch or sync share one request.
     async fn saved_as<T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static>(
         &self,
@@ -1718,13 +1732,9 @@ impl Core {
     ) -> Result<T, CoreError> {
         let clock = self.schedule.runtime.clock().clone();
         let start = clock.now_ms();
-        let prompts = self.shared.otp.mark();
         let data = Box::pin(self.page_here(policy, spec, semester, args, save)).await?;
-        // A fetch that waited for the student's code says nothing about the link.
-        if !self.shared.otp.opened_since(prompts) {
-            let flow = transport::flow();
-            self.schedule.flight.fetched(&flow, clock.now_ms() - start);
-        }
+        let flow = transport::flow();
+        self.schedule.flight.fetched(&flow, clock.now_ms() - start);
         if let Some(path) = save {
             self.make_folder_of(path);
             self.write(path, &data);
@@ -1774,15 +1784,6 @@ impl Core {
                     let data =
                         {
                             let session = slot.read().await;
-                            // As in `signed_in!`: relogin Ok does not prove
-                            // no fresh OTP challenge opened since; fetching
-                            // now would wipe it.
-                            if let Some((message, sent_at)) = session.otp_challenge() {
-                                return Err(CoreError::OtpRequired {
-                                    reason: message.to_owned(),
-                                    issued_at: Some(sent_at),
-                                });
-                            }
                             session.client.fetch(spec, &query).await.map_err(
                                 |error| match error {
                                     ErpError::SessionExpired => CoreError::Other {
@@ -1867,18 +1868,13 @@ impl Core {
         self.read_kept(&format!("{PAGES}/{semester}/{file}"))
     }
 
-    /// Drops evictable in-memory caches (`Decoded` JSON copies, Backup registered-courses cache,
-    /// and cached change inbox) when the host OS signals memory pressure or backgrounding. Disk
-    /// caches remain untouched.
+    /// Drops evictable in-memory caches (`Decoded` JSON copies and the Backup
+    /// registered-courses cache) when the host OS signals memory pressure or
+    /// backgrounding. Disk caches remain untouched. (The change inbox holds
+    /// no in-memory copy: every read is from its namespace file.)
     pub fn trim_memory(&self) {
         self.shared.decoded.clear();
         self.clear_backup_cache();
-        *self
-            .shared
-            .locks
-            .changes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -1909,8 +1905,7 @@ async fn traced<T>(
     work: impl Future<Output = Result<T, CoreError>>,
 ) -> Result<T, CoreError> {
     let span = span(call, flow);
-    // Log in-flight fetches, downloads and sign-ins for Activity. The OTP prompt's
-    // forwarded-mail poll stays quiet.
+    // Log in-flight fetches, downloads and sign-ins for Activity.
     if (call.starts_with("fetch_") || call.starts_with("download_") || call == "sign_in")
         && !call.contains("forward")
     {

@@ -366,7 +366,7 @@ class LoadGateTest {
     }
 
     @Test
-    fun `blank or relative files dir is rejected before the gate can be poisoned`() = runBlocking {
+    fun `blank or relative files dir is rejected before the gate can be poisoned`() = runBlocking<Unit> {
         assertFailsWith<IllegalArgumentException> { Settings.load("") }
         assertFailsWith<IllegalArgumentException> { Settings.load("  ") }
         assertFailsWith<IllegalArgumentException> { Settings.ensureLoaded("") }
@@ -404,10 +404,10 @@ class LoadGateTest {
         // test shares it), so the boolean's value is order-dependent.
         assertTrue(snapshot["student"] is Boolean)
         // The same presence-only rule for every other student-owned value:
-        // a regression putting the raw contact/course/sheet/avatar path (or
+        // a regression putting the raw course/avatar path (or
         // the chosen folder's URI) into the dump must fail here, whatever
         // account this process booted.
-        for (key in listOf("avatar", "otpSource", "outingContact", "messTimings", "messSheet", "syncCourse")) {
+        for (key in listOf("avatar")) {
             assertTrue(snapshot[key] is Boolean, key)
         }
         assertTrue(snapshot["downloadFolder"] in setOf("chosen", "default", "unasked"))

@@ -2,9 +2,9 @@
 # 2: dev-dependency features (mmate-core's tests turn on page-client/reqwest)
 # stay out of the app build.
 resolver = "2"
-members = ["convex-client", "mmate-shared", "page-proto", "erp-analytics", "page-client", "mmate-server", "page-proof", "backup-proto", "mmate-domain", "mmate-core", "mmate-ffi", "erp-proto", "erp-client", "public-proto", "mmate-mcp"]
+members = ["convex-client", "mmate-shared", "page-proto", "erp-analytics", "page-client", "mmate-server", "backup-proto", "mmate-domain", "mmate-core", "mmate-ffi", "erp-proto", "erp-client", "public-proto", "mmate-mcp"]
 # Fuzzers build on nightly with their own workspaces (`mise run fuzz`).
-exclude = ["page-proto/fuzz", "page-proof/fuzz"]
+exclude = ["page-proto/fuzz"]
 
 # Every member inherits these (`version.workspace = true` etc.), so the
 # edition/licence/publish policy cannot drift crate by crate. The excluded
@@ -35,9 +35,9 @@ proptest = "1"
 # futures/tracing-subscriber stay per-crate: their default-features differ
 # per crate, which workspace inheritance cannot express per member.
 # boltffi must match the boltffi_cli pin in ../mise.toml (`setup` task).
-# zeroize here, not only in page-proof: mmate-shared/erp-engine build the
-# same cipher in isolation (app/server), where feature unification with
-# page-proof does not happen, so the key schedule must zero on drop there too.
+# zeroize here: mmate-shared builds the cipher in isolation (app/server),
+# where no feature unification turns it on, so the key schedule must zero
+# on drop there too.
 aes-gcm = { version = "0.11", features = ["zeroize"] }
 async-lock = "3.5"
 async-trait = "0.1"

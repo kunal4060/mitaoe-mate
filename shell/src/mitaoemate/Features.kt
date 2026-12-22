@@ -7,7 +7,6 @@ import com.composables.icons.lucide.SquareActivity
 import mitaoemate.features.admitcard.admitCardFeature
 import mitaoemate.features.attendance.attendanceFeature
 import mitaoemate.features.calendar.calendarFeature
-import mitaoemate.features.coursepage.coursePageFeature
 import mitaoemate.features.docs.docsFeature
 import mitaoemate.features.exams.examsFeature
 import mitaoemate.features.fees.feesFeature
@@ -30,11 +29,11 @@ import mitaoemate.ui.SETTINGS
 /**
  * The MITAOE feature registry: every screen the ERP data can honestly fill, grouped the way
  * More lists them. A feature's id is its route, its settings key and its log src (`ui.<id>`).
- * Wrapped is opened only by its route (More's card), so it is in no group. There is no outing,
- * biometric-punch or mess-menu feature: the MasterSoft ERP has no such module for students.
+ * Wrapped is opened only by its route (More's card), so it is in no group. There is no
+ * mess-menu feature: the MasterSoft ERP has no such module for students.
  */
 val featureGroups: List<Pair<String, List<Feature>>> = listOf(
-    "Classes" to listOf(timetableFeature, attendanceFeature, coursePageFeature),
+    "Classes" to listOf(timetableFeature, attendanceFeature),
     "Exams and results" to listOf(examsFeature, admitCardFeature, marksFeature, gradesFeature, odFeature),
     "Campus" to listOf(calendarFeature, noticesFeature, feesFeature),
     "Tools" to listOf(docsFeature, profileFeature, writeFeature),
@@ -95,17 +94,17 @@ fun featureById(id: String): Feature? = (features + builtIns).firstOrNull { it.i
 /**
  * The exact screens a legitimate outside sender names today: the launcher shortcuts
  * (timetable/attendance/exams), the three widgets (the same three), the change
- * notifications (inbox, plus pageOf's attendance/marks/timetable/exams/grades/coursepage/
- * calendar), the live-update notifications (timetable/exams) and the shared-file Docs
+ * notifications (inbox, plus pageOf's attendance/notices),
+ * the live-update notifications (timetable/exams) and the shared-file Docs
  * landing (docs, conditional on where the student still is). Nothing else sends the
  * "open" extra, so nothing else is allowlisted: the previous rule — every registered
  * non-developer, non-full-screen feature — also let any other app foreground Fees,
- * Profile, Admit card, Notices, OD, More and Settings, clearing the student's nav stack
+ * Profile, Admit card, OD, More and Settings, clearing the student's nav stack
  * whenever the named screen was one of their tabs. A new sender adds its id here, with
  * its test; it does not inherit the whole registry.
  */
 private val externallyOpenableIds = setOf(
-    INBOX, "timetable", "attendance", "exams", "marks", "grades", "coursepage", "calendar", "docs",
+    INBOX, "timetable", "attendance", "exams", "notices", "docs",
 )
 
 /**

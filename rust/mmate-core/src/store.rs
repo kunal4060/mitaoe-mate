@@ -4,7 +4,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use erp_analytics::changes_diff::ChangeStore;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tracing::{info, warn};
@@ -12,7 +11,6 @@ use tracing::{info, warn};
 use crate::device::Device;
 use crate::inspector::history;
 use crate::obs;
-use crate::pages::changes;
 use crate::remote::{access, backup, consent, regno};
 use crate::store::account::AccountFile;
 use crate::store::fs::{FileSystem, RealFs};
@@ -22,6 +20,12 @@ pub(crate) mod account;
 pub(crate) mod cookies;
 pub(crate) mod decoded;
 pub(crate) mod fs;
+
+/// The legacy change inbox's file, in the cache folder. The clean
+/// inbox lives in the ERP cache namespace
+/// (`erp_bridge::inbox`); this name survives only so a leftover
+/// legacy file is forgotten with the student who left it.
+pub(crate) const LEGACY_CHANGES_FILE: &str = "changes.json";
 
 /// Each lock serialises the read-modify-write of one of the core's files.
 #[derive(Default)]
@@ -41,8 +45,6 @@ pub(crate) struct Locks {
         )
     )]
     pub(crate) forwarding_leave: Mutex<()>,
-    /// The change inbox, kept decoded once read so unchanged refreshes skip disk I/O.
-    pub(crate) changes: Mutex<Option<ChangeStore>>,
     /// Developer's demo recording.
     pub(crate) demo: Mutex<()>,
     /// The ERP page cache (`erp-pages/`, `erp_bridge::cache_io`): one
@@ -129,7 +131,7 @@ impl Core {
         // whose disk promise is that the real student's files stay.
         self.erp_cache_teardown();
         self.shared.decoded.forget(&self.dir);
-        if files.contains(&changes::FILE) {
+        if files.contains(&LEGACY_CHANGES_FILE) {
             self.push_unseen();
         }
     }
@@ -147,14 +149,6 @@ impl Core {
             _ => {}
         }
         self.shared.decoded.forget(&path);
-        if file == changes::FILE {
-            *self
-                .shared
-                .locks
-                .changes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = None;
-        }
     }
 
     /// Creates `file`'s folder.
@@ -168,11 +162,13 @@ impl Core {
         }
     }
 
-    /// Where `file` lives: the change inbox in the cache folder, everything
-    /// else (pages, account, session, keys) in the data folder.
+    /// Where `file` lives: the legacy change inbox in the cache
+    /// folder (forgotten with the student, never read — the clean
+    /// inbox lives in the ERP cache namespace), everything else
+    /// (pages, account, session, keys) in the data folder.
     pub(crate) fn at(&self, file: impl AsRef<Path>) -> PathBuf {
         let file = file.as_ref();
-        if file == Path::new(changes::FILE) {
+        if file == Path::new(LEGACY_CHANGES_FILE) {
             self.cache.join(file)
         } else {
             self.dir.join(file)
@@ -186,8 +182,7 @@ impl Core {
             return ram.and_then(|bytes| decode(file, &bytes));
         }
         // Capped like the settings/decoded reads: every file read here is
-        // small JSON (the largest, the change inbox, is trimmed under the
-        // 20 MiB store cap), so a restored/tampered file far past this is
+        // small JSON, so a restored/tampered file far past this is
         // unreadable, not an unbounded allocation before the first frame.
         const MAX_READ_BYTES: usize = 32 << 20;
         let (bytes, _stamp) = self
@@ -230,18 +225,18 @@ impl Core {
     }
 
     /// Writes `value` as JSON through a temporary file, returning any serialization or I/O error.
-    /// A page compared for the change inbox records what changed against the copy it replaces.
+    /// A page write records nothing: the change inbox is fed by the
+    /// sync sweep's diffs, not by legacy page writes.
     pub(crate) fn try_write<T: Serialize + 'static>(
         &self,
         file: &str,
         value: &T,
     ) -> io::Result<()> {
         let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
-        self.record_changes(file, value, &bytes);
         self.write_bytes(file, &bytes)
     }
 
-    /// [`Core::try_write`] without the change inbox (the inbox's own file, `device.json`, etc.).
+    /// [`Core::try_write`] under its plain name (the inbox's own file, `device.json`, etc.).
     pub(crate) fn try_write_plain(&self, file: &str, value: &impl Serialize) -> io::Result<()> {
         let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
         self.write_bytes(file, &bytes)
@@ -291,7 +286,6 @@ fn is_demo_preview_file(file: &Path) -> bool {
         || file == Path::new(SEMESTERS)
         || file == Path::new(SELECTED)
         || file == Path::new(PAGES)
-        || file == Path::new(changes::FILE)
         || file.starts_with(PAGES)
 }
 

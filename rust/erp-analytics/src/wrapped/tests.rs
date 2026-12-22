@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use page_proto::spec;
 use page_proto::types::{
-    BiometricData, ExamScheduleData, FullAttendanceData, GradeHistoryData, GradeViewData, MarksData,
+    ExamScheduleData, FullAttendanceData, GradeHistoryData, GradeViewData, MarksData,
 };
 use serde_json::{Value, json};
 
@@ -118,28 +118,6 @@ fn marks_page(courses: &[(&str, &[(&str, &str)])]) -> Value {
     json!({"records": records, "semester_id": "AP2", "update_time": 1})
 }
 
-fn general_outing(records: Vec<Value>) -> Value {
-    json!({"student": null, "notice": "", "records": records,
-        "out_hours": [], "in_hours": [], "place_max_length": 0, "purpose_max_length": 0,
-        "max_days_ahead": 0, "max_days_away": 0, "update_time": 1})
-}
-
-fn weekend_outing(records: Vec<Value>) -> Value {
-    json!({"student": null, "notice": "", "records": records,
-        "places": [], "time_slots": [], "purpose_max_length": 0, "max_days_ahead": 0,
-        "weekdays": [], "update_time": 1})
-}
-
-fn general(day: i32, to: i32, status: &str, place: &str) -> Value {
-    json!({"serial": "1", "place": place, "purpose": "home", "from_date": iso(day), "from_time": "09:00 AM",
-        "to_date": iso(to), "to_time": "06:00 PM", "status": status, "pass_id": "", "cancel_id": ""})
-}
-
-fn weekend(day: i32, status: &str, place: &str) -> Value {
-    json!({"serial": "1", "hostel_block": "", "room_number": "", "place": place, "purpose": "",
-        "time_slot": "", "date": iso(day), "status": status, "pass_id": "", "cancel_id": ""})
-}
-
 fn grades_with_totals(courses: &[(&str, &str, &str)]) -> Value {
     let courses: Vec<Value> = courses
         .iter()
@@ -186,18 +164,6 @@ fn exam_days(days: &[Option<i32>]) -> Value {
         .collect();
     json!({"exams": [{"exam_type": "CAT1", "records": records}], "semester_id": "AP2", "update_time": 1})
 }
-
-const HOSTEL_DAY: [(&str, &str); 9] = [
-    ("06:27:00", "MH2-FACE-OUT-3"),
-    ("07:27:00", "MH2-FACE-IN-4"),
-    ("09:55:00", "MH2-FACE-OUT-3"),
-    ("10:48:00", "CB-214-FACE"),
-    ("10:58:00", "MH2-FACE-IN-4"),
-    ("13:37:00", "MH2-FACE-OUT-3"),
-    ("14:14:00", "MH2-FACE-IN-4"),
-    ("17:37:00", "MH2-FACE-OUT-3"),
-    ("19:1", "MH2-FACE-IN-4"),
-];
 
 struct Fixture {
     files: RefCell<HashMap<String, Value>>,
@@ -252,23 +218,6 @@ impl Fixture {
         );
     }
 
-    fn punches(&self, day: i32, list: &[(&str, &str)]) {
-        self.punches_at(day, i64::from(day + 1) * 86_400, list);
-    }
-
-    fn punches_at(&self, day: i32, update_time: i64, list: &[(&str, &str)]) {
-        let records: Vec<Value> = list
-            .iter()
-            .map(|&(time, venue)| {
-                json!({"serial": "1", "punch_date": "", "punch_time": time, "venue": venue})
-            })
-            .collect();
-        self.shared(
-            &format!("biometric/{day}.json"),
-            &json!({"records": records, "requested_date": "", "update_time": update_time}),
-        );
-    }
-
     fn calendar_ending_after_today(&self) -> i32 {
         let today = self.today;
         self.page(
@@ -279,28 +228,6 @@ impl Fixture {
             ),
         );
         today
-    }
-
-    fn biometric_map(&self) -> HashMap<i32, BiometricDay> {
-        let files = self.files.borrow();
-        let prefix = format!("{PAGES}/biometric/");
-        let mut out = HashMap::new();
-        for (path, value) in files.iter() {
-            if let Some(day) = path
-                .strip_prefix(&prefix)
-                .and_then(|rest| rest.strip_suffix(".json"))
-                .and_then(|s| s.parse::<i32>().ok())
-                && let Ok(data) = serde_json::from_value::<BiometricData>(value.clone())
-            {
-                out.insert(day, BiometricDay::new(day, &data));
-            }
-        }
-        out
-    }
-
-    fn missing_days(&self) -> Vec<i32> {
-        let cal: Option<AcademicCalendarData> = self.read(&format!("{PAGES}/AP2/{CALENDAR}"));
-        missing_biometric_days(cal.as_ref(), self.today, &self.biometric_map())
     }
 
     fn cached_wrapped(&self) -> Option<WrappedReport> {
@@ -348,11 +275,6 @@ impl Fixture {
         let marks = self
             .read::<MarksData>(&format!("{PAGES}/{semester_id}/marks.json"))
             .map(|d| Marks::new(d, &HashMap::new()));
-        let general_outing: Option<GeneralOutingData> =
-            self.read(&format!("{PAGES}/outing_general.json"));
-        let weekend_outing: Option<WeekendOutingData> =
-            self.read(&format!("{PAGES}/outing_weekend.json"));
-        let biometric_days = self.biometric_map();
         build(&WrappedInputs {
             semester_id,
             semester_name,
@@ -368,9 +290,6 @@ impl Fixture {
             previous_attendance: previous_attendance.as_ref(),
             exams: exams.as_ref(),
             marks: marks.as_ref(),
-            general_outing: general_outing.as_ref(),
-            weekend_outing: weekend_outing.as_ref(),
-            biometric_days: &biometric_days,
         })
     }
 
@@ -384,7 +303,7 @@ fn kinds(by_kind: &[WrappedKindCount]) -> Vec<(&str, i32)> {
 }
 
 fn t(report: &WrappedReport, grades: bool) -> WrappedTitle {
-    title(&traits(report), grades, true)
+    title(&traits(report), grades)
 }
 
 fn titles(tape: &WrappedMixtape) -> Vec<&str> {
@@ -405,7 +324,6 @@ fn calendar_gates_and_opening_facts() {
     // No instructional days or missing calendar: none.
     fixture.page(CALENDAR, &calendar([], &[(d0(), "Holiday")]));
     assert_eq!(fixture.cached_wrapped(), None);
-    assert!(fixture.missing_days().is_empty());
     fixture.remove(&format!("{PAGES}/AP2/{CALENDAR}"));
     assert_eq!(fixture.cached_wrapped(), None);
 
@@ -1701,263 +1619,6 @@ fn previous_semester_attendance_and_gpa_changes() {
 }
 
 #[test]
-fn outings_window_clipping_cutoff_and_biometric_override() {
-    let fixture = Fixture::new();
-    let (d, end) = (d0(), d0() + 70);
-
-    // Status filter + window bounds.
-    fixture.shared(
-        "outing_general.json",
-        &general_outing(vec![
-            general(d - 1, d + 1, "Accepted", "Home"),
-            general(d + 10, d + 11, "Waiting for approval", "Home"),
-            general(d + 20, d + 22, "Accepted", "Vijayawada"),
-        ]),
-    );
-    fixture.shared(
-        "outing_weekend.json",
-        &weekend_outing(vec![
-            weekend(end, "Accepted", "Guntur"),
-            weekend(end + 1, "Accepted", "Guntur"),
-            weekend(d + 5, "Rejected", "Guntur"),
-        ]),
-    );
-    let o = fixture.report().outings.unwrap();
-    assert_eq!(
-        (o.leaves, o.weekends, o.longest_leave_days, o.days_away),
-        (1, 1, Some(3), 3)
-    );
-
-    // Days away and the longest leave both clip to the window end: the
-    // part of a leave past the semester's end is not this semester's.
-    fixture.shared("outing_weekend.json", &weekend_outing(vec![]));
-    fixture.shared(
-        "outing_general.json",
-        &general_outing(vec![general(end - 1, end + 5, "Accepted", "Home")]),
-    );
-    let clip = fixture.report().outings.unwrap();
-    assert_eq!(
-        (
-            clip.days_away,
-            clip.longest_leave_days,
-            clip.longest_stay_days,
-            clip.top_place.as_deref()
-        ),
-        (2, Some(2), end - 1 - d, Some("Home"))
-    );
-
-    // Biometric punches override leave days; a cached day with 0 punches stays away.
-    fixture.shared(
-        "outing_general.json",
-        &general_outing(vec![general(d + 10, d + 18, "Accepted", "Home")]),
-    );
-    let raw = fixture.report().outings.unwrap();
-    assert_eq!(
-        (raw.days_away, raw.longest_leave_days, raw.longest_stay_days),
-        (9, Some(9), 70 - 18)
-    );
-    for day in [11, 12, 16, 17] {
-        fixture.punches(d + day, &[("21:00:00", "MH2-FACE-IN-1")]);
-    }
-    fixture.punches(d + 14, &[]);
-    let bio = fixture.report().outings.unwrap();
-    assert_eq!(
-        (
-            bio.leaves,
-            bio.days_away,
-            bio.longest_leave_days,
-            bio.longest_stay_days
-        ),
-        (1, 3, Some(3), 55)
-    );
-
-    // Future outings stop at yesterday; all-future returns None.
-    let ahead = Fixture::new();
-    let today = ahead.calendar_ending_after_today();
-    ahead.shared(
-        "outing_general.json",
-        &general_outing(vec![general(today + 1, today + 3, "Accepted", "Home")]),
-    );
-    assert_eq!(ahead.report().outings, None);
-    ahead.shared(
-        "outing_general.json",
-        &general_outing(vec![
-            general(today - 10, today - 8, "Accepted", "Home"),
-            general(today - 1, today + 6, "Accepted", "Vijayawada"),
-            general(today + 5, today + 7, "Accepted", "Guntur"),
-        ]),
-    );
-    ahead.shared(
-        "outing_weekend.json",
-        &weekend_outing(vec![
-            weekend(today - 3, "Accepted", "Guntur"),
-            weekend(today, "Accepted", "Guntur"),
-            weekend(today + 2, "Accepted", "Guntur"),
-        ]),
-    );
-    let cut = ahead.report().outings.unwrap();
-    assert_eq!(
-        (
-            cut.leaves,
-            cut.weekends,
-            cut.days_away,
-            cut.longest_leave_days,
-            cut.longest_stay_days,
-            cut.top_place.as_deref()
-        ),
-        (2, 1, 4, Some(3), 30, Some("Home"))
-    );
-}
-
-#[test]
-fn campus_missing_days_hostel_and_moves() {
-    // Class punch venue parser.
-    let read = |venue: &str| class_punch(venue).map(|p| (p.block, p.room, p.floor));
-    assert_eq!(read("CB-214-FACE"), Some(("CB".into(), "214".into(), 2)));
-    assert_eq!(read("AB1-G05-FACE"), Some(("AB1".into(), "G05".into(), 0)));
-    assert_eq!(read("AB1-GF-(101)"), Some(("AB1".into(), "101".into(), 0)));
-    assert_eq!(read("AB2-105-FACE").map(|p| p.2), Some(1));
-    for venue in [
-        "MH2-FACE-IN-7",
-        "MH2-IN-3-(358)",
-        "MH2-OUT-2-(342)",
-        "AB1-FACE-OUT-1",
-        "LIB-FACE",
-        "Enrollment-Device-1",
-        "",
-    ] {
-        assert_eq!(read(venue), None, "{venue}");
-    }
-
-    // Complete vs incomplete biometric cache (missing_days + campus earliest/latest).
-    let fixture = Fixture::new();
-    let d = d0();
-    fixture.page(CALENDAR, &calendar(d..d + 3, &[]));
-    fixture.punches(
-        d,
-        &[
-            ("07:12:00", "MH2-FACE-OUT-1"),
-            ("21:48:00", "MH2-FACE-IN-1"),
-            ("08:00:00", "AB1-FACE-OUT-1"),
-        ],
-    );
-    fixture.punches_at(
-        d + 1,
-        i64::from(d + 1) * 86_400 - 19_800 + 12 * 3600,
-        &[("08:30:00", "MH2-FACE-IN-1"), ("16:00:00", "MH2-FACE-IN-1")],
-    );
-    assert_eq!(fixture.missing_days(), [d + 1, d + 2]);
-    let campus = fixture.report().campus.unwrap();
-    assert_eq!(
-        (
-            campus.days_cached,
-            campus.days_total,
-            campus.days_on_campus,
-            campus.earliest_entry.as_deref(),
-            campus.latest_return.as_deref()
-        ),
-        (1, 3, 1, Some("7:12 AM"), Some("9:48 PM"))
-    );
-
-    // Hosteller day starts at hostel OUT, counts out-time and naps.
-    let hostel = Fixture::new();
-    for day in [d, d + 1, d + 2, d + 3, d + 8] {
-        let mut list = HOSTEL_DAY.to_vec();
-        if day == d + 1 || day == d + 8 {
-            list.push(("14:30:00", "CB-214-FACE"));
-        }
-        hostel.punches(day, &list);
-    }
-    let rep = hostel.report();
-    assert_eq!(
-        rep.campus.unwrap().earliest_entry.as_deref(),
-        Some("6:27 AM")
-    );
-    let h = rep.hostel.unwrap();
-    assert_eq!(
-        (
-            h.days,
-            h.out_tenths,
-            h.naps,
-            h.nap_weekday,
-            h.out_by_half_hour.len()
-        ),
-        (5, 41, 2, Some(1), 36)
-    );
-    assert!(h.out_by_half_hour[8] && h.out_by_half_hour[1]);
-    assert!(!h.out_by_half_hour[0] && !h.out_by_half_hour[30]);
-
-    // Hostel ignores IN before any OUT; day scholar gets hostel=None + moves=Some.
-    let in_first = Fixture::new();
-    for day in d..d + 5 {
-        in_first.punches(
-            day,
-            &[
-                ("07:00:00", "MH2-FACE-IN-4"),
-                ("08:00:00", "MH2-FACE-OUT-3"),
-                ("09:00:00", "MH2-FACE-IN-4"),
-                ("09:30:00", "LIB-FACE"),
-            ],
-        );
-    }
-    let h2 = in_first.report().hostel.unwrap();
-    assert_eq!((h2.days, h2.out_tenths, h2.naps), (5, 10, 0));
-
-    let scholar = Fixture::new();
-    for day in d..d + 5 {
-        scholar.punches(
-            day,
-            &[("09:00:00", "CB-214-FACE"), ("11:00:00", "AB1-G05-FACE")],
-        );
-    }
-    let srep = scholar.report();
-    assert!(srep.hostel.is_none() && srep.moves.is_some());
-
-    // Moves: counts floors, rooms, hops, cross-block climbs from ground, and needs >=5 days.
-    let moves = Fixture::new();
-    moves.punches(
-        d,
-        &[
-            ("12:00:00", "AB1-G05-FACE"),
-            ("09:00:00", "CB-214-FACE"),
-            ("08:00:00", "MH2-FACE-OUT-3"),
-            ("14:00:00", "AB1-301-FACE"),
-            ("10:00:00", "CB-105-FACE"),
-        ],
-    );
-    for day in d + 1..d + 4 {
-        moves.punches(day, &[("09:00:00", "CB-214-FACE")]);
-    }
-    // 4 class-punch days + 1 hostel-only day -> under 5 days -> None.
-    moves.punches(d + 4, &[("09:00:00", "MH2-FACE-IN-4")]);
-    assert_eq!(moves.report().moves, None);
-
-    moves.punches(d + 4, &[("09:00:00", "CB-214-FACE")]);
-    let m = moves.report().moves.unwrap();
-    assert_eq!(
-        (m.floors, m.rooms, m.most_hops, m.most_hops_day),
-        (13, 4, 1, d)
-    );
-    let blocks: Vec<(&str, i32)> = m
-        .blocks
-        .iter()
-        .map(|b| (b.block.as_str(), b.rooms))
-        .collect();
-    assert_eq!(blocks, [("AB1", 2), ("CB", 2)]);
-
-    // Moving to another block climbs from that block's ground floor (1 + 3 = 4, not 2).
-    let cross = Fixture::new();
-    cross.punches(
-        d,
-        &[("09:00:00", "CB-105-FACE"), ("10:00:00", "AB1-301-FACE")],
-    );
-    for day in d + 1..d + 5 {
-        cross.punches(day, &[("09:00:00", "CB-G05-FACE")]);
-    }
-    assert_eq!(cross.report().moves.unwrap().floors, 4);
-}
-
-#[test]
 fn on_duty_counts_tie_and_threshold() {
     let fixture = Fixture::new();
     fixture.page(
@@ -2344,13 +2005,8 @@ fn traps_count_missing_punch_absences() {
         &format!("{ATTENDANCE_DETAIL}/CSE1001.theory.json"),
         &trapped(&[d + 4]),
     );
-    fixture.punches(d, &[("07:50:00", "CB-214-FACE")]);
-    fixture.punches(d + 1, &[("10:00:00", "CB-214-FACE")]);
     let traps = fixture.report().traps.unwrap();
-    assert_eq!(
-        (traps.trapped, traps.absences, traps.checked, traps.punched),
-        (4, 5, 2, 1)
-    );
+    assert_eq!((traps.trapped, traps.absences), (4, 5));
     assert_eq!(
         traps.by_course,
         [WrappedCourse {
@@ -2516,30 +2172,20 @@ fn title_scoring_and_visibility_flags() {
         assert_eq!(t(report, show_grades), expected);
     }
 
-    // Hostel-only titles skipped when show_hostel is false.
-    let hosteller = WrappedReport {
-        outings: Some(WrappedOutings {
-            leaves: 6,
-            weekends: 4,
-            ..Default::default()
-        }),
+    // A regular attender earns Regular, then the fallback.
+    let regular = WrappedReport {
         attendance: Some(WrappedAttendance {
             percent: 91,
             ..Default::default()
         }),
         ..Default::default()
     };
-    let earned = traits(&hosteller);
+    let earned = traits(&regular);
     assert_eq!(
         earned.iter().map(|t| t.title).collect::<Vec<_>>(),
-        [
-            WrappedTitle::Explorer,
-            WrappedTitle::Regular,
-            WrappedTitle::SteadyCruiser
-        ]
+        [WrappedTitle::Regular, WrappedTitle::SteadyCruiser]
     );
-    assert_eq!(title(&earned, true, true), WrappedTitle::Explorer);
-    assert_eq!(title(&earned, true, false), WrappedTitle::Regular);
+    assert_eq!(title(&earned, true), WrappedTitle::Regular);
 }
 
 fn rich_report() -> WrappedReport {
@@ -2568,10 +2214,6 @@ fn rich_report() -> WrappedReport {
             classes: 100,
             ..Default::default()
         }),
-        hostel: Some(WrappedHostel {
-            naps: 6,
-            ..Default::default()
-        }),
         crunch: Some(WrappedCrunch {
             papers: 5,
             most_in_a_day: 2,
@@ -2591,13 +2233,11 @@ fn rich_report() -> WrappedReport {
                 title: WrappedTitle::Topper,
                 score: 69,
                 grades: true,
-                hostel: false,
             },
             WrappedTrait {
                 title: WrappedTitle::Regular,
                 score: 45,
                 grades: false,
-                hostel: false,
             },
         ],
         ..Default::default()
@@ -2608,8 +2248,8 @@ fn rich_report() -> WrappedReport {
 fn mixtape_selection_visibility_determinism_and_edge_cases() {
     let report = rich_report();
 
-    // Full hosteller: 5 unique tracks, duration sum matches total_secs.
-    let with = mixtape(&report, "22BCE0001", true, true).unwrap();
+    // Rich report: 5 unique tracks, duration sum matches total_secs.
+    let with = mixtape(&report, "22BCE0001", true).unwrap();
     let numbers: Vec<i32> = with.tracks.iter().map(|t| t.number).collect();
     assert_eq!(numbers, [1, 2, 3, 4, 5]);
     let t = titles(&with);
@@ -2622,7 +2262,7 @@ fn mixtape_selection_visibility_determinism_and_edge_cases() {
             "All-Time S-Grade Run"
         )
     );
-    assert!(["Lab Rat Anthem", "Hostel Nap Interlude"].contains(&t[2]));
+    assert_eq!(t[2], "Lab Rat Anthem");
     assert_eq!(
         with.tracks.iter().map(|t| t.duration_secs).sum::<i32>(),
         with.total_secs
@@ -2646,7 +2286,7 @@ fn mixtape_selection_visibility_determinism_and_edge_cases() {
     assert!(["Nine-Pointer Tape", "S-Grade Sessions"].contains(&with.album_title.as_str()));
 
     // Hiding grades swaps out Results tracks and grade metadata.
-    let no_grades = mixtape(&report, "22BCE0001", false, true).unwrap();
+    let no_grades = mixtape(&report, "22BCE0001", false).unwrap();
     assert_ne!(with, no_grades);
     assert!(
         no_grades
@@ -2654,14 +2294,9 @@ fn mixtape_selection_visibility_determinism_and_edge_cases() {
             .iter()
             .all(|tr| tr.slot != WrappedTrackSlot::Results)
     );
-    assert!(["Lab Rat Anthem", "Hostel Nap Interlude"].contains(&titles(&no_grades)[4]));
+    assert_eq!(titles(&no_grades)[4], "FALL '26 Credits Roll");
     assert_eq!(no_grades.genre, "75% Debar-Line Punk");
     assert!(["Clockwork Sem", "Daily Check-In EP"].contains(&no_grades.album_title.as_str()));
-
-    // Hiding hostel omits hostel tracks and genre.
-    let no_hostel = mixtape(&report, "22BCE0001", true, false).unwrap();
-    assert!(!titles(&no_hostel).contains(&"Hostel Nap Interlude"));
-    assert_ne!(no_hostel.genre, "Hostel-Nap Dream Pop");
 
     // Deterministic and tie-break scoped to near-ties only.
     let mut tie_report = report.clone();
@@ -2674,11 +2309,11 @@ fn mixtape_selection_visibility_determinism_and_edge_cases() {
         ..Default::default()
     });
     assert_eq!(
-        mixtape(&tie_report, "22BCE0001", true, true),
-        mixtape(&tie_report, "22BCE0001", true, true)
+        mixtape(&tie_report, "22BCE0001", true),
+        mixtape(&tie_report, "22BCE0001", true)
     );
     for regno in ["", "A", "22BCE0001", "23BCE7777", "24MIS0420", "zz"] {
-        let tape = mixtape(&tie_report, regno, true, true).unwrap();
+        let tape = mixtape(&tie_report, regno, true).unwrap();
         assert_eq!(tape.tracks[1].title, "Negotiating With 75%", "{regno}");
         assert_eq!(
             tape.cover_seed,
@@ -2689,7 +2324,7 @@ fn mixtape_selection_visibility_determinism_and_edge_cases() {
         );
     }
 
-    // Sparse day scholar without biometric or grades fills slots via borrowing.
+    // Sparse report without grades fills slots via borrowing.
     let sparse = WrappedReport {
         semester_name: "Fall Semester 2026-27".into(),
         first_day: records::epoch_day("2026-07-14").unwrap(),
@@ -2724,7 +2359,7 @@ fn mixtape_selection_visibility_determinism_and_edge_cases() {
         }),
         ..Default::default()
     };
-    let sparse_tape = mixtape(&sparse, "", false, true).unwrap();
+    let sparse_tape = mixtape(&sparse, "", false).unwrap();
     assert_eq!(
         titles(&sparse_tape),
         [
@@ -2762,7 +2397,7 @@ fn mixtape_selection_visibility_determinism_and_edge_cases() {
         }),
         ..Default::default()
     };
-    let dip_tape = mixtape(&dip, "22BCE0001", true, true).unwrap();
+    let dip_tape = mixtape(&dip, "22BCE0001", true).unwrap();
     let dip_titles = titles(&dip_tape);
     assert_eq!(dip_titles.len(), 5);
     for expected in [
@@ -2784,7 +2419,7 @@ fn mixtape_selection_visibility_determinism_and_edge_cases() {
         holidays: 20,
         ..Default::default()
     };
-    assert_eq!(mixtape(&empty, "", true, true), None);
+    assert_eq!(mixtape(&empty, "", true), None);
 }
 
 #[test]
@@ -2825,24 +2460,6 @@ fn duration_encoders_short_names_and_guesses() {
             "9:03".into(),
             "5:07".into(),
             "2:17".into()
-        )
-    );
-    assert_eq!(
-        (
-            dur_clock("7:05 AM"),
-            dur_clock("12:00 PM"),
-            dur_clock("11:59 PM"),
-            dur_clock(""),
-            minute_of("12:30 AM"),
-            minute_of("9:48 PM")
-        ),
-        (
-            Some(7 * 60 + 5),
-            Some(12 * 60),
-            Some(11 * 60 + 59),
-            None,
-            Some(30),
-            Some(21 * 60 + 48)
         )
     );
     assert_eq!(
@@ -2925,10 +2542,6 @@ fn shard78_regressions() {
     assert_eq!(assessment_kind("Exp2"), "lab experiments");
     assert_eq!(assessment_kind("Lab Report"), "lab experiments");
 
-    // A lowercase hostel gate is not a class punch.
-    assert!(class_punch("mh2-in-358").is_none());
-    assert!(class_punch("CB-214-FACE").is_some());
-
     // FFCS gaps: a long class overlapping a short one leaves only the
     // wait after the long class ends (12:00 -> 12:30, before lunch).
     let slot = |start: i32, end: i32, block: &str| ClassSlot {
@@ -3003,12 +2616,6 @@ fn shard78_round2_regressions() {
     };
     let (cgpa, earned) = cumulative(&history, |_| true);
     assert_eq!((cgpa, earned), (Some(10.0), 4.0));
-
-    // Drifted clock minutes wrap into the day; no campus slide
-    // without a positive class-day total.
-    assert_eq!(clock(-30), "11:30 PM");
-    assert_eq!(clock(25 * 60), "1:00 AM");
-    assert!(campus(&[], -3).is_none());
 }
 
 #[test]
@@ -3094,7 +2701,7 @@ fn shard42_regressions() {
         }),
         ..Default::default()
     };
-    let tape = mixtape(&report, "", false, true).unwrap();
+    let tape = mixtape(&report, "", false).unwrap();
     assert!(
         tape.tracks
             .iter()
@@ -3285,19 +2892,7 @@ fn shard78_round4_regressions() {
 
 #[test]
 fn shard42_round4_regressions() {
-    // A leave past the window end, split by a punch near the end: the
-    // trip is picked inside the window (8 days), not as the post-window
-    // run clipped to its 2-day tail.
     let fixture = Fixture::new();
-    let d = d0();
-    fixture.shared(
-        "outing_general.json",
-        &general_outing(vec![general(d + 60, d + 90, "Accepted", "Home")]),
-    );
-    fixture.punches(d + 68, &[("21:00:00", "MH2-FACE-IN-1")]);
-    let o = fixture.report().outings.unwrap();
-    assert_eq!((o.days_away, o.longest_leave_days), (8, Some(8)));
-
     // A drifted scored/max is a percent of 100, not 2147483647.
     fixture.page(
         "marks.json",
@@ -3395,25 +2990,6 @@ fn shard42_round4_regressions() {
     assert_eq!(degree.by_distribution[0].credits, f64::MAX);
     assert_eq!(credits(f64::MAX), format!("{:e}", f64::MAX));
     assert_eq!(credits(f64::INFINITY), "—");
-
-    // A drifted venue floor saturates the moves total, never wraps it.
-    let days: Vec<BiometricDay> = (0..5)
-        .map(|day| BiometricDay {
-            day,
-            updated_at: 0,
-            complete: true,
-            punches: vec![Punch {
-                minute: Some(540),
-                time: String::new(),
-                kind: PunchKind::Other,
-                place: "CB".into(),
-                venue: "CB-214-2000000000F".into(),
-            }],
-            entries: 0,
-            exits: 0,
-        })
-        .collect();
-    assert_eq!(moves(&days).unwrap().floors, i32::MAX);
 }
 
 #[test]
@@ -3458,11 +3034,6 @@ fn shard83_regressions() {
         fixture.report().exams.and_then(|e| e.top_venue).as_deref(),
         Some("AB1-101")
     );
-
-    // Lowercase class venues parse, and the block is one identity.
-    let read = |venue: &str| class_punch(venue).map(|p| (p.block, p.room, p.floor));
-    assert_eq!(read("ab1-g05-face"), Some(("AB1".into(), "g05".into(), 0)));
-    assert_eq!(read("cb-214-face"), Some(("CB".into(), "214".into(), 2)));
 
     // An exact duplicate timetable row is one class, not two.
     let slot = (
@@ -3526,7 +3097,7 @@ fn shard83_round3_regressions() {
     let stale = fixture.report();
     assert_eq!((stale.courses, stale.attendance), (0, None));
 
-    // Another student's grade history and outings lend nothing.
+    // Another student's grade history lends nothing.
     let calendar_data: AcademicCalendarData =
         serde_json::from_value(calendar(d..d + 60, &[(d + 70, "Final Assessment Test")])).unwrap();
     let attendance_data: AttendanceData =
@@ -3564,13 +3135,7 @@ fn shard83_round3_regressions() {
             vec![history_course("CSE1001", "S", 4.0)],
         )],
     };
-    let mut outing_value = general_outing(vec![general(d + 1, d + 2, "Accepted", "Home")]);
-    outing_value["student"] = json!({"registration_number": "OTHER", "name": "",
-        "application_no": "", "gender": "", "hostel_block": "", "room_number": "",
-        "parent_contact_number": ""});
-    let outing_data: GeneralOutingData = serde_json::from_value(outing_value).unwrap();
     let histories: HashMap<String, Vec<AttendedClass>> = HashMap::new();
-    let biometric_days: HashMap<i32, BiometricDay> = HashMap::new();
     let build_for = |regno: &str| {
         build(&WrappedInputs {
             semester_id: "AP2",
@@ -3587,16 +3152,13 @@ fn shard83_round3_regressions() {
             previous_attendance: None,
             exams: None,
             marks: None,
-            general_outing: Some(&outing_data),
-            weekend_outing: None,
-            biometric_days: &biometric_days,
         })
         .unwrap()
     };
     let mine = build_for("MINE");
-    assert_eq!((mine.grades, mine.cgpa, mine.outings), (None, None, None));
+    assert_eq!((mine.grades, mine.cgpa), (None, None));
     let theirs = build_for("OTHER");
-    assert!(theirs.cgpa.is_some() && theirs.outings.is_some());
+    assert!(theirs.cgpa.is_some());
 
     // While this semester is not in the history, the previous
     // session is not a future one.
@@ -3654,73 +3216,4 @@ fn shard83_round3_regressions() {
     );
     assert!(ffcs(&[slot(0, i32::MAX)]).is_none());
     assert!(ffcs(&[slot(-60, 60)]).is_none());
-
-    // One pass id is one trip, and a weekend outing day breaks the
-    // longest stay on campus.
-    let fixture = Fixture::new();
-    let mut leave = general(d + 10, d + 12, "Accepted", "Home");
-    leave["pass_id"] = json!("P1");
-    fixture.shared(
-        "outing_general.json",
-        &general_outing(vec![leave.clone(), leave]),
-    );
-    let mut weekend_day = weekend(d + 30, "Accepted", "Guntur");
-    weekend_day["pass_id"] = json!("W1");
-    fixture.shared(
-        "outing_weekend.json",
-        &weekend_outing(vec![weekend_day.clone(), weekend_day]),
-    );
-    let o = fixture.report().outings.unwrap();
-    assert_eq!(
-        (o.leaves, o.weekends, o.days_away, o.longest_stay_days),
-        (1, 1, 3, 40)
-    );
-
-    // No cached biometric day is no campus data, not zero days on it.
-    assert!(campus(&[], 10).is_none());
-    let cached = [BiometricDay {
-        day: d,
-        updated_at: 0,
-        complete: true,
-        punches: Vec::new(),
-        entries: 0,
-        exits: 0,
-    }];
-    assert_eq!(campus(&cached, 10).unwrap().days_on_campus, 0);
-
-    // The hops track names no block pair it cannot know was hopped
-    // between, and floors are "up", not "climbed".
-    let report = WrappedReport {
-        moves: Some(WrappedMoves {
-            floors: 200,
-            rooms: 3,
-            most_hops: 5,
-            most_hops_day: d,
-            blocks: vec![
-                WrappedBlock {
-                    block: "AB1".into(),
-                    rooms: 2,
-                },
-                WrappedBlock {
-                    block: "CB".into(),
-                    rooms: 1,
-                },
-            ],
-        }),
-        ..Default::default()
-    };
-    let rule = |id: &str| {
-        use super::mixtape::RULES as MIXTAPE_RULES;
-        MIXTAPE_RULES.iter().find(|rule| rule.id == id).unwrap()
-    };
-    assert_eq!(
-        (rule("ca_hops").track)(&report).unwrap().0,
-        "Block-Hopping Tempo"
-    );
-    assert!(
-        (rule("ca_stairs").track)(&report)
-            .unwrap()
-            .1
-            .contains("floors up")
-    );
 }

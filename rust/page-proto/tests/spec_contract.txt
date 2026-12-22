@@ -8,7 +8,6 @@ grades - grades.json
 academic_calendar - calendar.json
 grade_details course_id grade_details
 grade_history - grade_history.json
-biometric date biometric
 profile - profile.json
 mentor - mentor.json
 general_outing - outing_general.json

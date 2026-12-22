@@ -1,11 +1,7 @@
-//! Home "Now" surface, live notifications, widget outings and Android Assistant ask types.
+//! Home "Now" surface, live notifications and Android Assistant ask types.
 
 use erp_analytics::exams::ScheduledPaper;
-use erp_analytics::outing::OutingRequest;
 use erp_analytics::records::ClassSlot;
-
-use crate::pages::mess_menu::{Meal, MessTable};
-use crate::policy::settings_rows::MealWindow;
 
 #[expect(
     clippy::large_enum_variant,
@@ -60,23 +56,6 @@ pub struct LiveClass {
     pub advice: Option<ClassAdvice>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
-pub struct MealNow {
-    pub meal: Meal,
-    pub day: i32,
-    pub started: bool,
-    pub windows: Vec<MealWindow>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
-pub enum NowTab {
-    Exams,
-    Meal { meal: Meal },
-    Menu,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct Now {
@@ -88,21 +67,8 @@ pub struct Now {
     /// The Live update's exam paper; None while exam Live updates are off.
     pub exam_now: Option<ExamNow>,
     pub papers_ahead: Option<Vec<NowPaper>>,
-    pub meal: MealNow,
-    pub tab: NowTab,
     pub quiet: Option<String>,
     pub wake_at_ms: Option<i64>,
-}
-
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a few per look, crosses FFI by value"
-)]
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
-pub enum OutingUpdate {
-    Show { key: String, request: OutingRequest },
-    Hide { key: String },
 }
 
 /// Request from Android Assistant app functions.
@@ -120,14 +86,8 @@ pub enum AssistantAsk {
     },
     Marks,
     Grades,
-    Outings,
     Calendar {
         from_days_from_today: i32,
         days: i32,
-    },
-    MessMenu {
-        tables: Vec<MessTable>,
-        name: String,
-        days_from_today: i32,
     },
 }

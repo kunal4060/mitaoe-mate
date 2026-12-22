@@ -10,7 +10,7 @@ use mmate_domain::policy::handover_board::HandoverStatus;
 use mmate_domain::policy::page_state::PageSnapshot;
 use mmate_domain::policy::problem::Problem;
 use mmate_domain::server::{LiveError, ProofConnectivity};
-use mmate_domain::shell::{AutofillStep, OtpEntryView, ShellView};
+use mmate_domain::shell::ShellView;
 
 /// Network transport port: HTTP hops, Convex WebSockets, and account-proof WebSockets.
 #[boltffi::export]
@@ -47,10 +47,9 @@ pub trait SecretPort: Send + Sync {
     fn open(&self, alias: String, sealed: Vec<u8>) -> SecretOpen;
 }
 
-/// OS integration port: browser launch, network capabilities, system trust roots, cleanup hooks.
+/// OS integration port: network capabilities, system trust roots, cleanup hooks.
 #[boltffi::export]
 pub trait SystemPort: Send + Sync {
-    fn open_url(&self, url: String);
     fn connectivity(&self) -> ProofConnectivity;
     fn trust_roots(&self) -> Vec<Vec<u8>>;
     fn on_platform_cleanup(&self, kind: PlatformCleanup);
@@ -79,17 +78,6 @@ pub trait PageListener: Send + Sync {
 pub trait LiveListener: Send + Sync {
     fn on_change(&self);
     fn on_error(&self, error: LiveError);
-}
-
-#[boltffi::export]
-pub trait OtpEntryListener: Send + Sync {
-    fn on_entry(&self, view: OtpEntryView);
-    fn on_autofill(&self, step: AutofillStep);
-}
-
-#[boltffi::export]
-pub trait BiometricProgress: Send + Sync {
-    fn on_progress(&self, done: u32, total: u32);
 }
 
 struct NetPortBridge(Arc<dyn NetPort>);
@@ -169,10 +157,6 @@ impl mmate_core::SecretPort for SecretPortBridge {
 struct SystemPortBridge(Arc<dyn SystemPort>);
 
 impl mmate_core::SystemPort for SystemPortBridge {
-    fn open_url(&self, url: String) {
-        self.0.open_url(url);
-    }
-
     fn connectivity(&self) -> ProofConnectivity {
         self.0.connectivity()
     }
@@ -233,26 +217,6 @@ impl mmate_core::LiveListener for LiveListenerBridge {
     }
 }
 
-struct OtpEntryListenerBridge(Arc<dyn OtpEntryListener>);
-
-impl mmate_core::OtpEntryListener for OtpEntryListenerBridge {
-    fn on_entry(&self, view: OtpEntryView) {
-        self.0.on_entry(view);
-    }
-
-    fn on_autofill(&self, step: AutofillStep) {
-        self.0.on_autofill(step);
-    }
-}
-
-struct BiometricProgressBridge(Arc<dyn BiometricProgress>);
-
-impl mmate_core::BiometricProgress for BiometricProgressBridge {
-    fn on_progress(&self, done: u32, total: u32) {
-        self.0.on_progress(done, total);
-    }
-}
-
 pub(crate) fn net_port(port: Arc<dyn NetPort>) -> Arc<dyn mmate_core::NetPort> {
     Arc::new(NetPortBridge(port))
 }
@@ -285,16 +249,4 @@ pub(crate) fn page_listener(listener: Arc<dyn PageListener>) -> Arc<dyn mmate_co
 
 pub(crate) fn live_listener(listener: Arc<dyn LiveListener>) -> Arc<dyn mmate_core::LiveListener> {
     Arc::new(LiveListenerBridge(listener))
-}
-
-pub(crate) fn otp_entry_listener(
-    listener: Arc<dyn OtpEntryListener>,
-) -> Arc<dyn mmate_core::OtpEntryListener> {
-    Arc::new(OtpEntryListenerBridge(listener))
-}
-
-pub(crate) fn biometric_progress(
-    progress: Arc<dyn BiometricProgress>,
-) -> Arc<dyn mmate_core::BiometricProgress> {
-    Arc::new(BiometricProgressBridge(progress))
 }

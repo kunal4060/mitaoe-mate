@@ -112,7 +112,8 @@ internal fun ErpScreen() {
                             flow(effect.flowName) { flowId ->
                                 id = flowId
                                 controller.flow = flowId
-                                // The web view shares the app's cookie store: a confirmed session is all it needs.
+                                // The web view shares the app's cookie store: a session Rust confirmed
+                                // against ERP (never a credential replay) is all it needs.
                                 val fresh = withContext(Dispatchers.IO) { AppCore.await().webSession(flowId, effect.force) }
                                 Log.info(SRC, "session ready", flowId, mapOf("force" to effect.force.toString()))
                                 dispatch(ErpWebEvent.PrepareSucceeded(effect.requestId, fresh))

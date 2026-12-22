@@ -1276,9 +1276,11 @@ impl SweepStore for CoreSweepStore<'_> {
 impl Core {
     /// Runs one ERP sync sweep in `namespace` over `transport`
     /// (mock today, Phase F session transport later), identity-gated
-    /// exactly like the per-page cache wrappers. Scheduling (when to
-    /// sweep, which term, persisting the report's inbox changes) is
-    /// the caller's — see the module docs' scheduling seam for the
+    /// exactly like the per-page cache wrappers. The report's inbox
+    /// changes are persisted into the clean change inbox
+    /// ([`Core::record_inbox_changes`]) before returning; scheduling
+    /// (when to sweep, which term) is the caller's — see the module
+    /// docs' scheduling seam for the
     /// exact contract; ordering, TTL, generation and failure
     /// isolation are the sweep's. Pass `generation: None` for
     /// scheduled/manual sweeps so the counter floor/reservation
@@ -1290,7 +1292,7 @@ impl Core {
         request: &SweepRequest,
     ) -> Result<SweepReport, CacheIoError> {
         let epoch = self.erp_gate_epoch(namespace)?;
-        Ok(run_sweep(
+        let report = run_sweep(
             &CoreSweepStore {
                 core: self,
                 namespace,
@@ -1298,7 +1300,14 @@ impl Core {
             },
             transport,
             request,
-        ))
+        );
+        // Persist what the sweep found into the clean change inbox.
+        // A refusal here (the identity moved mid-sweep) drops the
+        // entries rather than filing one student's changes under
+        // another; the stored pages stand either way, and the next
+        // sweep re-diffs against them.
+        self.record_inbox_changes(namespace, report.changes.clone());
+        Ok(report)
     }
 }
 

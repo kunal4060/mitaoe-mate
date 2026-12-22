@@ -65,15 +65,15 @@ object TimetableWidget : GlanceAppWidget() {
     }
 
     private suspend fun load(context: Context): Agenda? {
-        // Real-data seam (docs/WIDGETS-REAL-DATA.md): only this load swaps
-        // to the erp_bridge record once it crosses FFI; Agenda/render stay.
+        // `now` and the fetch stamp both read the clean bridge
+        // timetable (envelope under the stored current term).
         val agenda = Widgets.cached(context, "timetable") { c, f ->
             val demo = Widgets.demoData(c, f)
             val at = clockMs()
             val now = c.now(f, at)
             // The fetch stamp is only the age label: its read failing must not
             // sink the agenda `now` already gave (age reads unknown instead).
-            val updatedAtMs = widgetAttempt { c.cachedTimetable(f)?.updatedAt?.let(::widgetUpdatedAtMs) }.getOrNull() ?: 0L
+            val updatedAtMs = widgetAttempt { c.cachedTimetable(f)?.fetchedAtUnix?.toLong()?.let(::widgetUpdatedAtMs) }.getOrNull() ?: 0L
             Log.info("widget", "timetable", f, mapOf("up" to now.classUp::class.simpleName.orEmpty()))
             when (val up = now.classUp) {
                 ClassUp.NoTimetable -> null

@@ -5,17 +5,14 @@ mod bandwidth;
 mod flight;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use futures_lite::future::block_on;
 
-use super::{
-    HISTORY_RETRY_MS, PageFetcher, Schedule, SyncPage, SyncSource, biometric_days,
-    histories_refresh_on, next_after,
-};
+use super::{HISTORY_RETRY_MS, PageFetcher, Schedule, SyncPage, SyncSource, histories_refresh_on};
 use crate::Core;
 use crate::events::Events;
 use crate::runtime::{ManualClock, Runtime};
@@ -45,45 +42,6 @@ fn ap2(page: PageId) -> RunKey {
 }
 
 #[test]
-fn biometric_days_picks_the_newest_incomplete_days_with_today() {
-    let set = |days: &[i32]| days.iter().copied().collect::<HashSet<_>>();
-    assert_eq!(vec![100, 98, 96], biometric_days(100, &set(&[99, 97]), 3));
-    let mut all: Vec<i32> = (87..=99).collect();
-    all.push(100);
-    assert_eq!(vec![100], biometric_days(100, &set(&all), 3));
-    assert_eq!(
-        vec![100, 99, 98, 97, 96, 95, 94],
-        biometric_days(100, &HashSet::new(), 7)
-    );
-    let mut most: Vec<i32> = (88..=99).collect();
-    most.push(86);
-    assert_eq!(vec![100, 87], biometric_days(100, &set(&most), 3));
-    assert_eq!(Vec::<i32>::new(), biometric_days(100, &HashSet::new(), 0));
-}
-
-#[test]
-fn next_after_takes_courses_in_turn() {
-    let ids: Vec<String> = ["a", "b", "c"].map(String::from).into();
-    assert_eq!(Some("a".into()), next_after(&ids, None));
-    assert_eq!(Some("b".into()), next_after(&ids, Some("a")));
-    assert_eq!(Some("a".into()), next_after(&ids, Some("c")));
-    assert_eq!(Some("a".into()), next_after(&ids, Some("gone")));
-    assert_eq!(None, next_after(&[], Some("a")));
-    // A duplicated course part must not trap the rotation on itself.
-    let dup: Vec<String> = ["a", "a", "b", "b", "c"].map(String::from).into();
-    assert_eq!(Some("b".into()), next_after(&dup, Some("a")));
-    assert_eq!(Some("c".into()), next_after(&dup, Some("b")));
-    assert_eq!(Some("a".into()), next_after(&dup, Some("c")));
-    // A non-adjacent duplicate must not starve the ids after it.
-    let spread: Vec<String> = ["a", "b", "a", "c"].map(String::from).into();
-    assert_eq!(Some("b".into()), next_after(&spread, Some("a")));
-    assert_eq!(Some("c".into()), next_after(&spread, Some("b")));
-    assert_eq!(Some("a".into()), next_after(&spread, Some("c")));
-    let same: Vec<String> = ["a", "a"].map(String::from).into();
-    assert_eq!(Some("a".into()), next_after(&same, Some("a")));
-}
-
-#[test]
 fn page_keys_match_page_watch_format() {
     let lab = lab("keys");
     let history = SyncPage::Page(PageId::AttendanceDetail, "CSE1001/TH".into());
@@ -93,55 +51,12 @@ fn page_keys_match_page_watch_format() {
         history.key(&lab.core).to_string()
     );
     assert_eq!(
-        "biometric/20000/null",
-        SyncPage::Page(PageId::Biometric, "20000".into())
-            .key(&lab.core)
-            .to_string()
-    );
-    assert_eq!(
         "attendance//null",
         SyncPage::of(PageId::Attendance).key(&lab.core).to_string()
     );
     assert_eq!(
         "grades/AP1/null",
         SyncPage::Page(PageId::Grades, "AP1".into())
-            .key(&lab.core)
-            .to_string()
-    );
-    assert_eq!(
-        "coursepage//null",
-        SyncPage::of(PageId::CoursePage).key(&lab.core).to_string()
-    );
-    assert_eq!(
-        "coursepage_course/c1//0/null",
-        SyncPage::course_files(&lab.core, "c1")
-            .key(&lab.core)
-            .to_string()
-    );
-    lab.core
-        .settings
-        .set(SettingChange::CalculatedInsights { value: true });
-    assert_eq!(
-        "coursepage_course/c1//1/null",
-        SyncPage::course_files(&lab.core, "c1")
-            .key(&lab.core)
-            .to_string()
-    );
-    assert_eq!(
-        "outing/general/null",
-        SyncPage::Page(PageId::GeneralOuting, "general".into())
-            .key(&lab.core)
-            .to_string()
-    );
-    assert_eq!(
-        "outing/weekend/null",
-        SyncPage::Page(PageId::WeekendOuting, "weekend".into())
-            .key(&lab.core)
-            .to_string()
-    );
-    assert_eq!(
-        "outing/vacation/null",
-        SyncPage::Page(PageId::VacationOuting, "vacation".into())
             .key(&lab.core)
             .to_string()
     );
@@ -186,22 +101,17 @@ enum Answer {
 #[derive(Default)]
 struct FakeState {
     answers: HashMap<String, Answer>,
-    /// Pages that want the OTP until one is accepted.
+    /// Pages ERP answers with an OTP demand.
     otp_pages: HashSet<String>,
     fetched: Vec<String>,
     /// Whether each fetch's flow was unattended when it ran.
     unattended: Vec<bool>,
-    cancelled_otp: u32,
 }
 
 #[derive(Clone)]
 struct Fake {
     state: Arc<Mutex<FakeState>>,
-    accepted: Arc<AtomicBool>,
     events: Arc<Events>,
-    /// OTP asks; each accepts the code when `gives`.
-    asked: Arc<AtomicU32>,
-    gives: bool,
 }
 
 impl Fake {
@@ -223,7 +133,7 @@ impl SyncSource for Fake {
         let id = page.id();
         let mut state = self.state.lock().unwrap();
         state.unattended.push(self.events.is_flow_unattended(&flow));
-        if state.otp_pages.contains(&id) && !self.accepted.load(Ordering::SeqCst) {
+        if state.otp_pages.contains(&id) {
             return futures::future::ready(Err(CoreError::OtpRequired {
                 reason: "otp".into(),
                 issued_at: Some(1),
@@ -248,40 +158,6 @@ impl SyncSource for Fake {
     fn read_semesters(&self, _flow: &str) -> Option<String> {
         Some("AP1".into())
     }
-
-    fn mismatched(&self, _flow: &str) -> Vec<String> {
-        vec!["CSE1001".into()]
-    }
-
-    fn complete_days(&self, _flow: &str, _from: i32, _to: i32) -> HashSet<i32> {
-        HashSet::new()
-    }
-
-    fn course_ids(&self, _flow: &str) -> Vec<String> {
-        vec!["c1".into(), "c2".into()]
-    }
-
-    fn pending_outing(&self, _flow: &str) -> bool {
-        false
-    }
-
-    fn cancel_otp(&self, _flow: String) -> BoxFuture<'static, ()> {
-        self.state.lock().unwrap().cancelled_otp += 1;
-        futures::future::ready(()).boxed()
-    }
-
-    fn otp(
-        &self,
-        _flow: String,
-        _kind: SyncKind,
-        _issued_at: Option<u64>,
-    ) -> BoxFuture<'static, bool> {
-        self.asked.fetch_add(1, Ordering::SeqCst);
-        if self.gives {
-            self.accepted.store(true, Ordering::SeqCst);
-        }
-        futures::future::ready(self.gives).boxed()
-    }
 }
 
 struct Lab {
@@ -298,17 +174,9 @@ fn lab(name: &str) -> Lab {
     let core = Core::for_test(&dir);
     let runtime = Arc::new(Runtime::new(Arc::new(clock.clone())));
     let (events, schedule) = crate::events::wired_on(runtime, core.settings.clone());
-    // One biometric day a run keeps the page lists short.
-    core.settings.set(SettingChange::Tunable {
-        key: TunableKey::SyncBiometricDays,
-        value: Some(1),
-    });
     let fake = Fake {
         state: Arc::default(),
-        accepted: Arc::default(),
         events: events.clone(),
-        asked: Arc::default(),
-        gives: true,
     };
     Lab {
         core: Core {
@@ -323,19 +191,15 @@ fn lab(name: &str) -> Lab {
 }
 
 impl Lab {
-    /// The fake, with the OTP given or not.
-    fn otp(&self, gives: bool) -> Fake {
-        Fake {
-            gives,
-            ..self.fake.clone()
-        }
+    fn source(&self) -> Fake {
+        self.fake.clone()
     }
 
-    fn sync(&self, kind: SyncKind, timeout: Option<u64>, otp: Fake) -> SyncResult {
+    fn sync(&self, kind: SyncKind, timeout: Option<u64>, source: Fake) -> SyncResult {
         block_on(
             self.core
                 .clone()
-                .sync_with("f.sync".into(), kind, timeout, Arc::new(otp)),
+                .sync_with("f.sync".into(), kind, timeout, Arc::new(source)),
         )
     }
 
@@ -344,11 +208,11 @@ impl Lab {
         &self,
         kind: SyncKind,
         timeout: Option<u64>,
-        otp: Fake,
+        source: Fake,
     ) -> std::thread::JoinHandle<SyncResult> {
         let core = self.core.clone();
         std::thread::spawn(move || {
-            block_on(core.sync_with("f.sync".into(), kind, timeout, Arc::new(otp)))
+            block_on(core.sync_with("f.sync".into(), kind, timeout, Arc::new(source)))
         })
     }
 
@@ -362,66 +226,68 @@ impl Lab {
 }
 
 #[test]
-fn background_runs_in_order_with_one_course() {
+fn background_runs_in_order() {
     let lab = lab("order");
     // Fetches start when a lane frees; with several lanes their order is a thread race.
     lab.core.settings.set(SettingChange::Tunable {
         key: TunableKey::FetchLanesMax,
         value: Some(1),
     });
-    let result = lab.sync(SyncKind::Background, None, lab.otp(true));
+    let result = lab.sync(SyncKind::Background, None, lab.source());
     assert_eq!(SyncOutcome::Done, result.outcome);
     let fetched = lab.fake.fetched();
-    assert_eq!(
-        &fetched[..3],
-        ["semesters", "attendance", "history.CSE1001"]
-    );
-    assert!(fetched.contains(&"grades".to_owned()), "{fetched:?}");
-    assert!(fetched.contains(&"course_files".to_owned()), "{fetched:?}");
-    assert!(!fetched.contains(&"profile".to_owned()), "{fetched:?}");
+    // Semesters first; attendance and class histories are not
+    // scheduled (bridge envelope / no history record yet).
+    assert_eq!(fetched.first().map(String::as_str), Some("semesters"));
+    assert!(!fetched.contains(&"attendance".to_owned()), "{fetched:?}");
     assert!(
-        !fetched.contains(&"general_outing".to_owned()),
+        !fetched.iter().any(|id| id.starts_with("history.")),
         "{fetched:?}"
     );
+    // Grades ride the bridge envelope now and are not scheduled
+    // (fetch refuses until the Phase F transport lands).
+    assert!(!fetched.contains(&"grades".to_owned()), "{fetched:?}");
+    assert!(!fetched.contains(&"calendar".to_owned()), "{fetched:?}");
+    assert!(!fetched.contains(&"profile".to_owned()), "{fetched:?}");
     assert_eq!(result.fetched as usize, fetched.len());
-    assert_eq!(Some("c1".into()), lab.core.settings().sync_course);
-    lab.sync(SyncKind::Background, None, lab.otp(true));
-    assert_eq!(Some("c2".into()), lab.core.settings().sync_course);
 }
 
 #[test]
 fn fetch_all_adds_the_rest() {
     let lab = lab("all");
-    let result = lab.sync(SyncKind::FetchAll, None, lab.otp(true));
+    let result = lab.sync(SyncKind::FetchAll, None, lab.source());
     assert_eq!(SyncOutcome::Done, result.outcome);
     let fetched = lab.fake.fetched();
-    for page in [
-        "profile",
-        "course_page",
-        "general_outing",
-        "weekend_outing",
-        "vacation_outing",
-    ] {
-        assert!(fetched.contains(&page.to_owned()), "{page}: {fetched:?}");
-    }
-    assert!(!fetched.contains(&"course_files".to_owned()));
+    // The rest FetchAll adds; profile rides the bridge envelope
+    // now and is not scheduled (its fetch refuses until the
+    // Phase F transport lands).
+    assert!(
+        !fetched.contains(&"grade_history".to_owned()),
+        "{fetched:?}"
+    );
+    assert!(!fetched.contains(&"grades".to_owned()), "{fetched:?}");
+    assert!(!fetched.contains(&"calendar".to_owned()), "{fetched:?}");
+    assert!(!fetched.contains(&"profile".to_owned()), "{fetched:?}");
 }
 
 #[test]
-fn otp_asked_once_for_many_pages() {
-    let lab = lab("otp-once");
+fn otp_on_bridge_pages_never_stops_the_run() {
+    let lab = lab("otp-stop-pages");
     {
         let mut state = lab.fake.state.lock().unwrap();
         for page in ["timetable", "marks", "exams", "calendar"] {
             state.otp_pages.insert(page.into());
         }
     }
-    let result = lab.sync(SyncKind::FetchAll, None, lab.otp(true));
+    // Every page rides the bridge envelope now (calendar was the
+    // last legacy page): none is scheduled, so no OTP demand is
+    // ever met and the run completes on the semester list alone.
+    // (An OTP demand on that list still stops the run:
+    // stop_at_otp_when_the_first_page_needs_it.)
+    let result = lab.sync(SyncKind::FetchAll, None, lab.source());
     assert_eq!(SyncOutcome::Done, result.outcome);
-    assert_eq!(1, lab.fake.asked.load(Ordering::SeqCst));
-    assert_eq!(0, result.failed);
     for page in ["timetable", "marks", "exams", "calendar"] {
-        assert!(lab.fake.fetched().contains(&page.to_owned()), "{page}");
+        assert!(!lab.fake.fetched().contains(&page.to_owned()), "{page}");
     }
 }
 
@@ -429,10 +295,10 @@ fn otp_asked_once_for_many_pages() {
 fn rejected_password_stops_whole_run() {
     let lab = lab("rejected");
     lab.fake
-        .answer("attendance", Answer::Fail(CoreError::InvalidCredentials));
-    let result = lab.sync(SyncKind::Background, None, lab.otp(true));
+        .answer("semesters", Answer::Fail(CoreError::InvalidCredentials));
+    let result = lab.sync(SyncKind::Background, None, lab.source());
     assert_eq!(SyncOutcome::Rejected, result.outcome);
-    assert_eq!(vec!["semesters", "attendance"], lab.fake.fetched());
+    assert_eq!(vec!["semesters"], lab.fake.fetched());
     assert_eq!(
         SyncHealth::Paused {
             reason: PauseReason::PasswordRejected
@@ -442,7 +308,7 @@ fn rejected_password_stops_whole_run() {
 }
 
 #[test]
-fn stop_at_otp_cancels_pending_otp() {
+fn stop_at_otp_when_the_first_page_needs_it() {
     let lab = lab("otp-stop");
     lab.fake
         .state
@@ -450,35 +316,36 @@ fn stop_at_otp_cancels_pending_otp() {
         .unwrap()
         .otp_pages
         .insert("semesters".into());
-    let result = lab.sync(SyncKind::FetchAll, None, lab.otp(false));
+    let result = lab.sync(SyncKind::FetchAll, None, lab.source());
     assert_eq!(SyncOutcome::StoppedAtOtp, result.outcome);
-    assert_eq!(1, lab.fake.asked.load(Ordering::SeqCst));
-    assert_eq!(1, lab.fake.state.lock().unwrap().cancelled_otp);
     assert!(lab.fake.fetched().is_empty());
 }
 
 #[test]
 fn page_timeout_counts_failed_and_continues() {
     let lab = lab("timeout");
-    lab.fake.answer("marks", Answer::Hang);
-    let running = lab.spawn(SyncKind::Background, Some(20_000), lab.otp(true));
+    // Semesters is the one scheduled fetch left (every page rides
+    // the bridge envelope); it is the timeout vehicle now.
+    lab.fake.answer("semesters", Answer::Hang);
+    let running = lab.spawn(SyncKind::Background, Some(20_000), lab.source());
     lab.clock.wait_for_sleepers(1);
     lab.clock.advance(20_000);
     let result = running.join().unwrap();
     assert_eq!(SyncOutcome::Done, result.outcome);
     assert_eq!(1, result.failed);
     assert_eq!(lab.fake.fetched().len() as u32 - 1, result.fetched);
-    assert!(lab.fake.fetched().contains(&"timetable".to_owned()));
+    assert!(lab.fake.fetched().contains(&"semesters".to_owned()));
+    assert!(!lab.fake.fetched().contains(&"attendance".to_owned()));
 }
 
 #[test]
 fn background_never_prompts() {
     let lab = lab("unattended");
-    lab.sync(SyncKind::Background, None, lab.otp(true));
+    lab.sync(SyncKind::Background, None, lab.source());
     let seen = std::mem::take(&mut lab.fake.state.lock().unwrap().unattended);
     assert!(!seen.is_empty() && seen.iter().all(|u| *u), "{seen:?}");
     assert!(!lab.core.events.is_flow_unattended("f.sync"));
-    lab.sync(SyncKind::FetchAll, None, lab.otp(true));
+    lab.sync(SyncKind::FetchAll, None, lab.source());
     let seen = std::mem::take(&mut lab.fake.state.lock().unwrap().unattended);
     assert!(seen.iter().all(|u| !*u), "{seen:?}");
 }
@@ -486,19 +353,19 @@ fn background_never_prompts() {
 #[test]
 fn sign_out_mid_sync_cancels() {
     let lab = lab("sign-out");
-    lab.fake.answer("attendance", Answer::Hang);
-    let running = lab.spawn(SyncKind::FetchAll, None, lab.otp(true));
-    lab.wait_running(&lab.core.run_key(PageId::Attendance, ""));
+    lab.fake.answer("semesters", Answer::Hang);
+    let running = lab.spawn(SyncKind::FetchAll, None, lab.source());
+    lab.wait_running(&SyncPage::Semesters.key(&lab.core));
     lab.core.schedule.cancel_all();
     let result = running.join().unwrap();
     assert_eq!(SyncOutcome::Cancelled, result.outcome);
-    assert_eq!(1, result.fetched);
+    assert_eq!(result.fetched, 0, "{result:?}");
 }
 
 #[test]
 fn sync_joins_in_flight_page_fetch_without_second_request() {
     let lab = lab("join-flight");
-    let att_key = lab.core.run_key(PageId::Attendance, "");
+    let att_key = SyncPage::Semesters.key(&lab.core);
     let (release, hold) = async_channel::bounded::<()>(1);
     let held = lab.core.schedule.flight.start(
         att_key.clone(),
@@ -510,15 +377,15 @@ fn sync_joins_in_flight_page_fetch_without_second_request() {
         },
     );
     let joined = lab.core.schedule.flight.watch_joined(&att_key);
-    let running = lab.spawn(SyncKind::Background, None, lab.otp(true));
+    let running = lab.spawn(SyncKind::Background, None, lab.source());
     block_on(joined.recv()).unwrap();
     release.close();
     block_on(held.result).unwrap();
     let result = running.join().unwrap();
     assert_eq!(SyncOutcome::Done, result.outcome);
     assert!(
-        !lab.fake.fetched().contains(&"attendance".to_owned()),
-        "sync should have joined the in-flight attendance fetch: {:?}",
+        !lab.fake.fetched().contains(&"semesters".to_owned()),
+        "sync should have joined the in-flight semesters fetch: {:?}",
         lab.fake.fetched()
     );
 }
@@ -536,11 +403,11 @@ fn fetch_all_second_caller_joins_running_one_and_shows_it() {
     let (entered_tx, entered_rx) = async_channel::bounded(1);
     let (release_tx, release_rx) = async_channel::bounded(1);
     lab.fake
-        .answer("attendance", Answer::Gate(entered_tx, release_rx));
+        .answer("semesters", Answer::Gate(entered_tx, release_rx));
     let joined = lab.core.schedule.flight.watch_joined(&RunKey::FetchAll);
-    let first = lab.spawn(SyncKind::FetchAll, None, lab.otp(true));
+    let first = lab.spawn(SyncKind::FetchAll, None, lab.source());
     block_on(entered_rx.recv()).unwrap();
-    let second = lab.spawn(SyncKind::FetchAll, None, lab.otp(true));
+    let second = lab.spawn(SyncKind::FetchAll, None, lab.source());
     block_on(joined.recv()).unwrap();
     assert!(running());
     release_tx.close();
@@ -553,7 +420,7 @@ fn fetch_all_second_caller_joins_running_one_and_shows_it() {
         lab.fake
             .fetched()
             .iter()
-            .filter(|p| p.as_str() == "attendance")
+            .filter(|p| p.as_str() == "semesters")
             .count(),
         1
     );
@@ -663,7 +530,7 @@ fn background_done_clears_a_pause() {
     lab.core.change_sync_health("f", |_| SyncHealth::Paused {
         reason: PauseReason::NoCode,
     });
-    lab.sync(SyncKind::Background, None, lab.otp(true));
+    lab.sync(SyncKind::Background, None, lab.source());
     assert_eq!(SyncHealth::OK, lab.core.sync_health());
 }
 
@@ -679,22 +546,20 @@ fn fetch_all_over_the_core_runs_on_one_lane() {
     let result = block_on(core.clone().sync("f".into(), SyncKind::FetchAll, None));
     assert_eq!(result.outcome, SyncOutcome::Done);
     let asked = erp.asked();
-    for page in [
-        "semesters",
-        "attendance",
-        "timetable",
-        "marks",
-        "exam_schedule",
-    ] {
-        assert_eq!(
-            asked.iter().filter(|a| *a == page).count(),
-            1,
-            "{page}: {asked:?}"
-        );
+    assert_eq!(
+        asked.iter().filter(|a| *a == "semesters").count(),
+        1,
+        "{asked:?}"
+    );
+    // Attendance/marks/calendar/profile ride the bridge envelope
+    // and are not scheduled; class histories have no bridge record yet.
+    for page in ["attendance", "marks", "calendar", "profile"] {
+        assert!(!asked.contains(&page.to_owned()), "{page}: {asked:?}");
     }
-    assert!(asked.iter().any(|a| a.starts_with("full_attendance:")));
-    // Pages without a snapshot fail alone; the rest arrived.
-    assert!(result.fetched >= 6 && result.failed > 0, "{result:?}");
+    assert!(!asked.iter().any(|a| a.starts_with("full_attendance:")));
+    // Only the semester list is scheduled now (every page rides
+    // the bridge envelope); it arrived and nothing failed.
+    assert_eq!((result.fetched, result.failed), (1, 0), "{result:?}");
 }
 
 #[test]

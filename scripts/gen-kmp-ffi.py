@@ -433,16 +433,22 @@ def common_runtime(text: str) -> str:
     native_buffer = "    private fun nativeBuffer(bytes: ByteArray)"
     start = index_of(text, native_buffer)
     text = text[:start] + text[index_of(text, "    private fun elementCount", start) :]
-    text = replace(text, "nativeBuffer(bytes)", "RecordBuffer(bytes)", 2)
-    text = replace(
-        text, f"read: ({BYTE_BUFFER}, Int) -> T", "read: (RecordBuffer, Int) -> T", 1
-    )
-    text = replace(
-        text,
-        f"write: (T, {BYTE_BUFFER}, Int) -> Unit",
-        "write: (T, RecordBuffer, Int) -> Unit",
-        1,
-    )
+    # The record-list helpers are emitted only while a direct-vector record
+    # list crosses the FFI (a `Vec<MealWindow>` did, until the legacy mess
+    # drop); without one there is no nativeBuffer call left to rewrite.
+    if "fun <T> readRecordList(" in text:
+        text = replace(text, "nativeBuffer(bytes)", "RecordBuffer(bytes)", 2)
+        text = replace(
+            text, f"read: ({BYTE_BUFFER}, Int) -> T", "read: (RecordBuffer, Int) -> T", 1
+        )
+        text = replace(
+            text,
+            f"write: (T, {BYTE_BUFFER}, Int) -> Unit",
+            "write: (T, RecordBuffer, Int) -> Unit",
+            1,
+        )
+    elif "nativeBuffer(bytes)" in text:
+        raise GenError("nativeBuffer(bytes) outside the record-list helpers")
 
     text = replace(text, "java.lang.Float.intBitsToFloat(", "Float.fromBits(", 1)
     text = replace(text, "java.lang.Double.longBitsToDouble(", "Double.fromBits(", 1)

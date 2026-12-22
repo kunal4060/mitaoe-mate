@@ -10,17 +10,18 @@ import androidx.compose.ui.graphics.ImageBitmap
  * ([REAL_ERP_LOGIN_ENABLED] is false, so no credential field renders and
  * nothing here is ever called), and auto-captcha stays uncalibrated
  * ([AUTO_CAPTCHA_CALIBRATED] is false: no labelled ERP captcha sample has
- * been captured, so no auto-filled answer may be used — the FFI layer
- * hands `erp-client` a solver that always declines, and
- * [FfiLoginFlowGateway] maps any auto outcome to manual regardless).
- * [FfiLoginFlowGateway] implements [LoginFlowGateway] over the Rust
- * `ErpLoginFlow` FFI exports (`rust/mmate-ffi/src/login.rs`); the shell
- * passes it in, and the closed gate keeps the whole form unreachable.
- * The gate may flip only after the legacy ERP path in mmate-core is
- * replaced and adopts this flow's session, the attempt-gate budget is
- * persisted across process death, and the manual flow is verified
- * against the real ERP with a consented account (see
- * CaptchaChallenge.kt).
+ * been captured, so no auto-filled answer may be used — the core's
+ * solver declines, and [FfiLoginFlowGateway] maps any auto outcome to
+ * manual regardless). [FfiLoginFlowGateway] implements
+ * [LoginFlowGateway] over the core session owner's login exports
+ * (`rust/mmate-ffi/src/account.rs` — `fetchLoginChallenge` /
+ * `refreshLoginCaptcha` / `submitLogin`), which hold the pending
+ * session, install and save it on success, and persist the attempt
+ * gate; the standalone `ErpLoginFlow` exports are no longer used by
+ * Kotlin. The shell passes the gateway in, and the closed gate keeps
+ * the whole form unreachable. The gate may flip only after the manual
+ * flow is verified against the real ERP with a consented account and
+ * the remaining conditions in CaptchaChallenge.kt are met.
  *
  * The controller below mirrors the Rust policy on the UI side as defence in
  * depth, so the guarantees hold even if a future gateway misbehaves:
@@ -97,21 +98,22 @@ data class CaptchaChallengeUi(
     val outcome: CaptchaChallengeOutcome,
 )
 
-/** Why a login operation failed, at the granularity the UI's next step
- * needs. Mirrors the FFI `LoginFailureKind`; no variant carries ERP
- * wording or anything the student typed. */
+/** Why a login operation failed, at the granularity the core's thrown
+ * `CoreError` actually expresses (see [FfiLoginFlowGateway]): offline,
+ * wrong credentials, ERP unavailable, no pending challenge, and
+ * everything else — captcha-wrong, gate cooldown/lockout,
+ * attempt-in-flight, outcome-unknown, layout-changed and
+ * password-expired collapse into [Other] because the core folds them
+ * into `CoreError.Other`. No variant carries ERP wording, a wait
+ * duration, or anything the student typed; telling those apart again
+ * needs structured failure kinds from the core. */
 enum class LoginFailureKind {
     Network,
     InvalidCredentials,
-    CaptchaWrong,
-    CaptchaRequired,
-    PasswordExpired,
-    LockedOut,
-    CoolingDown,
-    AttemptInFlight,
-    OutcomeUnknown,
     ErpUnavailable,
-    LayoutChanged,
+    /** Refused before anything was sent: no pending challenge to
+     * submit/refresh against. The UI returns to the credentials step
+     * for a fresh fetch. */
     InvalidArgument,
     Other,
 }
@@ -126,27 +128,29 @@ sealed interface LoginFetchResult {
     data class Failed(val kind: LoginFailureKind) : LoginFetchResult
 }
 
-/** Result of the one gated submit. [Failed.retryAfterSecs] is set for an
- * ERP-printed lockout wait, [Failed.untilUnix] for a gate cooldown. */
+/** Result of the one gated submit. */
 sealed interface LoginSubmitResult {
     data object Success : LoginSubmitResult
 
-    data class Failed(
-        val kind: LoginFailureKind,
-        val retryAfterSecs: Long? = null,
-        val untilUnix: Long? = null,
-    ) : LoginSubmitResult
+    data class Failed(val kind: LoginFailureKind) : LoginSubmitResult
 }
 
 /**
- * The gateway over the Rust login flow ([FfiLoginFlowGateway]).
- * [fetchChallenge]/[refreshChallenge] get a fresh challenge image (no
- * credential submitted, no budget consumed) and never receive the
- * username or password. [submit] is the one gated login attempt and may
- * be called only from the student's sign-in tap — the gateway passes
- * `userInitiated = true` on that basis, and the Rust attempt gate
- * refuses anything else. No retry exists at any layer; a failed submit
- * needs a fresh challenge and a fresh tap.
+ * The gateway over the core login exports ([FfiLoginFlowGateway]).
+ * The flow is two student taps, mirroring the core pending session:
+ * [fetchChallenge] takes the typed username/password (held by the
+ * core for the submit; no password is sent to the ERP and no attempt
+ * budget is consumed by the fetch) and answers the manual-captcha
+ * challenge — or [LoginFetchResult.AlreadySignedIn], when the core
+ * already installed and saved the session and no captcha is needed.
+ * [refreshChallenge] re-fetches just the image for the pending
+ * challenge. [submit] is the one gated login attempt, with only the
+ * captcha answer the student typed, and may be called only from the
+ * student's sign-in tap; on success the core installs and saves the
+ * session itself. No retry exists at any layer; a failed submit
+ * consumed the pending challenge, so the next attempt is a fresh
+ * [fetchChallenge] and a fresh tap. There is no reset: the core
+ * attempt gate's budget/cooldown deliberately survive every fetch.
  *
  * Public (with the result types its signatures expose): [LoginScreen]
  * is the module's public entry point for the shell, so its gateway
@@ -154,20 +158,14 @@ sealed interface LoginSubmitResult {
  * gates, controller, state — stays internal.
  */
 interface LoginFlowGateway {
-    suspend fun fetchChallenge(): LoginFetchResult
+    suspend fun fetchChallenge(username: String, password: String): LoginFetchResult
 
     suspend fun refreshChallenge(): LoginFetchResult
 
     suspend fun submit(
-        username: String,
-        password: String,
         captchaAnswer: String,
         rememberMe: Boolean,
     ): LoginSubmitResult
-
-    /** Local reset for a genuinely new login session. The Rust attempt
-     * gate's budget/cooldown deliberately survive it. */
-    suspend fun resetForNewLogin()
 }
 
 /** Immutable view of the challenge UI state, for Compose to render. */

@@ -1,6 +1,9 @@
 //! Comparing two copies of a page: one [`Draft`] per thing that changed, plus the
-//! pure change inbox types (`Change`, `ChangeKind`, `ChangeDelta`, `NotificationBatch`,
-//! `ChangeStore`) and pure priming, deduplication and trimming logic.
+//! legacy change types (`Change`, `ChangeKind`, `ChangeDelta`, `NotificationBatch`,
+//! `ChangeStore`) and pure priming, deduplication and trimming logic. Legacy only:
+//! the app's change inbox is the clean sweep-fed one
+//! (`mmate_core::erp_bridge::inbox`, `ErpInboxChange` records); nothing here is
+//! handed to Kotlin any more.
 //!
 //! Each diff ignores what ERP jitters on (spacing, letter case, "15" vs "15.0", "-" for
 //! blank) and a table that comes back empty (ERP failing or between semesters), so the inbox
@@ -11,18 +14,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use page_proto::spec;
 use page_proto::types::{
-    AcademicCalendarData, AttendanceData, CoursePageDetail, ExamScheduleData, ExamScheduleRecord,
-    FullAttendanceData, GeneralOutingData, GradeViewData, MarksData, MarksRecordEach,
-    TimetableData, TimetableSlot, WeekendOutingData,
+    AcademicCalendarData, AttendanceData, ExamScheduleData, ExamScheduleRecord, FullAttendanceData,
+    GradeViewData, MarksData, MarksRecordEach, TimetableData, TimetableSlot,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::grades_plan::grade_points;
 use crate::marks::normalized;
-use crate::outing::time::format_day;
 use crate::records::{
-    Attendance, AttendanceCourse, ClassKind, THRESHOLD, course_key, epoch_day, history_day,
+    Attendance, AttendanceCourse, ClassKind, THRESHOLD, course_key, epoch_day, format_day,
+    history_day,
 };
 
 const ATTENDANCE: &str = spec::ATTENDANCE.file;
@@ -32,13 +34,8 @@ const TIMETABLE: &str = spec::TIMETABLE.file;
 const EXAMS: &str = spec::EXAM_SCHEDULE.file;
 const GRADES: &str = spec::GRADES.file;
 const CALENDAR: &str = spec::ACADEMIC_CALENDAR.file;
-const GENERAL: &str = spec::GENERAL_OUTING.file;
-const WEEKEND: &str = spec::WEEKEND_OUTING.file;
-const VACATION: &str = spec::VACATION_OUTING.file;
-/// A course's lecture plans (`<class>.json`), where its files are listed.
-const PLANS: &str = spec::COURSE_PAGE_DETAIL.file;
 
-/// The semester as `changes.json` spells it for pages kept outside one (outings).
+/// The semester as `changes.json` spells it for a page kept outside one.
 pub const NO_SEMESTER: &str = "-";
 /// The same change again within this window is one change.
 pub const DEDUPE_MS: i64 = 10 * 60 * 1000;
@@ -53,15 +50,12 @@ pub const EXAM_SOON_DAYS: i32 = 7;
 
 /// What a change is about, for the inbox and the per-kind notification switches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum ChangeKind {
     Attendance,
     Marks,
     Timetable,
     Exams,
     Grades,
-    Outing,
-    Files,
     Calendar,
 }
 
@@ -72,29 +66,25 @@ pub fn kind_name(kind: ChangeKind) -> &'static str {
         ChangeKind::Timetable => "timetable",
         ChangeKind::Exams => "exams",
         ChangeKind::Grades => "grades",
-        ChangeKind::Outing => "outing",
-        ChangeKind::Files => "files",
         ChangeKind::Calendar => "calendar",
     }
 }
 
 /// How a [`ChangeDelta`] reads to the student.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum ChangeTone {
     Neutral,
-    /// Good news: attendance up, a mark posted, an outing approved.
+    /// Good news: attendance up, a mark posted.
     Positive,
     /// Worth a look: attendance down but safe, a room or exam moved.
     Warning,
-    /// Bad news: below 75%, a failing grade, an outing rejected.
+    /// Bad news: below 75%, a failing grade.
     Danger,
 }
 
 /// The values a change moved between ("78%" → "73%"), so the inbox draws them without
 /// reading [`Change::body`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct ChangeDelta {
     /// What it was; none when the value is new (a mark posted, an exam scheduled).
     #[serde(default)]
@@ -108,23 +98,22 @@ pub struct ChangeDelta {
 
 /// One change, for the inbox and notifications.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct Change {
     pub id: String,
     pub kind: ChangeKind,
     /// When it was found (ms since 1970).
     pub at_ms: i64,
-    /// What it is about: "Digital Image Processing (Theory)", "General outing".
+    /// What it is about: "Digital Image Processing (Theory)".
     pub title: String,
     /// What happened: "Attendance posted · 2 classes present, now 84%".
     pub body: String,
     /// The attendance course it is about ("CSE4007.theory"), for opening it.
     #[serde(default)]
     pub course_key: Option<String>,
-    /// The semester its page is kept under; none for outings, kept outside any.
+    /// The semester its page is kept under; none when kept outside any.
     #[serde(default, with = "stored_semester")]
     pub semester: Option<String>,
-    /// Bad news the student should act on (below 75%, an outing rejected).
+    /// Bad news the student should act on (below 75%).
     #[serde(default)]
     pub urgent: bool,
     /// The values it moved between; none for changes recorded before deltas, or without one.
@@ -159,7 +148,6 @@ mod stored_semester {
 
 /// Changes selected for background notification and the watermark to persist once posted.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct NotificationBatch {
     pub changes: Vec<Change>,
     pub watermark_ms: i64,
@@ -262,14 +250,16 @@ impl Context {
 /// Persisted change inbox state (`changes.json`).
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChangeStore {
-    /// Newest first.
-    #[serde(default)]
+    /// Newest first. Entries whose kind this build no longer knows (a
+    /// removed page's changes in an older `changes.json`) drop alone,
+    /// not the whole inbox with them.
+    #[serde(default, deserialize_with = "stored_changes")]
     pub changes: Vec<Change>,
     /// Changes found after this were not seen yet.
     #[serde(default)]
     pub seen_ms: i64,
     /// Per kind, when its page was last opened: its changes up to then count as seen.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stored_seen_kinds")]
     pub seen_kinds: BTreeMap<ChangeKind, i64>,
     /// Background sync notification watermark (epoch ms); None on first run (24 h lookback).
     #[serde(default)]
@@ -283,6 +273,32 @@ pub struct ChangeStore {
     /// [`FORMAT`] once the changes read "subject" / "what · detail"; older ones are converted.
     #[serde(default)]
     pub format: u8,
+}
+
+fn stored_changes<'de, D>(d: D) -> Result<Vec<Change>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let items = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value(item).ok())
+        .collect())
+}
+
+fn stored_seen_kinds<'de, D>(d: D) -> Result<BTreeMap<ChangeKind, i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let items = BTreeMap::<String, i64>::deserialize(d)?;
+    Ok(items
+        .into_iter()
+        .filter_map(|(kind, at)| {
+            serde_json::from_value(serde_json::Value::String(kind))
+                .ok()
+                .map(|kind| (kind, at))
+        })
+        .collect())
 }
 
 impl ChangeStore {
@@ -323,13 +339,12 @@ impl ChangeStore {
     }
 }
 
-/// Whether `page` (a file in a semester's pages, or an outing file) is compared.
+/// Whether `page` (a file in a semester's pages) is compared.
 pub fn compared(page: &str) -> bool {
     matches!(
         page,
-        ATTENDANCE | MARKS | TIMETABLE | EXAMS | GRADES | CALENDAR | GENERAL | WEEKEND | VACATION
+        ATTENDANCE | MARKS | TIMETABLE | EXAMS | GRADES | CALENDAR
     ) || page.starts_with(&format!("{ATTENDANCE_DETAIL}/"))
-        || page.starts_with(&format!("{PLANS}/"))
 }
 
 /// A semester as stored: trimmed, with blank and [`NO_SEMESTER`]
@@ -493,12 +508,6 @@ pub fn detect(
         EXAMS => both(old, new).map(|(o, n)| exams(&o, &n, context)),
         GRADES => both(old, new).map(|(o, n)| grades(&o, &n, context)),
         CALENDAR => both(old, new).map(|(o, n)| calendar(&o, &n, context.today)),
-        GENERAL => both(old, new).map(|(o, n)| general_outing("General outing", &o, &n)),
-        VACATION => both(old, new).map(|(o, n)| general_outing("Vacation request", &o, &n)),
-        WEEKEND => both(old, new).map(|(o, n)| weekend_outing(&o, &n)),
-        _ if page.starts_with(&format!("{PLANS}/")) => {
-            both(old, new).map(|(o, n)| files(&o, &n, context))
-        }
         _ => page
             .strip_prefix(&format!("{ATTENDANCE_DETAIL}/"))
             .and_then(|name| name.strip_suffix(".json"))
@@ -1591,208 +1600,6 @@ fn grades(old: &GradeViewData, new: &GradeViewData, context: &Context) -> Vec<Dr
         .collect()
 }
 
-/// "22 Nov" for a `YYYY-MM-DD`, else the text as ERP gave it.
-fn day_label(date: &str) -> String {
-    epoch_day(date).map_or_else(
-        || date.trim().to_string(),
-        |day| format_day(day, "EEE d MMM"),
-    )
-}
-
-/// One outing request identified by its booking id (when ERP gave one on the pass or cancel
-/// button) and its stable content fields — never by `S.No` (`serial`), which shifts whenever a
-/// newer request is prepended to `#BookingRequests`.
-struct OutingRow {
-    booking_id: String,
-    key: String,
-    status: String,
-    about: String,
-}
-
-fn outing_booking_id(pass_id: &str, cancel_id: &str) -> String {
-    let pass = tidy(pass_id);
-    if !pass.is_empty() {
-        pass
-    } else {
-        tidy(cancel_id)
-    }
-}
-
-/// A request ERP decided or changed (pending to accepted, say). New requests are the student's
-/// own and old ones dropping off the list are no news.
-fn outing_status(subject: &str, old: &[OutingRow], now: &[OutingRow]) -> Vec<Draft> {
-    let same_identity = |a: &OutingRow, b: &OutingRow| {
-        if !a.booking_id.is_empty() && !b.booking_id.is_empty() {
-            a.booking_id == b.booking_id
-        } else {
-            a.key == b.key
-        }
-    };
-    let mut old_pool: Vec<Option<&OutingRow>> = old.iter().map(Some).collect();
-
-    // Pass 1: cancel unchanged requests first so row shifts never cross-match statuses.
-    let mut pending: Vec<&OutingRow> = Vec::new();
-    for nr in now {
-        let matched = take_first(&mut old_pool, |or| {
-            same_identity(or, nr) && same_field(&or.status, &nr.status)
-        });
-        if matched.is_none() && posted(&nr.status) {
-            pending.push(nr);
-        }
-    }
-
-    let mut out = Vec::new();
-    for nr in pending {
-        // Pass 2: match by booking id, then by content key.
-        let prev = (!nr.booking_id.is_empty())
-            .then(|| take_first(&mut old_pool, |or| or.booking_id == nr.booking_id))
-            .flatten()
-            .or_else(|| {
-                take_first(&mut old_pool, |or| {
-                    or.key == nr.key && (or.booking_id.is_empty() || nr.booking_id.is_empty())
-                })
-            });
-        let Some(prev) = prev else {
-            continue;
-        };
-        let was = &prev.status;
-        if same_field(was, &nr.status) {
-            continue;
-        }
-        let status = squash(&nr.status);
-        let standing = crate::outing::view::standing(&status);
-        let bad = standing == crate::outing::OutingStanding::Rejected;
-        let tone = match standing {
-            crate::outing::OutingStanding::Approved => ChangeTone::Positive,
-            crate::outing::OutingStanding::Rejected => ChangeTone::Danger,
-            crate::outing::OutingStanding::Pending | crate::outing::OutingStanding::Other => {
-                ChangeTone::Neutral
-            }
-        };
-        let before = posted(was).then(|| squash(was));
-        out.push(
-            draft(ChangeKind::Outing, subject, &status, &nr.about, None)
-                .delta(before, status.clone(), None, tone)
-                .urgent_if(bad),
-        );
-    }
-    out
-}
-
-/// "Vijayawada, Sun 22 Nov"; a blank place or date leaves no
-/// dangling comma ("Accepted · , Sun 22 Nov").
-fn outing_about(place: &str, date: &str) -> String {
-    [place.trim().to_string(), day_label(date)]
-        .into_iter()
-        .filter(|part| posted(part))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// A general outing's or a vacation's (`title`) requests that moved on.
-fn general_outing(title: &str, old: &GeneralOutingData, new: &GeneralOutingData) -> Vec<Draft> {
-    let rows = |data: &GeneralOutingData| -> Vec<OutingRow> {
-        data.records
-            .iter()
-            .map(|r| OutingRow {
-                booking_id: outing_booking_id(&r.pass_id, &r.cancel_id),
-                key: format!(
-                    "{}|{}|{}|{}|{}|{}",
-                    tidy(&r.from_date),
-                    tidy(&r.from_time),
-                    tidy(&r.to_date),
-                    tidy(&r.to_time),
-                    tidy(&r.place),
-                    tidy(&r.purpose)
-                ),
-                status: r.status.clone(),
-                about: outing_about(&r.place, &r.from_date),
-            })
-            .collect()
-    };
-    outing_status(title, &rows(old), &rows(new))
-}
-
-fn weekend_outing(old: &WeekendOutingData, new: &WeekendOutingData) -> Vec<Draft> {
-    let rows = |data: &WeekendOutingData| -> Vec<OutingRow> {
-        data.records
-            .iter()
-            .map(|r| OutingRow {
-                booking_id: outing_booking_id(&r.pass_id, &r.cancel_id),
-                key: format!(
-                    "{}|{}|{}|{}",
-                    tidy(&r.date),
-                    tidy(&r.time_slot),
-                    tidy(&r.place),
-                    tidy(&r.purpose)
-                ),
-                status: r.status.clone(),
-                about: outing_about(&r.place, &r.date),
-            })
-            .collect()
-    };
-    outing_status("Weekend outing", &rows(old), &rows(new))
-}
-
-/// Files the course plan lists now that it did not before (by download path).
-fn files(old: &CoursePageDetail, new: &CoursePageDetail, context: &Context) -> Vec<Draft> {
-    let paths = |d: &CoursePageDetail| -> BTreeSet<String> {
-        d.lectures
-            .iter()
-            .flat_map(|l| l.materials.iter().map(|m| m.path.trim().to_string()))
-            .collect()
-    };
-    let before = paths(old);
-    let mut seen = BTreeSet::new();
-    let added: Vec<String> = new
-        .lectures
-        .iter()
-        .flat_map(|l| {
-            l.materials.iter().map(move |m| {
-                let label = m.label.trim();
-                let topic = l.topic.trim();
-                let shown = if !topic.is_empty() {
-                    topic
-                } else if !label.is_empty() {
-                    label
-                } else {
-                    "File"
-                };
-                (m.path.trim().to_string(), shown.to_string())
-            })
-        })
-        .filter(|(path, _)| !path.is_empty() && !before.contains(path) && seen.insert(path.clone()))
-        .map(|(_, shown)| shown)
-        .collect();
-    if added.is_empty() {
-        return Vec::new();
-    }
-    let class = &new.class;
-    let (what, count) = if added.len() == 1 {
-        ("New file".to_string(), "+1 file".to_string())
-    } else {
-        (
-            format!("{} new files", added.len()),
-            format!("+{} files", added.len()),
-        )
-    };
-    let mut shown: Vec<String> = added.iter().take(3).cloned().collect();
-    if added.len() > 3 {
-        shown.push("…".into());
-    }
-    vec![
-        draft(
-            ChangeKind::Files,
-            &context.name(&class.course_title, &class.course_code),
-            &what,
-            &shown.join(", "),
-            Some(key_of(&class.course_code, &class.course_type)),
-        )
-        .delta(None, count, None, ChangeTone::Positive),
-    ]
-}
-
-/// A day off: a holiday, a vacation, or no classes.
 fn day_off(text: &str) -> bool {
     let text = text.to_lowercase();
     text.contains("holiday") || text.contains("vacation") || text.contains("no instructional")

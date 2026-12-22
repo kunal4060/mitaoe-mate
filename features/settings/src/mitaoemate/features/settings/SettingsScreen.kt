@@ -28,7 +28,6 @@ import com.composables.icons.lucide.Radio
 import com.composables.icons.lucide.Sparkles
 import com.composables.icons.lucide.TriangleAlert
 import com.composables.icons.lucide.Unplug
-import com.composables.icons.lucide.Utensils
 import com.composables.icons.lucide.Wrench
 import kotlinx.coroutines.launch
 import mitaoemate.core.Core
@@ -73,7 +72,7 @@ import mitaoemate.ui.rememberOnResume
 import mitaoemate.ui.shortSemesterName
 
 /** Last cached profile summary per user so Settings renders its header on frame 1 without popping in. */
-private var lastSettingsProfile: Pair<String?, Triple<String, String, String>>? = null
+private var lastSettingsProfile: Pair<String?, Triple<String, String?, String>>? = null
 
 @Composable
 fun SettingsScreen() {
@@ -99,8 +98,11 @@ fun SettingsScreen() {
         produceState(initialProfile, currentUser) {
             val loaded = orNull { Result.success(coreFlow("settings.profile", Core::cachedProfile)) }
             if (loaded != null) {
+                // Clean bridge record: identity + PRN only, no photo
+                // bytes/string — the header keeps its initials/picked
+                // photo, never an ERP photo from this record.
                 val triple = loaded.getOrNull()
-                    ?.let { p -> p.name.ifBlank { null }?.let { Triple(it, p.photo, p.registrationNumber) } }
+                    ?.let { p -> p.name.ifBlank { null }?.let { Triple(it, null, p.prn ?: "") } }
                 if (triple != null) {
                     lastSettingsProfile = currentUser to triple
                     value = triple
@@ -285,22 +287,6 @@ private fun SettingsCustomRow(id: CustomRow) {
             )
         }
         CustomRow.APPEARANCE -> AppearanceGroup()
-        // MITAOE's ERP has no mess module and the only public menu PDF found is dated
-        // 2024-25 (docs/SCREENS.md #30), so say that instead of drawing nothing; the
-        // download-folder row below is why this page itself stays.
-        CustomRow.MESS_TIMINGS -> GroupItem(
-            "Mess menu",
-            "settings.mess_menu",
-            Lucide.Utensils,
-            below = {
-                Text(
-                    "MITAOE's ERP has no mess module. The only public menu PDF found is dated 2024-25, so it isn't shown here as a current menu.",
-                    Modifier.padding(top = 2.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-        )
         CustomRow.DOWNLOAD_FOLDER -> if (caps.downloadFolderPicker) {
             var open by remember { mutableStateOf(false) }
             GroupItem("Download folder", "settings.download_folder", Lucide.FolderDown, Downloads.label(), onClick = { open = true }, trailing = { Chevron() })
@@ -519,21 +505,8 @@ private fun String.erpCopy(): String = replace(legacyErpPossessive, "ERP's")
 
 private fun RowItem.erpCopy(demo: Boolean, developerUnlocked: Boolean): RowItem {
     val detail = when {
-        // The hub summary's first part is the legacy mess-timings claim ("MITAOE timings" /
-        // "Your mess timings"); MITAOE has no mess to time, so keep only its downloads part.
-        tag == "settings.group.mess_downloads" ->
-            "No mess module in ERP" + detail.substringAfter(" · ", "").let { if (it.isEmpty()) "" else " · ${it.erpCopy()}" }
         demo && tag == "settings.calculated_insights" -> "Totals, GPAs, projections, and calculators derived from demo sample data"
         demo && tag == "settings.activity" -> "Demo activity saved on this phone"
-        // No outing live updates in MITAOE Mate (the kind cards exclude Outings):
-        // the switch detail and the hub summary must not claim them. Rust counts
-        // the stored Outings kind, so "Live outings" alone is really paused here
-        // and ", outings" is dropped from a mixed summary.
-        tag == "settings.live_updates" -> "Shows your current and next class and today's exam papers."
-        tag == "settings.group.notifications" -> detail
-            .replace("Live outings", "Live updates paused")
-            .replace(", outings", "")
-            .erpCopy()
         // Defence in depth (Rust gates the summary too): while locked or in
         // release the entry is suppressed above, so never let a summary name it.
         // "Server" and the proxy part name rows this app renders as explicitly

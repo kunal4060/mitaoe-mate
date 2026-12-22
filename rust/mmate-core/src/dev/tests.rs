@@ -48,13 +48,11 @@ async fn clear_session_keeps_the_account() {
     };
     core.write_account(&account, false);
     fs::write(dir.join(SESSION), "{}").unwrap();
-    let mut session = Session::new(account, &core.shared).unwrap();
-    session.begin_otp("pending".into(), 7);
+    let session = Session::new(account, &core.shared).unwrap();
     core.install(session);
 
     core.dev_clear_session("f".into()).await.unwrap();
     assert!(!dir.join(SESSION).exists());
-    assert!(!core.current().unwrap().read().await.is_awaiting_otp());
     assert_eq!(
         core.signed_in_user("f".into()).as_deref(),
         Some("22BCE0001")
@@ -127,7 +125,12 @@ fn saved_attendance_cleared_and_histories_trimmed() {
     let page = dir.join(PAGES).join("AP1");
     fs::write(page.join(ATTENDANCE), r#"{"records":[{"serial":"1","category":"","course_name":"A","course_code":"A","course_type":"ETH","faculty_detail":"","classes_attended":"1","total_classes":"1","attendance_percentage":"100","attendence_fat_cat":"","debar_status":"","course_id":"x"}],"semester_id":"AP1","update_time":1}"#).unwrap();
     assert!(core.dev_clear_attendance("f".into()).unwrap());
-    assert_eq!(core.cached_attendance("f".into()).unwrap().courses.len(), 0);
+    // The cleared legacy file is never served: cached attendance
+    // reads the bridge envelope, absent here.
+    assert!(core.cached_attendance("f".into()).is_none());
+    let cleared: AttendanceData =
+        serde_json::from_slice(&fs::read(page.join(ATTENDANCE)).unwrap()).unwrap();
+    assert!(cleared.records.is_empty());
 
     let record = |serial: &str, date: &str| json!({"serial": serial, "date": date, "slot": "A1", "day_time": "", "status": "Present", "remark": ""});
     let history = json!({

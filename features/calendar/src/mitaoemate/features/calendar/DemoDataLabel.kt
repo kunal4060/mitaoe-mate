@@ -39,7 +39,7 @@ internal fun DemoDataLabel(modifier: Modifier = Modifier) {
     ) {
         Icon(Lucide.Info, null, Modifier.size(18.dp), tint = tone.onSubtle)
         Text(
-            "Demo data — not your ERP data. ERP sync isn't wired yet, so this calendar is fictional.",
+            "Demo data — not your ERP data. These holidays and exams are fictional.",
             style = MaterialTheme.typography.bodySmall,
             color = tone.onSubtle,
         )

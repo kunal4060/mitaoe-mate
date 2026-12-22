@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import mitaoemate.core.LogView
 import mitaoemate.core.Run
-import mitaoemate.data.AppStore
 import mitaoemate.platform.nowMs
 import mitaoemate.platform.readFileBytes
 import mitaoemate.platform.writeFileBytes
@@ -53,7 +52,7 @@ object Inspector {
     /**
      * [read] of the last [max] lines, again (polling every 500 ms on IO) whenever lines are
      * appended or [watch] changes: a derived state that turns on something outside the log
-     * (Activity's OTP wait, on the prompt opening or closing) must not wait for the next line.
+     * must not wait for the next line.
      *
      * Collected before [attach] (a boot prologue that failed before it, a sheet racing
      * start), it waits instead of throwing: the shared run flows would otherwise freeze
@@ -107,13 +106,10 @@ object Inspector {
         }
     }.flowOn(Dispatchers.IO)
 
-    /** The OTP prompt is up: a run waiting on it is waiting, not "not entered". */
-    private fun otpPending(): Boolean = AppStore.view.otp != null
-
     /** Runs in the last [max] lines (and the saved ones when [older]), newest first. */
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun runs(max: Int, older: Boolean): Flow<List<Run>> =
-        tail(max, ::otpPending) { it.runs(startedAt, otpPending(), older) }
+        tail(max) { it.runs(startedAt, older) }
 
     // Kept a minute after the last viewer leaves, so the sheet opens again at once.
     private val shared = CoroutineScope(SupervisorJob() + Dispatchers.Default)

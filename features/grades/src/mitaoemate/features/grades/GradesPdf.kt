@@ -2,73 +2,99 @@ package mitaoemate.features.grades
 
 import mitaoemate.data.AppCore
 import mitaoemate.data.AppStore
+import mitaoemate.data.PdfTable
 import mitaoemate.data.demo
 import mitaoemate.data.username
-import mitaoemate.data.PdfTable
-import mitaoemate.data.Settings
 import mitaoemate.platform.Platform
 
+/**
+ * Results PDF from the bridge record (`ErpResults` via
+ * [GradesRecord]): per-semester summary rows exactly as printed,
+ * plus course rows when the record carries them. No GPA is
+ * recomputed for the export and no planner figure appears —
+ * MITAOE's grade-point/CGPA rules are unverified.
+ */
 internal suspend fun gradesPdf(flow: String): String? {
     // Capture the account before the await: a sign-out/sign-in during
-    // it must not export the previous account's history under the new
+    // it must not export the previous account's results under the new
     // account (or drop/keep the demo label for the wrong one).
     val account = AppStore.view.account
-    // Nobody signed in: a cached history can only be a previous
+    // Nobody signed in: a cached record can only be a previous
     // account's, so there is nothing of the current user's to export.
-    // Trimmed, as everywhere else demo identity is judged: a padded
-    // " DEMO2026 " is still the demo account and must keep its label.
     val owner = account.username?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    // Bridge switch (GradesPage.kt): the legacy cache this reads
-    // is the demo bundle's shape, so only the explicit demo account
-    // exports it; a real account exports nothing until the bridge
-    // record lands, never legacy data under a real name.
-    if (gradesDataSource(account.demo, owner) != GradesDataSource.DemoBundle) return null
-    val h = AppCore.await().cachedGradeHistory(flow) ?: return null
+    val demo = gradesDataSource(account.demo, owner) == GradesDataSource.DemoBundle
+    val data = if (demo) {
+        demoGrades
+    } else {
+        AppCore.await().cachedResults(flow)?.toGradesRecord() ?: return null
+    }
     if (!owner.equals(AppStore.view.account.username?.trim(), ignoreCase = true)) return null
-    // Identity, not standing (as in WrappedCard/DemoDataLabel):
-    // DEMO2026 named before its standing
-    // flips to Demo must still be labelled fictional, and a real
-    // username must never be labelled demo on a stale standing.
-    val demo = owner.equals("DEMO2026", ignoreCase = true)
-    val insights = Settings.current.calculatedInsights
+    if (!data.isPublished) return null
     return Platform.pdf.write(
-        "grade-history",
-        "Grade history",
+        "results",
+        "Results",
         listOfNotNull(
-            "Demo data — not your ERP data; these grades are fictional.".takeIf { demo },
-            listOf(pdfText(h.name, 200), pdfText(h.regNo, 64)).filter { it.isNotEmpty() }.joinToString("  ·  ").ifEmpty { null },
-            // Blank figures are left out, not printed as empty gaps.
+            "Demo data — not your ERP data; these results are fictional.".takeIf { demo },
+            listOfNotNull(data.semester, data.session)
+                .map { pdfText(it, 64) }.filter { it.isNotEmpty() }
+                .joinToString("  ·  ").ifEmpty { null },
             listOfNotNull(
-                pdfText(h.cgpa, 32).takeIf { it.isNotEmpty() }?.let { "CGPA $it" },
-                pdfText(h.creditsEarned, 32).takeIf { it.isNotEmpty() }?.let { earned ->
-                    pdfText(h.creditsRegistered, 32).takeIf { it.isNotEmpty() }?.let { registered ->
-                        "$earned of $registered credits earned"
-                    }
-                },
-                // Count what the tables below actually list, so a
-                // drifted courseCount cannot print "-5 courses" or
-                // disagree with the rows in the same PDF.
-                h.sessions.sumOf { it.courses.size }.let { n -> "$n ${if (n == 1) "course" else "courses"}" },
-            ).joinToString("  ·  "),
+                data.cgpa?.takeIf { it.isFinite() }?.let { "CGPA ${it.toDouble().fixed2()}" },
+                data.sgpa?.takeIf { it.isFinite() }?.let { "SGPA ${it.toDouble().fixed2()}" },
+                data.totalCredits?.takeIf { it.isFinite() }
+                    ?.let { "${it.toDouble().creditsLabel()} credits earned" },
+            ).joinToString("  ·  ").ifEmpty { null },
+            "As printed by ERP.".takeIf { !demo },
         ),
-        // A session with no courses is an empty titled table, not data.
-        h.sessions.filter { it.courses.isNotEmpty() }.map { s ->
-            PdfTable(
-                // A blank label must not leave a leading separator, and
-                // a non-finite or out-of-scale GPA must not print as
-                // "GPA NaN" / "GPA 100.00".
-                listOfNotNull(
-                    // Blank label is "Other", as on screen: an untitled
-                    // table left its courses ungrouped in the export.
-                    pdfText(s.label, 64).ifEmpty { "Other" },
-                    if (insights) s.gpa?.takeIf { it.isFinite() && it in 0.0..10.0 }?.let { "GPA ${it.fixed2()}" } else null,
-                ).joinToString("  ·  "),
-                listOf("CODE", "COURSE", "TYPE", "CREDITS", "GRADE"),
-                listOf(1.3f, 5f, 0.8f, 1f, 0.8f),
-                s.courses.map { c -> listOf(pdfText(c.code, 64), pdfText(c.title, 200), pdfText(c.distribution, 64), c.credits?.takeIf { it.isFinite() && it >= 0.0 }?.creditsLabel().orEmpty(), pdfText(c.grade, 16)) },
-            )
-        },
+        listOfNotNull(
+            data.summaries.takeIf { it.isNotEmpty() }?.let { summaries ->
+                PdfTable(
+                    "Semester results",
+                    listOf("SESSION", "COURSES", "FAILED", "CREDITS", "SGPA", "CGPA"),
+                    listOf(1.4f, 1f, 1f, 1.6f, 1f, 1f),
+                    summaries.map { s ->
+                        listOf(
+                            listOfNotNull(s.session, s.section)
+                                .map { pdfText(it, 64) }.filter { it.isNotEmpty() }
+                                .joinToString(" · "),
+                            s.registeredCourses?.toString().orEmpty(),
+                            s.failedCourses?.toString().orEmpty(),
+                            creditsCell(s),
+                            s.sgpa?.takeIf { it.isFinite() }?.toDouble()?.fixed2().orEmpty(),
+                            s.cgpa?.takeIf { it.isFinite() }?.toDouble()?.fixed2().orEmpty(),
+                        )
+                    },
+                )
+            },
+            data.courses.takeIf { it.isNotEmpty() }?.let { courses ->
+                PdfTable(
+                    "Courses",
+                    listOf("CODE", "COURSE", "CREDITS", "GRADE"),
+                    listOf(1.3f, 5f, 1f, 0.8f),
+                    courses.map { c ->
+                        listOf(
+                            pdfText(c.courseCode, 64),
+                            pdfText(c.courseName.orEmpty(), 200),
+                            c.credits?.takeIf { it.isFinite() }?.toDouble()?.creditsLabel().orEmpty(),
+                            pdfText(c.grade.orEmpty(), 16),
+                        )
+                    },
+                )
+            },
+        ),
     )
+}
+
+private fun creditsCell(summary: GradesSummaryRecord): String {
+    val earned = summary.earnedCredits?.takeIf { it.isFinite() }
+    val registered = summary.registeredCredits?.takeIf { it.isFinite() }
+    return when {
+        earned != null && registered != null ->
+            "${earned.toDouble().creditsLabel()} of ${registered.toDouble().creditsLabel()}"
+        earned != null -> earned.toDouble().creditsLabel()
+        registered != null -> registered.toDouble().creditsLabel()
+        else -> ""
+    }
 }
 
 /**

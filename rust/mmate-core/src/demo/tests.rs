@@ -25,8 +25,8 @@ async fn demo_reads_sample_pages_and_never_calls_erp() {
     fs::create_dir_all(&dir).unwrap();
     let bundle = r#"{"schema":1,"pages":{
         "semesters":{"semesters":[{"id":"AP1","name":"Fall 2026"}],"update_time":1},
-        "biometric?course_id=C1&date=01-Jul-2026":{"course":"C1"},
-        "biometric?date=01-Jul-2026":[],
+        "day_page?course_id=C1&date=01-Jul-2026":{"course":"C1"},
+        "day_page?date=01-Jul-2026":[],
         "full_attendance@AP1?course_id=C1&course_type=Theory":{"records":[]}
     }}"#;
     fs::write(dir.join(FILE), bundle).unwrap();
@@ -52,15 +52,15 @@ async fn demo_reads_sample_pages_and_never_calls_erp() {
     assert_eq!(semesters.items.len(), 1);
     // A page recorded for another day stands in for this one.
     assert!(
-        core.demo_page::<Vec<Value>>("biometric", None, &[("date", "02-Jul-2026")])
+        core.demo_page::<Vec<Value>>("day_page", None, &[("date", "02-Jul-2026")])
             .await
             .is_some_and(|page| page.is_ok())
     );
     // Nor may a page recorded with an identity argument stand in for a
-    // date-only ask (the bundle's biometric page above sorts before the
+    // date-only ask (the bundle's day_page above sorts before the
     // date-only one and would have been served first).
     assert!(
-        core.demo_page::<Value>("biometric", None, &[("date", "03-Jul-2026")])
+        core.demo_page::<Value>("day_page", None, &[("date", "03-Jul-2026")])
             .await
             .is_some_and(|page| page.is_ok_and(|page| page.is_array()))
     );
@@ -89,10 +89,6 @@ async fn demo_reads_sample_pages_and_never_calls_erp() {
     // Not recorded at all, and anything that needs a real session: never ERP.
     assert_eq!(
         core.fetch_profile("demo-profile".into()).await.err(),
-        Some(unavailable())
-    );
-    assert_eq!(
-        core.web_session("demo-web".into(), false).await.err(),
         Some(unavailable())
     );
     core.ensure_fresh_session("demo-fresh".into(), 0)
@@ -170,6 +166,32 @@ async fn embedded_demo_signs_in_fresh_and_every_page_reads() {
     );
     assert!(!bundle.pages.is_empty());
     for name in spec::names() {
+        // The legacy course page and the legacy outing pages are dropped
+        // (MITAOE has no LMS and no general/weekend outing): their specs
+        // stay in page-proto until that module drops them, but the demo
+        // bundle no longer carries pages nothing reads. The legacy
+        // marks page likewise: the bundle carries the clean
+        // `internal_marks` payload instead. The legacy grades,
+        // grade-details and grade-history pages likewise: the
+        // bundle carries the clean `results` payload (per-semester
+        // summaries are the history; no planner, no breakdown). The legacy academic
+        // calendar likewise: the bundle carries the clean `holidays`
+        // payload, and the calendar merges it with the exam schedule
+        // — no instructional-day entries, no invented semester dates.
+        // Class history has no
+        // bridge record yet, so the bundle carries no
+        // `full_attendance` page either.
+        if name.starts_with("course_page_")
+            || name.ends_with("_outing")
+            || name == "marks"
+            || name == "grades"
+            || name == "grade_details"
+            || name == "grade_history"
+            || name == "academic_calendar"
+            || name == "full_attendance"
+        {
+            continue;
+        }
         assert!(
             bundle.pages.keys().any(|key| parts(key).0 == name),
             "assets/demo.json has no {name} page, so the demo account can't show it"
@@ -209,31 +231,186 @@ async fn embedded_demo_signs_in_fresh_and_every_page_reads() {
                         assert_eq!(cached.notices.len(), notices.notices.len());
                         assert_eq!(cached.fetched_at_unix, notices.fetched_at_unix);
                     }
+                    "timetable" => {
+                        let timetable: erp_proto::types::TimetableData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert!(!timetable.slots.is_empty());
+                        assert!(core.demo_page::<Value>("timetable", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        // Sign-in seeded the demo envelope under the
+                        // payload's term and stored that term: the
+                        // watch row reads the same fictional slots.
+                        let cached = core
+                            .cached_timetable("demo-timetable".into())
+                            .expect("seeded demo timetable");
+                        assert_eq!(cached.slots.len(), timetable.slots.len());
+                        assert_eq!(cached.fetched_at_unix, timetable.fetched_at_unix);
+                        assert_eq!(cached.semester, timetable.semester);
+                        assert_eq!(
+                            core.fetch_timetable("demo-timetable-fetch".into())
+                                .await
+                                .unwrap()
+                                .slots
+                                .len(),
+                            timetable.slots.len()
+                        );
+                    }
+                    "exam_schedule" => {
+                        let exams: erp_proto::types::ExamScheduleData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert!(!exams.exams.is_empty());
+                        assert!(core.demo_page::<Value>("exam_schedule", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        // Sign-in seeded the demo envelope under the
+                        // stored current term: the watch row reads
+                        // the same fictional sittings back.
+                        let cached = core
+                            .cached_exams("demo-exams".into())
+                            .expect("seeded demo exams");
+                        assert_eq!(cached.exams.len(), exams.exams.len());
+                        assert_eq!(cached.fetched_at_unix, exams.fetched_at_unix);
+                        assert_eq!(cached.semester, exams.semester);
+                        assert_eq!(cached.regular_count as usize, exams.exams.len());
+                        assert_eq!(
+                            core.fetch_exams("demo-exams-fetch".into())
+                                .await
+                                .unwrap()
+                                .exams
+                                .len(),
+                            exams.exams.len()
+                        );
+                    }
+                    "attendance" => {
+                        let attendance: erp_proto::types::AttendanceData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert!(!attendance.courses.is_empty());
+                        assert!(core.demo_page::<Value>("attendance", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        // Sign-in seeded the demo envelope under the
+                        // stored current term: the watch row reads
+                        // the same fictional rows back, verdicts
+                        // withheld (threshold rule unknown).
+                        let cached = core
+                            .cached_attendance("demo-attendance".into())
+                            .expect("seeded demo attendance");
+                        assert_eq!(cached.courses.len(), attendance.courses.len());
+                        assert_eq!(cached.fetched_at_unix, attendance.fetched_at_unix);
+                        assert_eq!(cached.semester, attendance.semester);
+                        assert!(
+                            cached
+                                .courses
+                                .iter()
+                                .all(|c| c.skippable.is_none() && c.classes_needed.is_none())
+                        );
+                        assert_eq!(
+                            core.fetch_attendance("demo-attendance-fetch".into())
+                                .await
+                                .unwrap()
+                                .courses
+                                .len(),
+                            attendance.courses.len()
+                        );
+                    }
+                    "internal_marks" => {
+                        let marks: erp_proto::types::InternalMarksData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert!(!marks.courses.is_empty());
+                        assert!(core.demo_page::<Value>("internal_marks", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        // Sign-in seeded the demo envelope under the
+                        // stored current term: the watch row reads
+                        // the same fictional marks back.
+                        let cached = core
+                            .cached_marks("demo-marks".into())
+                            .expect("seeded demo marks");
+                        assert_eq!(cached.courses.len(), marks.courses.len());
+                        assert_eq!(cached.fetched_at_unix, marks.fetched_at_unix);
+                        assert_eq!(cached.semester, marks.semester);
+                        assert_eq!(
+                            core.fetch_marks("demo-marks-fetch".into())
+                                .await
+                                .unwrap()
+                                .courses
+                                .len(),
+                            marks.courses.len()
+                        );
+                    }
+                    "results" => {
+                        let results: erp_proto::types::ResultData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert!(!results.summaries.is_empty());
+                        assert!(core.demo_page::<Value>("results", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        // Sign-in seeded the demo envelope under the
+                        // stored current term: the watch row reads
+                        // the same fictional summaries back, printed
+                        // SGPA/CGPA verbatim, display-only.
+                        let cached = core
+                            .cached_results("demo-results".into())
+                            .expect("seeded demo results");
+                        assert_eq!(cached.summaries.len(), results.summaries.len());
+                        assert_eq!(cached.fetched_at_unix, results.fetched_at_unix);
+                        assert_eq!(cached.cgpa, results.cgpa);
+                        assert!(cached.is_published);
+                        assert_eq!(
+                            core.fetch_results("demo-results-fetch".into())
+                                .await
+                                .unwrap()
+                                .summaries
+                                .len(),
+                            results.summaries.len()
+                        );
+                    }
+                    "holidays" => {
+                        let holidays: erp_proto::types::HolidaysData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert!(!holidays.holidays.is_empty());
+                        assert!(core.demo_page::<Value>("holidays", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        // Sign-in seeded the demo envelope: the
+                        // calendar watch row merges the fictional
+                        // holidays with the seeded exam sittings, and
+                        // the demo fetch answers from them (no ERP
+                        // call, no semester dates invented around them).
+                        let cached = core
+                            .cached_calendar("demo-calendar".into())
+                            .expect("seeded demo calendar");
+                        assert_eq!(cached.holiday_count as usize, holidays.holidays.len());
+                        assert!(cached.exam_count > 0);
+                        assert_eq!(
+                            cached.events.len(),
+                            holidays.holidays.len() + cached.exam_count as usize
+                        );
+                        assert_eq!(
+                            core.fetch_calendar("demo-calendar-fetch".into())
+                                .await
+                                .unwrap()
+                                .events
+                                .len(),
+                            cached.events.len()
+                        );
+                    }
+                    "profile" => {
+                        let profile: erp_proto::types::StudentProfile =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert!(!profile.name.is_empty());
+                        assert!(core.demo_page::<Value>("profile", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        // Sign-in seeded the demo envelope: the watch
+                        // row reads the same fictional identity back,
+                        // redacted subset only.
+                        let cached = core
+                            .cached_profile("demo-profile".into())
+                            .expect("seeded demo profile");
+                        assert_eq!(cached.name, profile.name);
+                        assert_eq!(cached.prn, profile.prn);
+                        assert_eq!(cached.fetched_at_unix, profile.fetched_at_unix);
+                        assert_eq!(
+                            core.fetch_profile("demo-profile-fetch".into())
+                                .await
+                                .unwrap()
+                                .name,
+                            profile.name
+                        );
+                    }
                     name => panic!("{key}: no page {name}"),
                 }
             };
         }
-        pages!(
-            SEMESTERS,
-            ATTENDANCE,
-            FULL_ATTENDANCE,
-            TIMETABLE,
-            MARKS,
-            EXAM_SCHEDULE,
-            GRADES,
-            ACADEMIC_CALENDAR,
-            GRADE_DETAILS,
-            GRADE_HISTORY,
-            BIOMETRIC,
-            PROFILE,
-            MENTOR,
-            GENERAL_OUTING,
-            WEEKEND_OUTING,
-            COURSE_PAGE_COURSES,
-            COURSE_PAGE_CLASSES,
-            COURSE_PAGE_DETAIL,
-            VACATION_OUTING,
-        );
+        pages!(SEMESTERS, MENTOR);
     }
     // The app's own readers, end to end: fresh demo lands with a semester
     // picked, and the first screens read non-empty data offline.
@@ -250,11 +427,12 @@ async fn embedded_demo_signs_in_fresh_and_every_page_reads() {
     assert!(!attendance.courses.is_empty());
     let timetable = core.fetch_timetable("demo-timetable".into()).await.unwrap();
     assert!(!timetable.slots.is_empty());
-    let marks = core
-        .fetch_marks("demo-marks".into(), String::new())
-        .await
-        .unwrap();
+    let marks = core.fetch_marks("demo-marks".into()).await.unwrap();
     assert!(!marks.courses.is_empty());
+    let results = core.fetch_results("demo-results".into()).await.unwrap();
+    assert!(!results.summaries.is_empty() && results.is_published);
+    let profile = core.fetch_profile("demo-profile".into()).await.unwrap();
+    assert!(!profile.name.is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -477,8 +655,8 @@ fn keys_encode_delimiters_so_arguments_cannot_collide() {
     );
     // Ordinary bundle keys are unchanged.
     assert_eq!(
-        key("biometric", None, &[("date", "01-Jul-2026")]),
-        "biometric?date=01-Jul-2026"
+        key("day_page", None, &[("date", "01-Jul-2026")]),
+        "day_page?date=01-Jul-2026"
     );
 }
 
@@ -607,6 +785,53 @@ fn persistent_demo_sign_in_reads_back_the_pick_it_saved() {
             user: USERNAME.into()
         }
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn persistent_demo_inbox_is_seeded_clean_and_preview_reads_empty() {
+    // The demo inbox is the clean sweep-fed type, seeded from the
+    // bundle (its notices as new, its printed summary percent)
+    // into the demo namespace only. The RAM preview has no
+    // namespace, so it reads empty and the real count never leaks.
+    let dir = std::env::temp_dir().join(format!("mmate-core-demo-inbox-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let core = Core::for_test(&dir);
+    let account = Account {
+        username: USERNAME.into(),
+        password: PASSWORD.into(),
+        registration_number: Some(USERNAME.into()),
+    };
+    futures_lite::future::block_on(core.open_demo(account, BUNDLE.as_bytes().to_vec())).unwrap();
+    let changes = core.changes("f".into());
+    assert_eq!(changes.len(), 4, "{changes:?}");
+    assert_eq!(core.unseen_changes("f".into()), 4);
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.kind() == mmate_domain::erp_pages::ErpInboxKind::Attendance)
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.kind() == mmate_domain::erp_pages::ErpInboxKind::Notices)
+    );
+    // Sample data never posts notifications.
+    assert!(core.changes_to_notify("f".into()).changes.is_empty());
+    let _ = fs::remove_dir_all(&dir);
+
+    let dir = std::env::temp_dir().join(format!(
+        "mmate-core-demo-inbox-preview-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let core = Core::for_test(&dir);
+    futures_lite::future::block_on(core.open_demo_preview("f", BUNDLE.as_bytes().to_vec()))
+        .unwrap();
+    assert!(core.changes("f".into()).is_empty());
+    assert_eq!(core.unseen_changes("f".into()), 0);
     let _ = fs::remove_dir_all(&dir);
 }
 

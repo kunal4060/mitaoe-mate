@@ -291,11 +291,9 @@ object LiveUpdates {
                 val at = System.currentTimeMillis()
                 val min = 60_000L
                 // The kinds that are on; all of them when every one is off, so the preview still shows something.
-                // Outings excluded as in the settings cards: it has no preview drawing, so a
-                // legacy store with only outings on previewed nothing at all.
                 val settings = AppStore.flow.value.settings
-                val drawable = LiveUpdateKind.entries.filter { it != LiveUpdateKind.OUTINGS }
-                val kinds = drawable.filter { settings.liveUpdateEnabled(it) }.ifEmpty { drawable }
+                val kinds = LiveUpdateKind.entries.filter { settings.liveUpdateEnabled(it) }
+                    .ifEmpty { LiveUpdateKind.entries }
                 fun slot(start: Int, name: String, block: String, room: String, code: String) = ClassSlot(0, start, start + 50, "", name, ClassKind.THEORY, room, block, code, "", null)
                 // Isolated: one kind's posting throw must not hide the other's preview.
                 // A kind not previewed is cancelled, not left: previewing both, then

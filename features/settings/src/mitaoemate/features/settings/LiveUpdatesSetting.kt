@@ -97,9 +97,7 @@ fun LiveUpdateKinds() {
     val haptics = rememberHaptics()
     val s = Settings.current
     val motion = MaterialTheme.motionScheme
-    // Classes and exams only: there are no outing live updates in MITAOE Mate.
-    val kinds = LiveUpdateKind.entries.filter { it != LiveUpdateKind.OUTINGS }
-    if (kinds.isEmpty()) return
+    val kinds = LiveUpdateKind.entries
     AnimatedVisibility(
         s.liveUpdates,
         enter = expandVertically(motion.defaultSpatialSpec(), Alignment.Top) + fadeIn(motion.defaultEffectsSpec()),
@@ -187,5 +185,4 @@ private val LiveUpdateKind.icon: ImageVector
     get() = when (this) {
         LiveUpdateKind.TIMETABLE -> Lucide.CalendarClock
         LiveUpdateKind.EXAMS -> Lucide.GraduationCap
-        else -> Lucide.Bell
     }

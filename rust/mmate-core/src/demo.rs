@@ -2,13 +2,13 @@
 //! with [`USERNAME`] and [`PASSWORD`] asks the ERP (and any server) nothing: it opens the
 //! fictional MITAOE sample pages embedded in the app ([`BUNDLE`], `assets/demo.json`), and
 //! every read page comes from them ([`Core::demo_page`]). Calls that need a real session
-//! (outing writes, downloads, the web view, forwarding) answer [`unavailable`].
+//! (downloads, the web view, forwarding) answer [`unavailable`].
 //!
 //! This build is demo-only and phone-only: there is no backend to download a bundle from
 //! (the old `guides:demo` route and its `backend/guides/demo.json` are not in this repo, and
 //! the local-only stub answers every such call offline), so the bundle ships in the binary.
 //! It is hand-written fictional data in the shape of the pages the app reads — the legacy
-//! read pages plus the ERP-shaped `fees`/`notices` pages — never recorded from a real
+//! read pages plus the ERP-shaped `attendance`/`fees`/`notices`/`timetable`/`exam_schedule`/`holidays`/`internal_marks`/`results`/`profile` pages — never recorded from a real
 //! account. `demo_record.json` recording ([`Core::record_demo`]) stays for debuggable builds.
 
 use std::collections::{BTreeMap, HashMap};
@@ -21,8 +21,15 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 use tracing::{info, warn};
 
-use erp_proto::pagespec::{FEES, NOTICES, Query};
-use erp_proto::types::{FeeStatus, NoticesData};
+use erp_proto::pagespec::{
+    ATTENDANCE, EXAM_SCHEDULE, FEES, HOLIDAYS, INTERNAL_MARKS, NOTICES, PROFILE, Query, RESULTS,
+    TIMETABLE,
+};
+use erp_proto::term::TermKey;
+use erp_proto::types::{
+    AttendanceData, ExamScheduleData, FeeStatus, HolidaysData, InternalMarksData, NoticesData,
+    ResultData, StudentProfile, TimetableData,
+};
 
 use crate::erp_bridge::cache_io::CacheNamespace;
 use crate::{Account, Core, Slot, dev, obs, traced};
@@ -321,8 +328,10 @@ impl Core {
         let pages = raw_bundle.pages.len();
         // The real student's in-flight fetches/watches end here, as they
         // do on exit: one completing inside the preview would write its
-        // real page into the RAM overlay (and its changes into the RAM
-        // inbox), showing real data as the demo's.
+        // real page into the RAM overlay, showing real data as the
+        // demo's. (The change inbox needs no reset: it lives in the
+        // ERP cache namespace, which the preview never reads, so
+        // the count below is the preview's own 0.)
         self.stop_live_watches();
         self.schedule.cancel_all();
         *self
@@ -333,13 +342,6 @@ impl Core {
             bundle: Arc::new(raw_bundle),
             files,
         });
-        // Reset cached ChangeStore so the real student's unseen count never leaks into demo preview.
-        *self
-            .shared
-            .locks
-            .changes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
         self.push_unseen();
         obs::set_regno(Some(USERNAME.into()));
         // Never call `save` or activate shared cookies: disk credentials & real ERP cookies stay untouched.
@@ -385,12 +387,6 @@ impl Core {
         }
         self.stop_live_watches();
         self.schedule.cancel_all();
-        *self
-            .shared
-            .locks
-            .changes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
         self.push_unseen();
         let restored = self.restore_saved().unwrap_or(crate::Signed::Out);
         {
@@ -469,7 +465,7 @@ impl Core {
             self.write(crate::SELECTED, &first.id);
         }
         // Seed the demo namespace's ERP envelopes from the bundle's
-        // fictional fees/notices payloads, so the demo account reads
+        // fictional fees/notices/timetable/exams/holidays/marks/results/profile payloads, so the demo account reads
         // those pages through the same bridge-cache path a real
         // account will (watch row → envelope → record). Explicit
         // demo mode only: the identity gate inside the cache store
@@ -488,8 +484,15 @@ impl Core {
         Ok(SignIn::Done)
     }
 
-    /// Stores the bundle's fictional fees/notices payloads as demo
-    /// ERP cache envelopes (one reserved generation for both).
+    /// Stores the bundle's fictional attendance/fees/notices/timetable/exams/holidays/marks/results/profile payloads
+    /// as demo ERP cache envelopes (one reserved generation for all).
+    /// The timetable and exam schedule are term-scoped: their
+    /// envelopes file under the timetable payload's own
+    /// session/semester labels, which also become the demo
+    /// namespace's stored current term — the watch rows read
+    /// exactly that term, never a legacy semester id parsed apart.
+    /// The exams payload carries no session label of its own, so it
+    /// seeds only when its semester label matches that term.
     /// Best-effort: any failure logs and leaves the page unseeded —
     /// sign-in must not fail over sample data, and the watch then
     /// honestly reads nothing for that page.
@@ -502,7 +505,44 @@ impl Core {
             .pages
             .get(NOTICES.name)
             .and_then(|raw| serde_json::from_str::<NoticesData>(raw.get()).ok());
-        if fees.is_none() && notices.is_none() {
+        let timetable = bundle
+            .pages
+            .get(TIMETABLE.name)
+            .and_then(|raw| serde_json::from_str::<TimetableData>(raw.get()).ok());
+        let exams = bundle
+            .pages
+            .get(EXAM_SCHEDULE.name)
+            .and_then(|raw| serde_json::from_str::<ExamScheduleData>(raw.get()).ok());
+        let marks = bundle
+            .pages
+            .get(INTERNAL_MARKS.name)
+            .and_then(|raw| serde_json::from_str::<InternalMarksData>(raw.get()).ok());
+        let attendance = bundle
+            .pages
+            .get(ATTENDANCE.name)
+            .and_then(|raw| serde_json::from_str::<AttendanceData>(raw.get()).ok());
+        let results = bundle
+            .pages
+            .get(RESULTS.name)
+            .and_then(|raw| serde_json::from_str::<ResultData>(raw.get()).ok());
+        let profile = bundle
+            .pages
+            .get(PROFILE.name)
+            .and_then(|raw| serde_json::from_str::<StudentProfile>(raw.get()).ok());
+        let holidays = bundle
+            .pages
+            .get(HOLIDAYS.name)
+            .and_then(|raw| serde_json::from_str::<HolidaysData>(raw.get()).ok());
+        if fees.is_none()
+            && notices.is_none()
+            && timetable.is_none()
+            && exams.is_none()
+            && marks.is_none()
+            && attendance.is_none()
+            && results.is_none()
+            && profile.is_none()
+            && holidays.is_none()
+        {
             return;
         }
         let generation = match self.erp_cache_reserve_generation(CacheNamespace::Demo) {
@@ -536,11 +576,151 @@ impl Core {
         {
             warn!(%error, "demo notices envelope not seeded");
         }
+        if let Some(profile) = &profile
+            && let Err(error) = self.erp_cache_store(
+                CacheNamespace::Demo,
+                &PROFILE,
+                &Query::NONE,
+                generation,
+                profile.fetched_at_unix,
+                profile,
+            )
+        {
+            warn!(%error, "demo profile envelope not seeded");
+        }
+        // Global page, like fees/notices/profile: with the seeded
+        // exam schedule it feeds the demo calendar's light clean
+        // model — holidays and sittings only, no semester dates.
+        if let Some(holidays) = &holidays
+            && let Err(error) = self.erp_cache_store(
+                CacheNamespace::Demo,
+                &HOLIDAYS,
+                &Query::NONE,
+                generation,
+                holidays.fetched_at_unix,
+                holidays,
+            )
+        {
+            warn!(%error, "demo holidays envelope not seeded");
+        }
+        // Both labels must be present to file a term-scoped
+        // envelope: a term-less timetable payload seeds neither
+        // term-scoped page rather than inventing a term for them.
+        let term = timetable.as_ref().and_then(|timetable| {
+            timetable
+                .session
+                .as_deref()
+                .zip(timetable.semester.as_deref())
+                .and_then(|(session, semester)| TermKey::new(session, semester).ok())
+        });
+        if let Some(timetable) = &timetable {
+            match &term {
+                Some(term) => {
+                    if let Err(error) = self.erp_cache_store(
+                        CacheNamespace::Demo,
+                        &TIMETABLE,
+                        &Query::for_term(term),
+                        generation,
+                        timetable.fetched_at_unix,
+                        timetable,
+                    ) {
+                        warn!(%error, "demo timetable envelope not seeded");
+                    } else if let Err(error) =
+                        self.erp_store_current_term(CacheNamespace::Demo, term)
+                    {
+                        warn!(%error, "demo current term not stored");
+                    }
+                }
+                None => warn!("demo timetable payload has no session/semester term"),
+            }
+        }
+        if let Some(exams) = &exams {
+            match &term {
+                Some(term) if exams.semester.as_deref() == Some(term.semester()) => {
+                    if let Err(error) = self.erp_cache_store(
+                        CacheNamespace::Demo,
+                        &EXAM_SCHEDULE,
+                        &Query::for_term(term),
+                        generation,
+                        exams.fetched_at_unix,
+                        exams,
+                    ) {
+                        warn!(%error, "demo exams envelope not seeded");
+                    }
+                }
+                _ => warn!("demo exams payload has no matching session/semester term"),
+            }
+        }
+        if let Some(marks) = &marks {
+            match &term {
+                Some(term)
+                    if marks.session.as_deref() == Some(term.session())
+                        && marks.semester.as_deref() == Some(term.semester()) =>
+                {
+                    if let Err(error) = self.erp_cache_store(
+                        CacheNamespace::Demo,
+                        &INTERNAL_MARKS,
+                        &Query::for_term(term),
+                        generation,
+                        marks.fetched_at_unix,
+                        marks,
+                    ) {
+                        warn!(%error, "demo marks envelope not seeded");
+                    }
+                }
+                _ => warn!("demo marks payload has no matching session/semester term"),
+            }
+        }
+        if let Some(attendance) = &attendance {
+            match &term {
+                Some(term)
+                    if attendance.session.as_deref() == Some(term.session())
+                        && attendance.semester.as_deref() == Some(term.semester()) =>
+                {
+                    if let Err(error) = self.erp_cache_store(
+                        CacheNamespace::Demo,
+                        &ATTENDANCE,
+                        &Query::for_term(term),
+                        generation,
+                        attendance.fetched_at_unix,
+                        attendance,
+                    ) {
+                        warn!(%error, "demo attendance envelope not seeded");
+                    }
+                }
+                _ => warn!("demo attendance payload has no matching session/semester term"),
+            }
+        }
+        if let Some(results) = &results {
+            match &term {
+                Some(term)
+                    if results.session.as_deref() == Some(term.session())
+                        && results.semester.as_deref() == Some(term.semester()) =>
+                {
+                    if let Err(error) = self.erp_cache_store(
+                        CacheNamespace::Demo,
+                        &RESULTS,
+                        &Query::for_term(term),
+                        generation,
+                        results.fetched_at_unix,
+                        results,
+                    ) {
+                        warn!(%error, "demo results envelope not seeded");
+                    }
+                }
+                _ => warn!("demo results payload has no matching session/semester term"),
+            }
+        }
+        // The demo inbox, seeded from the same bundle payloads
+        // (notices as new, the printed summary percent), into the
+        // demo namespace only; the badge hears the seeded count.
+        self.seed_demo_inbox(notices.as_ref(), attendance.as_ref());
+        self.push_unseen();
     }
 
     /// For the demo account, the page from the sample pages; None for any
     /// other account. A page recorded for another day stands in for this
-    /// one (biometrics), but identity arguments (`course_id`, `class_id`,
+    /// one, but identity arguments (`course_id`, `class_id`,
     /// …) never fall back: the one recorded course's history served under
     /// another course's name is wrong data, not a sample.
     pub(crate) async fn demo_page<T: DeserializeOwned>(

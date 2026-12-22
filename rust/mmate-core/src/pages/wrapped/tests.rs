@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use erp_analytics::records;
 
 use super::*;
-use crate::ATTENDANCE_DETAIL;
+use crate::{ATTENDANCE_DETAIL, PAGES};
 
 /// Monday 2025-07-07, the default calendar's first class day.
 fn d0() -> i32 {
@@ -15,11 +15,6 @@ fn d0() -> i32 {
 
 fn iso(day: i32) -> String {
     page_client::dates::iso_date(i64::from(day))
-}
-
-fn dmy(day: i32) -> String {
-    let iso = iso(day);
-    format!("{}-{}-{}", &iso[8..10], &iso[5..7], &iso[..4])
 }
 
 fn calendar(instructional: impl IntoIterator<Item = i32>, others: &[(i32, &str)]) -> Value {
@@ -43,16 +38,6 @@ fn calendar(instructional: impl IntoIterator<Item = i32>, others: &[(i32, &str)]
     json!({"entries": entries, "semester_id": "AP2", "update_time": 1})
 }
 
-fn course(code: &str, kind: &str, attended: i32, total: i32) -> Value {
-    json!({
-        "serial": "1", "category": "", "course_name": format!("{code} - {code} name - Embedded"),
-        "course_code": "", "course_type": kind, "faculty_detail": "",
-        "classes_attended": attended.to_string(), "total_classes": total.to_string(),
-        "attendance_percentage": "", "attendence_fat_cat": "-", "debar_status": "-",
-        "course_id": format!("AM_{code}"),
-    })
-}
-
 struct Fixture {
     core: Core,
     dir: PathBuf,
@@ -66,7 +51,6 @@ impl Fixture {
         for sub in [
             format!("{PAGES}/AP2/{ATTENDANCE_DETAIL}"),
             format!("{PAGES}/AP1"),
-            format!("{PAGES}/biometric"),
         ] {
             fs::create_dir_all(dir.join(sub)).unwrap();
         }
@@ -113,10 +97,9 @@ fn cached_wrapped_requires_finished_calendar_with_class_days() {
     fixture.page(CALENDAR, &calendar(today - 5..today, &[]));
     assert_eq!(fixture.core.cached_wrapped("f".into()), None);
 
-    // No instructional days or missing calendar file: none, and missing days is empty.
+    // No instructional days or missing calendar file: none.
     fixture.page(CALENDAR, &calendar([], &[(d0(), "Holiday")]));
     assert_eq!(fixture.core.cached_wrapped("f".into()), None);
-    assert!(fixture.core.wrapped_missing_days("f".into()).is_empty());
     let _ = fs::remove_file(fixture.dir.join(format!("{PAGES}/AP2/{CALENDAR}")));
     assert_eq!(fixture.core.cached_wrapped("f".into()), None);
 
@@ -135,155 +118,217 @@ fn cached_wrapped_requires_finished_calendar_with_class_days() {
 #[test]
 fn cached_wrapped_assembles_all_on_disk_pages() {
     let fixture = Fixture::new("assemble");
-    let d = d0();
 
-    fixture.page(
-        ATTENDANCE,
-        &json!({"records": [course("CSE1001", "ETH", 45, 50)], "semester_id": "AP2", "update_time": 1}),
-    );
-    fixture.core.write(
-        &format!("{PAGES}/AP1/{ATTENDANCE}"),
-        &json!({"records": [course("MAT1001", "ETH", 40, 50)], "semester_id": "AP1", "update_time": 1}),
-    );
-    let history_records: Vec<Value> = (0..5)
-        .map(|i| json!({"serial": "1", "date": dmy(d + i), "slot": "A1", "day_time": "MON / 08:00-08:50", "status": "Present", "remark": ""}))
-        .collect();
-    fixture.page(
-        &format!("{ATTENDANCE_DETAIL}/CSE1001.theory.json"),
-        &json!({"records": history_records, "semester_id": "AP2", "update_time": 1, "course_id": "", "course_type": ""}),
-    );
     fixture.page(
         TIMETABLE,
         &json!({"slots": [{"serial": "1", "day": "MON", "slot": "A1", "course_code": "CSE1001", "course_type": "",
             "room_no": "101", "block": "AB1", "start_time": "08:00", "end_time": "08:50", "name": "CSE1001",
             "kind": "Theory", "faculty": "FAC ONE - SCOPE", "credits": "3"}], "courses": [], "semester_id": "AP2", "update_time": 1}),
     );
-    fixture.page(
-        "marks.json",
-        &json!({"records": [{"serial": "1", "coursecode": "CSE1001", "coursetitle": "CSE1001 name",
-            "coursetype": "Embedded Theory", "faculity": "", "slot": "A1",
-            "marks": [{"serial": "1", "markstitle": "QUIZ1", "maxmarks": "50", "weightage": "20",
-                "status": "Present", "scoredmark": "50", "weightagemark": "", "remark": ""}]}],
-            "semester_id": "AP2", "update_time": 1}),
-    );
-    fixture.page(
-        "exam_schedule.json",
-        &json!({"exams": [{"exam_type": "CAT1", "records": [{"serial": "1", "slot": "A1",
-            "course_name": "CSE1001", "course_code": "CSE1001", "course_type": "ETH", "course_id": "",
-            "exam_date": "01-Aug-2025", "exam_session": "FN", "reporting_time": "",
-            "exam_time": "09:30 AM - 11:00 AM", "venue": "AB1-101", "seat_location": "", "seat_no": ""}]}],
-            "semester_id": "AP2", "update_time": 1}),
-    );
-    fixture.page(
-        "grades.json",
-        &json!({"courses": [{"serial": "1", "course_code": "CSE1001", "course_title": "CSE1001",
-            "course_type": "Theory Only", "grading_type": "RG", "grand_total": "95", "grade": "S",
-            "course_id": "AP2_CSE1001"}], "semesters": [], "semester_id": "AP2", "update_time": 1}),
-    );
-    fixture.shared(
-        "grade_history.json",
-        &json!({"student": {"reg_no": "22BCE0001", "name": "", "programme_branch": "", "programme_mode": "",
-            "study_system": "", "gender": "", "year_joined": "", "edu_status": "", "school": "", "campus": ""},
-            "records": [
-                {"serial": "1", "course_code": "MAT1001", "course_title": "MAT1001", "course_type": "TH",
-                    "credits": "4", "grade": "A", "exam_month": "Apr-2025", "result_declared": "",
-                    "course_distribution": "PC", "attempts": []},
-                {"serial": "2", "course_code": "CSE1001", "course_title": "CSE1001", "course_type": "TH",
-                    "credits": "4", "grade": "S", "exam_month": "Nov-2025", "result_declared": "",
-                    "course_distribution": "PC", "attempts": []}
-            ],
-            "cgpa": {"credits_registered": "8", "credits_earned": "8", "cgpa": "9.5",
-                "s_grades": "1", "a_grades": "1", "b_grades": "0", "c_grades": "0", "d_grades": "0",
-                "e_grades": "0", "f_grades": "0", "n_grades": "0"}, "update_time": 1}),
-    );
-    fixture.shared(
-        "outing_general.json",
-        &json!({"student": null, "notice": "", "records": [{"serial": "1", "place": "Home",
-            "purpose": "home", "from_date": iso(d + 10), "from_time": "09:00 AM", "to_date": iso(d + 12),
-            "to_time": "06:00 PM", "status": "Accepted", "pass_id": "", "cancel_id": ""}],
-            "out_hours": [], "in_hours": [], "place_max_length": 0, "purpose_max_length": 0,
-            "max_days_ahead": 0, "max_days_away": 0, "update_time": 1}),
-    );
-    fixture.shared(
-        "outing_weekend.json",
-        &json!({"student": null, "notice": "", "records": [{"serial": "1", "hostel_block": "",
-            "room_number": "", "place": "Guntur", "purpose": "", "time_slot": "",
-            "date": iso(d + 20), "status": "Accepted", "pass_id": "", "cancel_id": ""}],
-            "places": [], "time_slots": [], "purpose_max_length": 0, "max_days_ahead": 0,
-            "weekdays": [], "update_time": 1}),
-    );
-    fixture.shared(
-        &format!("biometric/{d}.json"),
-        &json!({"records": [{"serial": "1", "punch_date": "", "punch_time": "07:12:00",
-            "venue": "MH2-FACE-OUT-1"}], "requested_date": "", "update_time": i64::from(d + 1) * 86_400}),
-    );
+    // Exams, attendance and marks ride the bridge envelope under
+    // the stored current term (fees/notices pattern), not the
+    // legacy page cache: sign the fixture in as a real student and
+    // seed all three.
+    {
+        use crate::erp_bridge::cache_io::CacheNamespace;
+        use erp_proto::pagespec::{
+            ATTENDANCE as ATTENDANCE_SPEC, EXAM_SCHEDULE, INTERNAL_MARKS, Query,
+        };
+        use erp_proto::term::TermKey;
+        use erp_proto::types::{
+            AttendanceCourse, AttendanceData, AttendanceSummary, CourseType, ExamRegistrationKind,
+            ExamScheduleData, ExamSlot, InternalMarkComponent, InternalMarksCourse,
+            InternalMarksData,
+        };
 
+        let account = crate::Account {
+            username: "22BCE0001".into(),
+            password: "pw".into(),
+            registration_number: None,
+        };
+        fixture
+            .core
+            .install(crate::Session::new(account, &fixture.core.shared).unwrap());
+        let term = TermKey::new("2025-26", "Semester 2").unwrap();
+        let generation = fixture
+            .core
+            .erp_cache_reserve_generation(CacheNamespace::Real)
+            .unwrap();
+        let payload = ExamScheduleData {
+            semester: Some("Semester 2".into()),
+            exams: vec![ExamSlot {
+                date: "2025-08-01".into(),
+                slot_label: "09:30 AM - 11:00 AM".into(),
+                start_min: Some(570),
+                end_min: Some(660),
+                course_code: "CSE1001".into(),
+                course_name: Some("CSE1001".into()),
+                semester: Some("Semester 2".into()),
+                registration_kind: ExamRegistrationKind::Regular,
+            }],
+            fetched_at_unix: 1,
+        };
+        fixture
+            .core
+            .erp_cache_store(
+                CacheNamespace::Real,
+                &EXAM_SCHEDULE,
+                &Query::for_term(&term),
+                generation,
+                payload.fetched_at_unix,
+                &payload,
+            )
+            .unwrap();
+        let attendance = AttendanceData {
+            semester: Some("Semester 2".into()),
+            session: Some("2025-26".into()),
+            summary: AttendanceSummary {
+                total: 50,
+                present: 45,
+                absent: 5,
+                od: 0,
+                percent: Some(90.0),
+            },
+            courses: vec![AttendanceCourse {
+                course_code: "CSE1001".into(),
+                course_name: "CSE1001 name".into(),
+                course_type: CourseType::Theory,
+                component: None,
+                faculty_name: None,
+                classes_total: 50,
+                classes_present: 45,
+                classes_absent: 5,
+                classes_od: None,
+                erp_percent: Some(90.0),
+                history: Vec::new(),
+            }],
+            fetched_at_unix: 1,
+        };
+        fixture
+            .core
+            .erp_cache_store(
+                CacheNamespace::Real,
+                &ATTENDANCE_SPEC,
+                &Query::for_term(&term),
+                generation,
+                attendance.fetched_at_unix,
+                &attendance,
+            )
+            .unwrap();
+        let marks = InternalMarksData {
+            semester: Some("Semester 2".into()),
+            session: Some("2025-26".into()),
+            courses: vec![InternalMarksCourse {
+                course_code: "CSE1001".into(),
+                course_name: Some("CSE1001 name".into()),
+                obtained: Some(50.0),
+                components: vec![InternalMarkComponent {
+                    assessment_type: "QUIZ1".into(),
+                    obtained: Some(50.0),
+                    max: Some(50.0),
+                }],
+            }],
+            fetched_at_unix: 1,
+        };
+        fixture
+            .core
+            .erp_cache_store(
+                CacheNamespace::Real,
+                &INTERNAL_MARKS,
+                &Query::for_term(&term),
+                generation,
+                marks.fetched_at_unix,
+                &marks,
+            )
+            .unwrap();
+        fixture
+            .core
+            .erp_store_current_term(CacheNamespace::Real, &term)
+            .unwrap();
+    }
+    // Legacy grades/history caches are never read: Wrapped's
+    // grades/CGPA slides recompute on a grade-point scale
+    // unverified for MITAOE, so they stay out (results are
+    // display-only printed figures).
     let report = fixture.core.cached_wrapped("f".into()).expect("report");
     assert_eq!(
         (report.semester_id.as_str(), report.semester_name.as_str()),
         ("AP2", "Fall Semester 2025-26")
     );
     assert!(report.attendance.is_some());
-    assert!(report.streak.is_some());
-    assert!(report.places.is_some());
+    // No class-history bridge record yet: streak slides stay out
+    // rather than reading the legacy history cache.
+    assert!(report.streak.is_none());
+    // Places derive from taken classes (history): out with streak.
+    assert!(report.places.is_none());
     assert!(report.full_marks.is_some());
     assert!(report.exams.is_some());
-    assert!(report.grades.is_some());
-    assert!(report.cgpa.is_some());
-    assert!(report.previous.is_some());
-    assert!(report.outings.is_some());
-    assert!(report.campus.is_some());
+    assert!(report.grades.is_none());
+    assert!(report.cgpa.is_none());
+    // No clean previous-semester attendance source and no
+    // verified GPA scale: the comparison slide stays out.
+    assert!(report.previous.is_none());
 }
 
 #[test]
-fn wrapped_missing_days_reads_complete_biometric_cache() {
-    let fixture = Fixture::new("missing-days");
-    let d = d0();
-    fixture.page(CALENDAR, &calendar(d..d + 3, &[]));
-    // Complete (fetched next day) vs incomplete (fetched at noon on that day).
-    fixture.shared(
-        &format!("biometric/{d}.json"),
-        &json!({"records": [{"serial": "1", "punch_date": "", "punch_time": "07:12:00",
-            "venue": "MH2-FACE-OUT-1"}], "requested_date": "", "update_time": i64::from(d + 1) * 86_400}),
-    );
-    fixture.shared(
-        &format!("biometric/{}.json", d + 1),
-        &json!({"records": [{"serial": "1", "punch_date": "", "punch_time": "08:30:00",
-            "venue": "MH2-FACE-IN-1"}], "requested_date": "",
-            "update_time": i64::from(d + 1) * 86_400 - 19_800 + 12 * 3600}),
-    );
-    assert_eq!(
-        fixture.core.wrapped_missing_days("f".into()),
-        [d + 1, d + 2]
-    );
-}
-
-#[test]
-fn wrapped_stale_reflects_cached_grades_and_history() {
+fn wrapped_stale_reflects_cached_results() {
     let fixture = Fixture::new("stale");
-    // Nothing cached yet: both grades and history need fetching.
+    // Nothing cached yet: grades (and their history, the same
+    // results envelope) need fetching.
     let stale = fixture.core.wrapped_stale("f".into(), "AP2".into());
     assert!(stale.grades && stale.grade_history);
 
-    // Once grades and grade history are cached and populate the story, neither is stale.
+    // Once the results envelope is cached under the stored
+    // current term, neither flag is stale. The legacy
+    // grades/history files do not count.
     let now = fixture.core.shared.runtime.clock().now_ms() / 1000;
     fixture.page(
         "grades.json",
-        &json!({"courses": [{"serial": "1", "course_code": "CSE1001", "course_title": "CSE1001",
-            "course_type": "Theory Only", "grading_type": "RG", "grand_total": "95", "grade": "S",
-            "course_id": "AP2_CSE1001"}], "semesters": [], "semester_id": "AP2", "update_time": now}),
+        &json!({"courses": [], "semesters": [], "semester_id": "AP2", "update_time": now}),
     );
-    fixture.shared(
-        "grade_history.json",
-        &json!({"student": {"reg_no": "", "name": "", "programme_branch": "", "programme_mode": "",
-            "study_system": "", "gender": "", "year_joined": "", "edu_status": "", "school": "", "campus": ""},
-            "records": [{"serial": "1", "course_code": "CSE1001", "course_title": "CSE1001", "course_type": "TH",
-                "credits": "4", "grade": "S", "exam_month": "Nov-2025", "result_declared": "",
-                "course_distribution": "PC", "attempts": []}],
-            "cgpa": {"credits_registered": "4", "credits_earned": "4", "cgpa": "10",
-                "s_grades": "1", "a_grades": "0", "b_grades": "0", "c_grades": "0", "d_grades": "0",
-                "e_grades": "0", "f_grades": "0", "n_grades": "0"}, "update_time": now}),
-    );
+    assert!(fixture.core.wrapped_stale("f".into(), "AP2".into()).grades);
+    {
+        use crate::erp_bridge::cache_io::CacheNamespace;
+        use erp_proto::pagespec::{Query, RESULTS};
+        use erp_proto::term::TermKey;
+        let account = crate::Account {
+            username: "22BCE0001".into(),
+            password: "x".into(),
+            registration_number: None,
+        };
+        fixture
+            .core
+            .install(crate::Session::new(account, &fixture.core.shared).unwrap());
+        let term = TermKey::new("2025-26", "Semester 2").unwrap();
+        let generation = fixture
+            .core
+            .erp_cache_reserve_generation(CacheNamespace::Real)
+            .unwrap();
+        let results = erp_proto::types::ResultData {
+            semester: Some("Semester 2".into()),
+            session: Some("2025-26".into()),
+            courses: Vec::new(),
+            sgpa: Some(8.5),
+            cgpa: Some(8.5),
+            summaries: Vec::new(),
+            fetched_at_unix: u64::try_from(now).unwrap(),
+        };
+        fixture
+            .core
+            .erp_cache_store(
+                CacheNamespace::Real,
+                &RESULTS,
+                &Query::for_term(&term),
+                generation,
+                results.fetched_at_unix,
+                &results,
+            )
+            .unwrap();
+        fixture
+            .core
+            .erp_store_current_term(CacheNamespace::Real, &term)
+            .unwrap();
+    }
     let fresh = fixture.core.wrapped_stale("f".into(), "AP2".into());
     assert!(!fresh.grades && !fresh.grade_history);
 }

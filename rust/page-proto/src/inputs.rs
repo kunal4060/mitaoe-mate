@@ -129,56 +129,6 @@ impl std::fmt::Debug for OtpCode {
     }
 }
 
-/// A calendar date in the `DD/MM/YYYY` form the biometric endpoint takes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BiometricDate(String);
-
-impl BiometricDate {
-    pub fn parse(raw: &str) -> ErpResult<Self> {
-        let mut parts = raw.split('/');
-        let (Some(day), Some(month), Some(year), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return Err(Self::invalid());
-        };
-        // Digits only: `i64` parsing alone would accept `-1/01/2026`,
-        // `+1/01/2026` and a signed year.
-        let digits = |part: &str, len: usize| {
-            part.len() == len && part.bytes().all(|byte| byte.is_ascii_digit())
-        };
-        if !digits(day, 2) || !digits(month, 2) || !digits(year, 4) {
-            return Err(Self::invalid());
-        }
-        let day = day.parse::<i64>().map_err(|_| Self::invalid())?;
-        let month = month.parse::<i64>().map_err(|_| Self::invalid())?;
-        let year = year.parse::<i64>().map_err(|_| Self::invalid())?;
-        let days_in_month = crate::dates::days_in_month(year, month).ok_or_else(Self::invalid)?;
-        if day == 0 || day > days_in_month {
-            return Err(Self::invalid());
-        }
-        Ok(Self(raw.to_owned()))
-    }
-
-    fn invalid() -> ErpError {
-        ErpError::ConfigurationError(
-            "date must be a real calendar date in DD/MM/YYYY format".to_string(),
-        )
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// Days since 1970-01-01.
-    pub fn day_number(&self) -> i64 {
-        let mut parts = self.0.split('/');
-        let day: i64 = parts.next().and_then(|d| d.parse().ok()).unwrap_or(1);
-        let month: i64 = parts.next().and_then(|m| m.parse().ok()).unwrap_or(1);
-        let year: i64 = parts.next().and_then(|y| y.parse().ok()).unwrap_or(1970);
-        crate::dates::day_number(day, month, year)
-    }
-}
-
 /// An outing date in the `DD-Mon-YYYY` form the outing forms post
 /// (jQuery UI's `dd-M-yy`), e.g. `11-Oct-2026`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,8 +143,21 @@ impl OutingDate {
             return Err(Self::invalid());
         };
         let month = crate::dates::parse_month_exact(month).ok_or_else(Self::invalid)?;
-        // Reuse the calendar check rather than repeat it.
-        BiometricDate::parse(&format!("{day}/{month:02}/{year}")).map_err(|_| Self::invalid())?;
+        // Digits only: integer parsing alone would accept a signed
+        // day or year (`-1-Oct-2026`, `11-Oct-+026`).
+        let digits = |part: &str, len: usize| {
+            part.len() == len && part.bytes().all(|byte| byte.is_ascii_digit())
+        };
+        if !digits(day, 2) || !digits(year, 4) {
+            return Err(Self::invalid());
+        }
+        let day_number = day.parse::<i64>().map_err(|_| Self::invalid())?;
+        let year_number = year.parse::<i64>().map_err(|_| Self::invalid())?;
+        let days_in_month =
+            crate::dates::days_in_month(year_number, i64::from(month)).ok_or_else(Self::invalid)?;
+        if day_number == 0 || day_number > days_in_month {
+            return Err(Self::invalid());
+        }
         Ok(Self(raw.to_owned()))
     }
 
@@ -403,17 +366,16 @@ mod tests {
     }
 
     #[test]
-    fn biometric_date_rejects_impossible_calendar_dates() {
-        assert!(BiometricDate::parse("29/02/2024").is_ok());
-        assert!(BiometricDate::parse("29/02/2023").is_err());
-        assert!(BiometricDate::parse("31/04/2024").is_err());
-        assert!(BiometricDate::parse("01/01/2024/1").is_err());
-        assert!(BiometricDate::parse("1/1/2024").is_err());
+    fn outing_date_rejects_impossible_calendar_dates() {
+        assert!(OutingDate::parse("29-Feb-2024").is_ok());
+        assert!(OutingDate::parse("29-Feb-2023").is_err());
+        assert!(OutingDate::parse("31-Apr-2024").is_err());
+        assert!(OutingDate::parse("01-Jan-2024-1").is_err());
+        assert!(OutingDate::parse("1-Jan-2024").is_err());
         // Signed components parse as integers but are not dates.
-        for bad in ["-1/01/2024", "+1/01/2024", "01/-1/2024", "01/01/-001"] {
-            assert!(BiometricDate::parse(bad).is_err(), "{bad}");
+        for bad in ["-1-Oct-2026", "+1-Oct-2026", "11-Oct--026", "11-Oct-+026"] {
+            assert!(OutingDate::parse(bad).is_err(), "{bad}");
         }
-        assert!(OutingDate::parse("-1-Oct-2026").is_err());
     }
 
     #[test]

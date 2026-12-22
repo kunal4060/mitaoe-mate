@@ -13,22 +13,7 @@ private fun summary(
     matchesCourses: Boolean = true,
 ) = AttendanceSummaryRecord(total, present, absent, od, percent, matchesCourses)
 
-private fun record(vararg rows: CourseAbsentOdRecord) =
-    AttendanceBridgeRecord(summary(), rows.toList())
-
 class AttendanceSummaryTest {
-    @Test
-    fun seamCarriesNoInventedRecordUntilFfiLands() {
-        // The legacy FFI record has no summary/absent/OD fields and
-        // ErpAttendance is not exposed to Kotlin yet
-        // (AttendanceSummary.kt): the seam must stay null — no
-        // summary card, no columns, no derived figures — until the
-        // FFI increment feeds it. This failing is the tripwire to
-        // wire the real record, not to fill in numbers by hand.
-        assertNull(AttendanceBridgeSeam.record)
-        assertNull(absentOdFor("CSE1001", isLab = false, AttendanceBridgeSeam.record))
-    }
-
     @Test
     fun overallCellsAreErpSummaryVerbatimNotRowSums() {
         // Summary boxes deliberately disagree with any row sum a
@@ -114,44 +99,4 @@ class AttendanceSummaryTest {
         )
     }
 
-    @Test
-    fun matchingNarrowsByTheoryLabLabel() {
-        val theory = CourseAbsentOdRecord("CSE1001", "Theory", absent = 3, od = null)
-        val lab = CourseAbsentOdRecord("CSE1001", "Lab", absent = 1, od = 2)
-        val bridge = record(theory, lab)
-        // Same code, two rows: each course gets its own columns.
-        assertEquals(theory, absentOdFor("CSE1001", isLab = false, bridge))
-        assertEquals(lab, absentOdFor("CSE1001", isLab = true, bridge))
-        // Code spelling is the same ERP code in both records:
-        // trim/case differences still match.
-        assertEquals(theory, absentOdFor(" cse1001 ", isLab = false, bridge))
-    }
-
-    @Test
-    fun matchingRefusesAmbiguityAndUnknownCodes() {
-        val row = CourseAbsentOdRecord("CSE1001", "Theory", absent = 3, od = null)
-        // Duplicate rows for one course: guessing would put one
-        // row's absences on the card, so no columns at all.
-        assertNull(absentOdFor("CSE1001", isLab = false, record(row, row.copy(absent = 4))))
-        // No row for the code, and a blank code, match nothing.
-        assertNull(absentOdFor("MAT1010", isLab = false, record(row)))
-        assertNull(absentOdFor("  ", isLab = false, record(row)))
-        assertNull(absentOdFor("CSE1001", isLab = false, null))
-    }
-
-    @Test
-    fun unknownTypeLabelMatchesOnCodeAloneOnlyWhenSoleCandidate() {
-        // ERP printed a type label that is neither Theory nor Lab
-        // (kept verbatim in the bridge record): a sole row for the
-        // code still matches, for either legacy kind.
-        val other = CourseAbsentOdRecord("CSE1001", "Tutorial", absent = 2, od = null)
-        assertEquals(other, absentOdFor("CSE1001", isLab = false, record(other)))
-        assertEquals(other, absentOdFor("CSE1001", isLab = true, record(other)))
-        // Beside a Theory row it is ambiguous for the theory course:
-        // no columns rather than a coin flip.
-        val theory = CourseAbsentOdRecord("CSE1001", "Theory", absent = 3, od = null)
-        assertNull(absentOdFor("CSE1001", isLab = false, record(other, theory)))
-        // The lab course still has exactly one candidate.
-        assertEquals(other, absentOdFor("CSE1001", isLab = true, record(other, theory)))
-    }
 }

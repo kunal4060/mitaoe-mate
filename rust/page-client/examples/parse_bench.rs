@@ -13,9 +13,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use page_client::parser::{
-    attendance, biometric, exam_schedule, grade_history, grades, marks, timetable,
-};
+use page_client::parser::{attendance, exam_schedule, grade_history, grades, marks, timetable};
 
 const ITERATIONS: u32 = 3000;
 
@@ -27,7 +25,7 @@ fn main() {
 
     type Parse = fn(&str);
     const NOW: u64 = 1_700_000_000;
-    let parsers: [(&str, Parse); 10] = [
+    let parsers: [(&str, Parse); 9] = [
         ("attendance", |html| {
             std::hint::black_box(attendance::parse_attendance(html, "S", NOW));
         }),
@@ -54,9 +52,6 @@ fn main() {
         }),
         ("grade_history", |html| {
             std::hint::black_box(grade_history::parse_grade_history(html, NOW));
-        }),
-        ("biometric", |html| {
-            std::hint::black_box(biometric::parse_biometric(html, "01/01/2026", NOW));
         }),
     ];
 

@@ -1,4 +1,4 @@
-//! Docs, downloads, mess menu, Gmail, guides, developer tools, now, assistant, sync, activity,
+//! Docs, downloads, guides, developer tools, now, assistant, sync, activity,
 //! store and free-function exports.
 
 use std::collections::HashMap;
@@ -8,17 +8,15 @@ use mmate_domain::dev::CacheScope;
 use mmate_domain::foundations::docs::{
     Doc, DocReconcile, DocSort, FolderFile, PendingDownload, StoredSavedFile,
 };
-use mmate_domain::gmail::{GmailAccount, GmailClient, GmailError};
 use mmate_domain::guides::{GuideError, GuidePage, UpdatesGuide};
-use mmate_domain::now::{AssistantAsk, Now, NowTab, OutingUpdate};
-use mmate_domain::pages::mess_menu::{MessPreview, MessTable, MessToday};
+use mmate_domain::now::{AssistantAsk, Now};
 use mmate_domain::policy::inspector_runs::KOTLIN_MARK;
 use mmate_domain::policy::problem::CoreError;
-use mmate_domain::policy::sync_health::{PauseReason, SyncHealth};
+use mmate_domain::policy::sync_health::SyncHealth;
 
 use crate::{
     Core, android_log, catch_async_default, catch_async_or, catch_async_result,
-    catch_async_result_with, catch_async_unit, debuggable, dir_is_usable, require_debuggable,
+    catch_async_result_with, debuggable, dir_is_usable, require_debuggable,
 };
 
 /// Mutations on the Docs index and pending DownloadManager bookkeeping.
@@ -34,15 +32,6 @@ pub enum DocAction {
     Rename {
         id: String,
         name: String,
-    },
-    SetMessMenu {
-        id: String,
-        on: bool,
-    },
-    UseMessMenu {
-        doc_id: String,
-        tables: Option<Vec<MessTable>>,
-        sheet: Option<String>,
     },
     Opened {
         id: String,
@@ -217,10 +206,6 @@ impl Core {
         self.0.set_sync_health(flow, health)
     }
 
-    pub fn pause_sync_if_blocked(&self, flow: String) -> Option<PauseReason> {
-        self.0.pause_sync_if_blocked(flow)
-    }
-
     pub fn enforce_store_cap(&self, flow: String) {
         self.0.enforce_store_cap(flow);
     }
@@ -231,19 +216,11 @@ impl Core {
         self.0.now(flow, at_ms)
     }
 
-    pub fn now_tab(&self, flow: String, at_ms: i64) -> NowTab {
-        self.0.now_tab(flow, at_ms)
-    }
-
-    pub fn outing_updates(&self, flow: String) -> Vec<OutingUpdate> {
-        self.0.outing_updates(flow)
-    }
-
     pub fn assistant(&self, flow: String, ask: AssistantAsk) -> String {
         self.0.assistant(flow, ask)
     }
 
-    // --- Docs, Downloads & Mess Menu ---
+    // --- Docs & Downloads ---
 
     pub fn docs_sort(&self, flow: String) -> DocSort {
         self.0.docs_sort(flow)
@@ -259,15 +236,6 @@ impl Core {
             DocAction::SetSort { sort } => self.0.docs_sort_set(flow, sort),
             DocAction::Add { doc } => self.0.doc_add(flow, doc).map(|_| ()),
             DocAction::Rename { id, name } => self.0.doc_rename(flow, id, name).map(|_| ()),
-            DocAction::SetMessMenu { id, on } => self.0.doc_set_mess_menu(flow, id, on).map(|_| ()),
-            DocAction::UseMessMenu {
-                doc_id,
-                tables,
-                sheet,
-            } => self
-                .0
-                .mess_menu_use(flow, doc_id, tables, sheet)
-                .map(|_| ()),
             DocAction::Opened { id, now_ms } => self.0.doc_opened(flow, id, now_ms).map(|_| ()),
             DocAction::SaveView { id, page, zoom } => {
                 self.0.doc_save_view(flow, id, page, zoom).map(|_| ())
@@ -319,24 +287,6 @@ impl Core {
         self.0.downloads_saved_list(flow)
     }
 
-    pub fn preview_mess_menu(
-        &self,
-        flow: String,
-        tables: Option<Vec<MessTable>>,
-        file_name: String,
-        now_ms: i64,
-    ) -> MessPreview {
-        self.0.preview_mess_menu(flow, tables, file_name, now_ms)
-    }
-
-    pub fn mess_today(&self, flow: String, at_ms: i64) -> MessToday {
-        self.0.mess_today(flow, at_ms)
-    }
-
-    pub fn mess_snooze(&self, flow: String, at_ms: i64) {
-        self.0.mess_snooze(flow, at_ms);
-    }
-
     // --- Guides ---
 
     pub fn cached_updates_guide(&self, code: i64) -> Option<UpdatesGuide> {
@@ -383,32 +333,6 @@ impl Core {
             GuideError::Unreachable
         })
         .await
-    }
-
-    // --- Gmail ---
-
-    pub async fn gmail_connect(
-        &self,
-        flow: String,
-        client: GmailClient,
-        regno: String,
-    ) -> Result<GmailAccount, GmailError> {
-        catch_async_result_with(self.0.gmail_connect(flow, client, regno), |reason| {
-            GmailError::BadState { reason }
-        })
-        .await
-    }
-
-    pub async fn gmail_disconnect(&self, flow: String) {
-        catch_async_unit(self.0.gmail_disconnect(flow)).await;
-    }
-
-    pub async fn gmail_set_delete_after_reading(
-        &self,
-        flow: String,
-        on: bool,
-    ) -> Option<GmailAccount> {
-        catch_async_default(self.0.gmail_set_delete_after_reading(flow, on)).await
     }
 
     // --- Developer Tools ---
@@ -504,40 +428,9 @@ pub fn activity_save(cache_dir: String, since: i64) {
     mmate_core::activity_save(cache_dir, since);
 }
 
-#[boltffi::export]
-pub fn gmail_parse_client(bytes: Vec<u8>) -> Result<GmailClient, GmailError> {
-    mmate_core::gmail_parse_client(bytes)
-}
-
-#[boltffi::export]
-pub fn otp_lifetime_secs() -> u32 {
-    mmate_core::otp_lifetime_secs()
-}
-
-#[boltffi::export]
-pub fn otp_code_is_valid(code: String) -> bool {
-    mmate_core::otp_code_is_valid(code)
-}
-
-#[boltffi::export]
-pub fn otp_code_max_len() -> u32 {
-    mmate_core::otp_code_max_len()
-}
-
-#[boltffi::export]
-pub fn otp_clipboard_candidate(raw: String) -> Option<String> {
-    mmate_core::otp_clipboard_candidate(raw)
-}
-
-#[boltffi::export]
-pub fn attendance_threshold() -> i32 {
-    erp_analytics::records::THRESHOLD
-}
-
-#[boltffi::export]
-pub fn biometric_backoff_secs() -> u64 {
-    mmate_core::biometric_backoff_secs()
-}
+// No attendance-threshold export: MITAOE's threshold is unmeasured,
+// so Kotlin gets no number to plan against (unknown rule, no
+// verdict — see mmate_domain::attendance_planner).
 
 #[boltffi::export]
 pub fn default_server() -> String {

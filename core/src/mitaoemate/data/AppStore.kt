@@ -9,16 +9,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import mitaoemate.core.AccountStatus
 import mitaoemate.core.AppPhase
-import mitaoemate.core.AutofillState
 import mitaoemate.core.ClientConfigView
 import mitaoemate.core.Core
 import mitaoemate.core.DownloadFolder
 import mitaoemate.core.FeatureFlags
 import mitaoemate.core.Forwarding
-import mitaoemate.core.ForwardingAutofill
 import mitaoemate.core.ForwardingReadiness
 import mitaoemate.core.ForwardingUses
-import mitaoemate.core.GmailAutofill
 import mitaoemate.core.InstallChannel
 import mitaoemate.core.SemesterState
 import mitaoemate.core.Setup
@@ -295,28 +292,21 @@ internal fun historyClearNeeded(
  * [view] with Kotlin-published [settings] and the slices Rust derives from
  * them in `ShellView::set_settings`, so the shell never shows a settings
  * snapshot beside stale derived state until Rust's push lands: the top-level
- * sync health follows the settings', a health back to Active clears the
+ * sync health follows the settings', and a health back to Active clears the
  * paused text (the Paused text itself is Rust's `PauseReason::text`, so a
- * newly-paused health keeps the previous text until the push), and the
- * autofill pick follows `otpSource` while mail forwarding is enabled (with
- * it disabled Rust forces the Gmail pick, which the last push already set).
+ * newly-paused health keeps the previous text until the push).
  */
 internal fun withSettings(view: ShellView, settings: RustSettings): ShellView = view.copy(
     settings = settings,
     syncHealth = settings.syncHealth,
     syncPaused = if (settings.syncHealth is SyncHealth.Active) null else view.syncPaused,
-    autofill = if (view.features.mailForwarding) {
-        view.autofill.copy(picked = settings.otpSource)
-    } else {
-        view.autofill
-    },
 )
 
 /**
  * The terminal view for a core that failed to start, built from [initialBootView] —
  * never copied from [current]. `create()` may already have started the watch before
  * `boot()` failed (e.g. the demo gate), so [current] may carry a possibly non-demo
- * first push: activity, unseen changes, autofill, Backup, sync/fetch state, the
+ * first push: activity, unseen changes, Backup, sync/fetch state, the
  * Discord/invite strings, feature flags, client config, and settings' student/avatar
  * among it. Copying [current] and clearing a named subset would leave the rest
  * readable via [AppStore.flow]/[AppStore.view] for the process life, behind a latch
@@ -347,7 +337,6 @@ internal fun initialBootView(): ShellView = ShellView(
         showSkipAdvice = false,
         calculatedInsights = false,
         storageNoteSeen = false,
-        otpSource = null,
         haptics = true,
         autoRefresh = false,
         showBackgroundErrors = false,
@@ -371,20 +360,15 @@ internal fun initialBootView(): ShellView = ShellView(
         wrappedSeen = emptyList(),
         wrappedHideGrades = emptyList(),
         wrappedHideName = false,
-        wrappedHideHostel = false,
         syncHours = 3,
         syncHealth = SyncHealth.Active(0u),
-        syncCourse = null,
         notifyOff = emptyList(),
         liveUpdatesOff = emptyList(),
         tuned = emptyMap(),
         erpCompact = true,
         erpDesktop = false,
         semesterPicker = true,
-        outingContact = null,
         downloadFolder = DownloadFolder.Unasked,
-        messTimings = null,
-        messSheet = null,
         designConfig = null,
     ),
     semesters = SemesterState.None,
@@ -395,11 +379,8 @@ internal fun initialBootView(): ShellView = ShellView(
     activity = emptyList(),
     unseenChanges = 0u,
     // No prompt field here: the default (local-only) shell snapshot has none.
-    otp = null,
     docs = emptyList(),
-    gmail = null,
     forwarding = Forwarding.Off("", ForwardingReadiness.OFF, ForwardingUses(usableForAutofill = false, readyForSync = false)),
-    autofill = AutofillState(null, ForwardingAutofill.OFF, GmailAutofill.DISCONNECTED),
     backup = BackupBackup(available = false, enabled = false, status = BackupStatus.Disconnected, lastUsedAt = null),
     discordUrl = null,
     inviteMessage = null,

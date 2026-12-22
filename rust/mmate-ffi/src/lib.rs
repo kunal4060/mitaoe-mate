@@ -38,25 +38,22 @@ use mmate_domain::policy::page_state::PageId;
 use mmate_domain::policy::problem::CoreError;
 use mmate_domain::policy::settings_rows::rows::SwitchKey;
 use mmate_domain::policy::settings_rows::{SettingChange, Settings};
-use mmate_domain::shell::OtpEntryView;
 
 pub use host::{
-    AppEvents, BiometricProgress, CookiePort, LiveListener, NetPort, OtpEntryListener,
-    PageListener, SecretPort, ShellListener, SystemPort,
+    AppEvents, CookiePort, LiveListener, NetPort, PageListener, SecretPort, ShellListener,
+    SystemPort,
 };
 pub use login::{
     ErpLoginFlow, LoginCaptchaOutcome, LoginChallengeView, LoginFailureKind, LoginFetch,
     LoginManualReason, LoginSubmitOutcome,
 };
-pub use pages::{ChangesAction, OutingAction};
+pub use pages::ChangesAction;
 pub use remote::{BackupAction, ForwardingAction};
 #[cfg(feature = "remote-server")]
 pub use remote::{KeyAction, ServerAction};
 pub use tools::{
-    DevAction, DevOutcome, DocAction, DownloadAction, activity_save, attendance_threshold,
-    biometric_backoff_secs, default_server, erp_intermediate_ca, gmail_parse_client, log_event,
-    obs_init, otp_clipboard_candidate, otp_code_is_valid, otp_code_max_len, otp_lifetime_secs,
-    pair_code,
+    DevAction, DevOutcome, DocAction, DownloadAction, activity_save, default_server,
+    erp_intermediate_ca, log_event, obs_init, pair_code,
 };
 
 boltffi::scaffolding!();
@@ -319,9 +316,6 @@ pub struct LiveWatch(pub(crate) Arc<mmate_core::LiveWatch>);
 pub struct LogView(Arc<mmate_core::LogView>);
 
 #[boltffi::export]
-pub struct OtpEntry(Arc<mmate_core::OtpEntry>);
-
-#[boltffi::export]
 impl Core {
     #[expect(
         clippy::too_many_arguments,
@@ -544,47 +538,8 @@ impl LogView {
         self.0.flow(id, min, text, source, since)
     }
 
-    pub fn runs(&self, since: i64, otp_pending: bool, older: bool) -> Vec<Run> {
-        self.0.runs(since, otp_pending, older)
-    }
-}
-
-#[boltffi::export]
-impl OtpEntry {
-    pub fn new(message: String, issued_at: u64, listener: Arc<dyn OtpEntryListener>) -> Self {
-        Self(mmate_core::OtpEntry::new(
-            message,
-            issued_at,
-            host::otp_entry_listener(listener),
-        ))
-    }
-
-    pub fn view(&self) -> OtpEntryView {
-        self.0.view()
-    }
-
-    pub fn start(&self, core: &Core, flow: String) {
-        self.0.clone().start(core.0.clone(), flow);
-    }
-
-    pub fn stop(&self) {
-        self.0.stop();
-    }
-
-    pub async fn submit(&self, core: &Core, flow: String, code: String) -> Result<bool, CoreError> {
-        catch_async_result(self.0.submit(core.0.clone(), flow, code)).await
-    }
-
-    pub async fn resend(&self, core: &Core, flow: String) -> bool {
-        catch_async_default(self.0.resend(core.0.clone(), flow)).await
-    }
-
-    pub fn autofill(&self, core: &Core, src: String) {
-        self.0.clone().autofill(core.0.clone(), src);
-    }
-
-    pub fn reissued(&self, issued_at: u64) {
-        self.0.reissued(issued_at);
+    pub fn runs(&self, since: i64, older: bool) -> Vec<Run> {
+        self.0.runs(since, older)
     }
 }
 

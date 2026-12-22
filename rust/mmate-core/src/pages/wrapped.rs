@@ -3,26 +3,18 @@
 
 use std::collections::HashMap;
 
-use erp_analytics::biometric::BiometricDay;
 use erp_analytics::calendar::SemesterCalendar;
-use erp_analytics::records::Attendance;
+use erp_analytics::marks::{Assessment, Marks, MarksCourse, ScoreBand};
+use erp_analytics::records::ClassKind;
 use erp_analytics::wrapped::{
-    WrappedInputs, WrappedReport, WrappedStale, build, missing_biometric_days, previous_semester,
-    wrapped_stale,
+    WrappedInputs, WrappedReport, WrappedStale, build, previous_semester, wrapped_stale,
 };
-use page_client::types::{
-    AcademicCalendarData, AttendanceData, GeneralOutingData, SemesterData, TimetableData,
-    WeekendOutingData,
-};
+use page_client::types::{AcademicCalendarData, AttendanceData, SemesterData, TimetableData};
 use tracing::info;
 
-use crate::pages::outing;
-use crate::{
-    ATTENDANCE, CALENDAR, Core, PAGES, SEMESTERS, TIMETABLE, plain_semester_id, traced, traced_sync,
-};
+use crate::{CALENDAR, Core, SEMESTERS, TIMETABLE, traced, traced_sync};
 use mmate_domain::policy::problem::CoreError;
 use mmate_domain::policy::settings_rows::TunableKey;
-use mmate_domain::policy::source_plan::SecondaryPolicy;
 
 impl Core {
     /// The selected semester's story; none until its classes are over (today after the last
@@ -35,72 +27,32 @@ impl Core {
         .flatten()
     }
 
-    /// Which of the grades of `semester_id` and the grade history to fetch for the story: not
-    /// saved, or saved while the story lacks them (no grade posted, no CGPA) and older than
-    /// [`TunableKey::WrappedRefetch`].
-    pub fn wrapped_stale(&self, flow: String, semester_id: String) -> WrappedStale {
+    /// Whether the results envelope is stale for the story: not
+    /// saved, or saved while the story lacks grades and older than
+    /// [`TunableKey::WrappedRefetch`]. One envelope is both the
+    /// grades and their history (the per-semester summaries), so
+    /// both stale flags read its stamp; `semester_id` no longer
+    /// selects anything (the envelope files under the stored
+    /// current term) and stays only for the FFI shape.
+    pub fn wrapped_stale(&self, flow: String, _semester_id: String) -> WrappedStale {
         let max_age = i64::from(self.settings().tunable(TunableKey::WrappedRefetch)) * 3600;
         let now = self.shared.runtime.clock().now_ms() / 1000;
         let report = self.cached_wrapped(flow.clone());
-        wrapped_stale(
-            self.cached_grades(flow.clone(), semester_id)
-                .map(|g| g.updated_at),
-            self.cached_grade_history(flow).map(|g| g.updated_at),
-            report.as_ref(),
-            now,
-            max_age,
-        )
+        let results_at = self
+            .cached_results(flow)
+            .map(|r| i64::try_from(r.fetched_at_unix).unwrap_or(i64::MAX));
+        wrapped_stale(results_at, results_at, report.as_ref(), now, max_age)
     }
 
-    /// The selected semester's class days up to today without a complete cached biometric
-    /// copy. No network.
-    pub fn wrapped_missing_days(&self, flow: String) -> Vec<i32> {
-        traced_sync("wrapped_missing_days", &flow, || {
-            let today = self.ist_now().0;
-            let calendar = self.read_page::<AcademicCalendarData>(CALENDAR);
-            let class_days = calendar
-                .as_ref()
-                .map_or_default(|data| SemesterCalendar::of(data).class_days());
-            let cached = self.biometric_days(class_days.into_iter().filter(|&day| day <= today));
-            let missing = missing_biometric_days(calendar.as_ref(), today, &cached);
-            info!(missing = missing.len(), "wrapped missing days");
-            Ok(missing)
-        })
-        .unwrap_or_default()
-    }
-
-    /// Fetches the next older semester's attendance into its own pages folder when it isn't
-    /// cached: one ERP request, none without an older semester.
+    /// The next older semester's attendance has no clean source:
+    /// the bridge envelope is filed under the stored current term
+    /// only, and the legacy page fetch is gone with the attendance
+    /// swap. Nothing is fetched; the comparison slide stays out
+    /// (its GPA half recomputed from the legacy grade history,
+    /// whose grade-point scale is unverified for MITAOE).
     pub async fn fetch_wrapped_previous(&self, flow: String) -> Result<(), CoreError> {
         traced("fetch_wrapped_previous", &flow, async {
-            let Some((previous, _)) = self
-                .read_kept::<SemesterData>(SEMESTERS)
-                .and_then(|list| previous_semester(&list, &self.pick(&list)?))
-            else {
-                info!("no older semester");
-                return Ok(());
-            };
-            if !plain_semester_id(&previous) {
-                info!("older semester id is not a plain folder name");
-                return Ok(());
-            }
-            let path = format!("{PAGES}/{previous}/{ATTENDANCE}");
-            if self.read_kept::<AttendanceData>(&path).is_some() {
-                info!("older semester's attendance cached");
-                return Ok(());
-            }
-            let data = self
-                .saved_with(
-                    // Backup's attendance is the running semester's.
-                    SecondaryPolicy::Skip,
-                    None,
-                    &page_client::spec::ATTENDANCE,
-                    Some(&previous),
-                    &[],
-                    Some(path),
-                )
-                .await?;
-            info!(courses = data.records.len(), "older semester's attendance");
+            info!("no clean previous-semester attendance source");
             Ok(())
         })
         .await
@@ -113,42 +65,52 @@ impl Core {
         let semester_id = self.pick(&list)?;
         let calendar = self.read_page::<AcademicCalendarData>(CALENDAR)?;
         let semester = SemesterCalendar::of(&calendar);
-        let (Some(first_day), Some(last_day)) =
+        let (Some(_first_day), Some(last_day)) =
             (semester.first_class_day(), semester.last_class_day())
         else {
             info!("no class days in the calendar");
             return None;
         };
-        let attendance = self.read_page::<AttendanceData>(ATTENDANCE);
-        let histories: HashMap<String, _> = attendance
-            .clone()
-            .map_or_default(|data| Attendance::from(data).courses)
-            .iter()
-            .filter_map(|course| Some((course.key.clone(), self.cached_history(course)?)))
-            .collect();
+        // Clean bridge record in the legacy shape Wrapped reads
+        // (see `legacy_attendance`); absent without a stored
+        // current term's envelope, never the legacy page cache.
+        // Class-by-class histories have no bridge record yet, so
+        // the history-gated slides do not fire.
+        let attendance = self
+            .cached_attendance(flow.to_string())
+            .map(|record| legacy_attendance(record, &semester_id));
+        let histories: HashMap<String, Vec<erp_analytics::records::AttendedClass>> = HashMap::new();
         let timetable = self.read_page::<TimetableData>(TIMETABLE);
-        let grade_history = self.cached_grade_history(flow.to_string());
-        let own_grades = self.cached_grades(flow.to_string(), semester_id.clone());
+        // Results are display-only printed figures: Wrapped's
+        // grades/CGPA slides recompute GPA from the legacy grade
+        // history on a grade-point scale unverified for MITAOE, so
+        // they stay out rather than inventing a scale. The legacy
+        // grades/history caches are never read here.
+        let grade_history: Option<erp_analytics::grades_plan::GradeHistory> = None;
+        let own_grades: Option<erp_analytics::grades_plan::Grades> = None;
         let previous = previous_semester(&list, &semester_id);
-        let previous_attendance = previous.as_ref().and_then(|(id, _)| {
-            plain_semester_id(id)
-                .then(|| self.read_kept::<AttendanceData>(&format!("{PAGES}/{id}/{ATTENDANCE}")))
-                .flatten()
-        });
-        let exams = self.cached_exams(flow.to_string(), String::new());
-        let marks = self.cached_marks(flow.to_string(), String::new());
-        let general_outing =
-            self.read_kept::<GeneralOutingData>(&format!("{PAGES}/{}", outing::GENERAL));
-        let weekend_outing =
-            self.read_kept::<WeekendOutingData>(&format!("{PAGES}/{}", outing::WEEKEND));
-        // Class days and every day the outings window reads.
-        let window_end = semester.last_listed_day().unwrap_or(last_day);
-        let biometric_days = self.biometric_days(first_day..=window_end);
+        // No clean previous-semester attendance (see
+        // `fetch_wrapped_previous`).
+        let previous_attendance: Option<AttendanceData> = None;
+        // Clean bridge record in the legacy groups shape Wrapped
+        // reads (see `now::exam_groups`); absent without a stored
+        // current term's envelope, never the legacy page cache.
+        let exams =
+            self.cached_exams(flow.to_string())
+                .map(|schedule| erp_analytics::exams::Exams {
+                    semester_id: semester_id.clone(),
+                    updated_at: i64::try_from(schedule.fetched_at_unix).unwrap_or(i64::MAX),
+                    groups: crate::now::exam_groups(schedule),
+                    opens: 0,
+                });
+        // Clean bridge record in the legacy marks shape Wrapped
+        // reads (see `legacy_marks`); absent without a stored
+        // current term's envelope, never the legacy page cache.
+        let marks = self
+            .cached_marks(flow.to_string())
+            .map(|record| legacy_marks(record, &semester_id));
         // The tape's seed: the student and semester, so it plays the same every time.
-        let regno = self
-            .saved_regno()
-            .or_else(|| grade_history.as_ref().map(|h| h.reg_no.clone()))
-            .unwrap_or_default();
+        let regno = self.saved_regno().unwrap_or_default();
         let semester_name = list
             .semesters
             .iter()
@@ -169,9 +131,6 @@ impl Core {
             previous_attendance: previous_attendance.as_ref(),
             exams: exams.as_ref(),
             marks: marks.as_ref(),
-            general_outing: general_outing.as_ref(),
-            weekend_outing: weekend_outing.as_ref(),
-            biometric_days: &biometric_days,
         }) else {
             info!(
                 days_left = last_day.saturating_add(1).saturating_sub(today),
@@ -182,7 +141,6 @@ impl Core {
         info!(
             courses = report.courses,
             classes = histories.values().map(Vec::len).sum::<usize>(),
-            biometric_days = biometric_days.values().filter(|day| day.complete).count(),
             attendance = report.attendance.is_some(),
             mosaic = report.mosaic.is_some(),
             arc = report.arc.is_some(),
@@ -206,24 +164,131 @@ impl Core {
             degree = report.degree.is_some(),
             roi = report.roi.is_some(),
             mixtape = report.mixtape.is_some(),
-            outings = report.outings.is_some(),
-            hostel = report.hostel.is_some(),
-            moves = report.moves.is_some(),
             previous = report.previous.is_some(),
             traits = report.traits.len(),
             "wrapped"
         );
         Some(report)
     }
+}
 
-    /// The cached biometric copies of `days`, by day.
-    fn biometric_days(&self, days: impl IntoIterator<Item = i32>) -> HashMap<i32, BiometricDay> {
-        // Bounded: a corrupt calendar range (first..=i32::MAX) must not
-        // iterate billions of days looking for cached copies.
-        days.into_iter()
-            .take(4000)
-            .filter_map(|day| Some((day, BiometricDay::new(day, &self.cached_day(day)?))))
-            .collect()
+/// The clean attendance record as the legacy [`AttendanceData`]
+/// Wrapped reads. Only fields the bridge record actually carries
+/// are filled: no category, debar status or course id exists on
+/// the clean record, so those stay empty/`-` rather than invented,
+/// and the percent is the ERP-printed one verbatim (absent stays
+/// absent). `semester_id` is the selected semester the envelope
+/// was read under, as Wrapped's own-semester check expects.
+fn legacy_attendance(
+    record: crate::erp_bridge::ErpAttendance,
+    semester_id: &str,
+) -> AttendanceData {
+    AttendanceData {
+        records: record
+            .courses
+            .into_iter()
+            .enumerate()
+            .map(|(index, course)| page_client::types::AttendanceRecord {
+                serial: (index + 1).to_string(),
+                category: String::new(),
+                course_name: course.course_name,
+                course_code: course.course_code,
+                course_type: course.course_type,
+                faculty_detail: course.faculty_name.unwrap_or_default(),
+                classes_attended: course.classes_present.to_string(),
+                total_classes: course.classes_total.to_string(),
+                attendance_percentage: course
+                    .erp_percent
+                    .map(|percent| format!("{percent}%"))
+                    .unwrap_or_default(),
+                attendence_fat_cat: String::new(),
+                debar_status: "-".into(),
+                course_id: String::new(),
+            })
+            .collect(),
+        semester_id: semester_id.to_string(),
+        update_time: record.fetched_at_unix,
+    }
+}
+
+/// The clean internal-marks record as the analytics [`Marks`]
+/// Wrapped reads. The bridge record prints obtained only (maxima
+/// only from a detail popup) and carries no weightage, faculty or
+/// slot: those fields stay empty/zero rather than invented, so
+/// Wrapped's weightage-gated slides simply do not fire. The
+/// theory/lab kind follows the exams swap's rule (code suffix `L`
+/// is the only printed kind signal).
+fn legacy_marks(record: crate::erp_bridge::ErpInternalMarks, semester_id: &str) -> Marks {
+    Marks {
+        semester_id: semester_id.to_string(),
+        updated_at: i64::try_from(record.fetched_at_unix).unwrap_or(i64::MAX),
+        courses: record
+            .courses
+            .into_iter()
+            .map(|course| {
+                let kind = if course.course_code.ends_with('L') {
+                    ClassKind::Lab
+                } else {
+                    ClassKind::Theory
+                };
+                MarksCourse {
+                    key: format!(
+                        "{}.{}",
+                        course.course_code,
+                        if kind == ClassKind::Lab {
+                            "lab"
+                        } else {
+                            "theory"
+                        }
+                    ),
+                    name: course
+                        .course_name
+                        .clone()
+                        .unwrap_or_else(|| course.course_code.clone()),
+                    code: course.course_code,
+                    kind,
+                    is_project: false,
+                    course_type: String::new(),
+                    faculty: String::new(),
+                    slot: String::new(),
+                    assessments: course
+                        .components
+                        .into_iter()
+                        .map(|component| {
+                            let scored = component.obtained.map(f64::from);
+                            let max = component.max.map(f64::from).unwrap_or(0.0);
+                            let percent = scored
+                                .filter(|_| max > 0.0)
+                                .map(|scored| scored / max * 100.0)
+                                .filter(|percent| percent.is_finite());
+                            Assessment {
+                                title: component.assessment_type,
+                                scored,
+                                max,
+                                weightage: None,
+                                weighted: None,
+                                reported_weighted: None,
+                                percent,
+                                band: ScoreBand::of(percent),
+                                status: if component.is_declared {
+                                    "Declared".into()
+                                } else {
+                                    "Not declared".into()
+                                },
+                                remark: None,
+                                reevaluation: false,
+                                posted_at: None,
+                            }
+                        })
+                        .collect(),
+                    weighted: course.obtained_total.map(f64::from).unwrap_or(0.0),
+                    max_weighted: 0.0,
+                    percent: course.percent_of_declared_max.map(f64::from),
+                    band: ScoreBand::of(course.percent_of_declared_max.map(f64::from)),
+                    latest: None,
+                }
+            })
+            .collect(),
     }
 }
 

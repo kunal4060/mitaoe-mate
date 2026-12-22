@@ -104,6 +104,8 @@ thread_local! {
 }
 
 /// Runs `work` with requests made in it queued with `opts` (a background job's own fetches).
+/// Test-only: its last production caller (a background fetch job) was dropped.
+#[cfg(test)]
 pub(crate) async fn asking<F: Future>(opts: RunOpts, work: F) -> F::Output {
     let held = CTX.with_borrow(|ctx| ctx.as_ref().and_then(|ctx| ctx.held.clone()));
     crate::runtime::scoped(&CTX, Ctx { opts, held }, work).await
@@ -351,7 +353,7 @@ impl Flight {
     }
 
     /// `make()`'s value under `key`: run in the run this task is in when that is `key`'s or
-    /// holds a lane, else queued with this task's [`asking`] options (the student's by default),
+    /// holds a lane, else queued with this task's asking options (the student's by default),
     /// joining a run of `key` going already.
     pub(crate) async fn request<T, F, W>(
         &self,

@@ -24,7 +24,6 @@ internal fun navFilledIcon(featureId: String, icon: ImageVector): ImageVector = 
     MORE -> FilledLayoutGrid
     "marks" -> FilledChartColumn
     "grades" -> FilledGraduationCap
-    "coursepage" -> FilledBookOpen
     "exams" -> FilledCalendarClock
         // Keyed by the icon itself, not its hashCode: a hash collision between two
         // pinned features' glyphs would serve the wrong filled icon for one of them.
@@ -158,35 +157,6 @@ private val FilledGraduationCap: ImageVector by lazy {
         }
         path(stroke = Black, strokeLineWidth = 2.1f, strokeLineCap = StrokeCap.Round) {
             moveTo(22f, 10f); verticalLineTo(16.5f)
-        }
-    }
-}
-
-private val FilledBookOpen: ImageVector by lazy {
-    icon24("FilledBookOpen") {
-        path(fill = Black) {
-            moveTo(2.4f, 4.2f)
-            horizontalLineTo(7.8f)
-            arcTo(3.6f, 3.6f, 0f, false, true, 11.3f, 7.8f)
-            verticalLineTo(20.4f)
-            arcTo(2.8f, 2.8f, 0f, false, false, 8.6f, 18.2f)
-            horizontalLineTo(2.4f)
-            arcTo(0.8f, 0.8f, 0f, false, true, 1.6f, 17.4f)
-            verticalLineTo(5f)
-            arcTo(0.8f, 0.8f, 0f, false, true, 2.4f, 4.2f)
-            close()
-        }
-        path(fill = Black) {
-            moveTo(21.6f, 4.2f)
-            horizontalLineTo(16.2f)
-            arcTo(3.6f, 3.6f, 0f, false, false, 12.7f, 7.8f)
-            verticalLineTo(20.4f)
-            arcTo(2.8f, 2.8f, 0f, false, true, 15.4f, 18.2f)
-            horizontalLineTo(21.6f)
-            arcTo(0.8f, 0.8f, 0f, false, false, 22.4f, 17.4f)
-            verticalLineTo(5f)
-            arcTo(0.8f, 0.8f, 0f, false, false, 21.6f, 4.2f)
-            close()
         }
     }
 }

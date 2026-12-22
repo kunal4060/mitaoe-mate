@@ -60,24 +60,16 @@ abstract class AssistantFunctions : AppFunctionService() {
     /**
      * The student's attendance in every course of the current semester, as ERP last showed it,
      * as a JSON array of {course, code, lab (theory and lab are counted apart), attended (classes
-     * attended), total (classes held), percent (as ERP shows it; null when no class is held yet
-     * or ERP shows none; below 75 the student can be debarred from the next exam)}.
+     * attended), total (classes held), percent (as ERP shows it; null when ERP shows none)}.
+     * MITAOE's attendance threshold is unmeasured, so no safe/at-risk verdict is given.
      */
     @AppFunctionDeclaration(isDescribedByKDoc = true)
     suspend fun getAttendance(): String = read("attendance", AssistantAsk.Attendance)
 
     /**
-     * Per course, how many classes the student can still miss, or must attend, to finish at 75%
-     * attendance when it is next checked: before the next exam (below 75% then debars them from it),
-     * else at the semester's end. A JSON array of {course (empty when the saved attendance doesn't
-     * list it), code, lab, until (the exam checked for, like "CAT-II" or "FAT"; empty for the
-     * semester's end), untilDate (the day counting stops before), attended and held (as ERP's
-     * percentage counts them), upcoming (classes still to come before untilDate), unposted (held
-     * but not posted on ERP yet), canMiss (of the upcoming and unposted, how many can be missed and
-     * still finish at 75%; null when skip advice is off in settings), mustAttend (how many must be attended; null when even all is not
-     * enough), bestPercent (if every remaining class is attended), advice (like "Can skip 3",
-     * "Attend 2 labs" or "Don't skip"; empty when unknown), debarred (ERP debarred the student in
-     * this course)}. Empty when the app has no academic calendar saved.
+     * Per-course attendance plan. MITAOE's threshold and OD-counting rule are unmeasured,
+     * so no skip/attend verdict is computed: this returns an empty JSON array until the
+     * rule is measured. Never assume a 75% target.
      */
     @AppFunctionDeclaration(isDescribedByKDoc = true)
     suspend fun getAttendancePlan(): String = read("attendance_plan", AssistantAsk.AttendancePlan)
@@ -95,23 +87,23 @@ abstract class AssistantFunctions : AppFunctionService() {
     suspend fun getExams(includePast: Boolean): String = read("exams", AssistantAsk.Exams(includePast))
 
     /**
-     * The student's marks this semester per course, as a JSON array of {course, code, lab (lab or
-     * project part), weighted (weighted marks scored so far, out of maxWeighted), maxWeighted (the
-     * weightage assessed so far, out of the course's 100), percent (weighted as a share of
-     * maxWeighted; null before anything is assessed), assessments: [{title (like "CAT-I" or
-     * "Quiz-1"), scored (null until posted), max, weightage (out of the course's 100; null when ERP
-     * gives none), weighted (what it adds to the course's total; null until posted), status (like
-     * "Present" or "Absent")}] in ERP's order}.
+     * The student's internal marks this semester per course, as a JSON array of {course, code,
+     * lab (lab part), weighted (obtained total of the declared components; null before anything
+     * is declared), maxWeighted (always null: the ERP prints no weightage), percent (obtained
+     * as a share of the declared components' printed maxima; null while any maximum is
+     * unprinted), assessments: [{title (like "Internal Assessment 1"), scored (null until
+     * declared), max (null when the ERP prints none), weightage (always null), weighted
+     * (always null), status ("Declared" or "Not declared")}] in ERP's order}.
      */
     @AppFunctionDeclaration(isDescribedByKDoc = true)
     suspend fun getMarks(): String = read("marks", AssistantAsk.Marks)
 
     /**
-     * The student's grade history as JSON: {cgpa (out of 10, like "9.12"), creditsEarned,
-     * creditsRegistered, semesters: [{session (like "Jan 2025", or "Other"), gpa (credit-weighted,
-     * out of 10; null without graded courses), courses: [{code, title, credits (null when ERP
-     * gives none), grade (S, A, B, C, D, E or F, grade points 10 to 5 and F 0, or P/N for pass/fail
-     * courses)}]}] in ERP's order}; null when the app has no grade history saved.
+     * The student's results as JSON, exactly as ERP printed them (never recomputed; there is
+     * no GPA planner): {semester, session, sgpa, cgpa, isPublished, totalCredits, semesters:
+     * [{session, section, sgpa, cgpa, registeredCourses, failedCourses, registeredCredits,
+     * earnedCredits, resultDate}] in ERP's order, courses: [{code, title, credits, grade}]};
+     * absent figures are null, never zero; null when the app has no results saved.
      */
     @AppFunctionDeclaration(isDescribedByKDoc = true)
     suspend fun getGrades(): String = read("grades", AssistantAsk.Grades)

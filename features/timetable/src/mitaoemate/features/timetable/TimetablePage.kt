@@ -1,50 +1,50 @@
 package mitaoemate.features.timetable
 
 import androidx.compose.runtime.Composable
+import mitaoemate.core.ErpTimetable
+import mitaoemate.core.PageId
 import mitaoemate.data.AppStore
-import mitaoemate.data.PageState
-import mitaoemate.data.Problem
-import mitaoemate.data.ProblemKind
 import mitaoemate.data.demo
+import mitaoemate.data.rememberPage
 import mitaoemate.data.username
 import mitaoemate.ui.PageScaffold
 
 /**
- * Timetable data source, prepared for the bridge switch on the
- * Fees/Notices pattern (`FeesPage.kt` / `NoticesPage.kt`): fictional
- * demo classes only on the explicit demo account (standing or
- * identity, as the shell judges it — the account can name DEMO2026
- * before its standing flips); a real account gets bridge data in
- * Loading/Failed/Ready states, never the demo bundle and never the
- * legacy page record.
+ * Timetable data source: the bridge record over the page watch
+ * (`rememberPage<ErpTimetable>` → Rust watch row → bridge cache
+ * envelope under the stored current term), rendered through the
+ * 1:1 adapter below — the Fees/Notices pattern. The explicit demo
+ * account (standing or identity, as the shell judges it — the
+ * account can name DEMO2026 before its standing flips) reads its
+ * seeded demo-namespace envelope through the same watch, labelled
+ * demo data on screen; a real account with no cached envelope yet
+ * gets the watch's honest Loading/Failed state, never demo classes
+ * and never the legacy page record.
  *
- * Exact FFI gap (22 Dec 2026): the bridge record exists in Rust —
- * `ErpTimetable` / `ErpTimetableSlot` in
- * `rust/mmate-core/src/erp_bridge.rs` — but unlike `ErpFees` /
- * `ErpNotices` it has not moved to
- * `rust/mmate-domain/src/erp_pages.rs`, has no
- * `#[cfg_attr(feature = "ffi", boltffi::data)]`, no `PageId` /
- * `PageContent` variant of its own (the existing
- * `PageId.Timetable` still carries the legacy
- * `mitaoemate.core.Timetable`), no watch row reading bridge cache
- * envelopes, and therefore no generated Kotlin type to feed
- * `rememberPage<ErpTimetable>(...)`.
- *
- * Shape note for the switch: the ERP timetable is slot + course
- * code only — the bridge record has no faculty/room fields to
- * invent, and [TimetableSlotRecord.courseName] stays null until
- * the Course Registered join fills it. The legacy screen's room /
- * faculty surfaces have no bridge source and must not be carried
- * over as blank-but-present data.
- *
- * So the seam is: [TimetableRecord] mirrors the bridge record
- * field for field, and until the FFI increment lands a real
- * account gets the honest Failed state below instead of demo or
- * legacy data. When it lands, only this file's real branch
- * changes: `rememberPage<ErpTimetable>(PageId.Timetable)` +
- * `PageScaffold` Loading/Failed/Ready + a 1:1 field copy into
- * [TimetableRecord], exactly as `FeesPage` does.
+ * Shape note: the ERP timetable is slot + course code only — the
+ * bridge record has no faculty/room fields to invent, and
+ * [TimetableSlotRecord.courseName] stays null until the Course
+ * Registered join fills it. The legacy screen's room/faculty/agenda
+ * surfaces have no bridge source and are not carried over as
+ * blank-but-present data.
  */
+@Composable
+fun TimetablePage() {
+    val account = AppStore.view.account
+    val demoAccount = timetableDataSource(account.demo, account.username) ==
+        TimetableDataSource.DemoBundle
+    val page = rememberPage<ErpTimetable>(PageId.Timetable)
+    PageScaffold(
+        page.state,
+        { page.refresh("pull") },
+        // TimetableScreen owns its empty state (empty slots are
+        // legitimate ERP data, and the demo label rides along).
+        isEmpty = { false },
+        empty = {},
+    ) { data ->
+        TimetableScreen(data.toTimetableRecord(), demo = demoAccount)
+    }
+}
 
 /** Which bundle feeds the timetable screen; see the file doc. */
 internal enum class TimetableDataSource { DemoBundle, Bridge }
@@ -53,6 +53,7 @@ internal enum class TimetableDataSource { DemoBundle, Bridge }
  * Demo only for the explicit demo account: Demo standing, or the
  * DEMO2026 identity (trimmed, any case) named before the standing
  * flips. A real username, and a signed-out account, are Bridge.
+ * Both read the watch; this only decides the demo label.
  */
 internal fun timetableDataSource(demoStanding: Boolean, username: String?): TimetableDataSource =
     if (demoStanding || username?.trim().equals("DEMO2026", ignoreCase = true)) {
@@ -61,40 +62,26 @@ internal fun timetableDataSource(demoStanding: Boolean, username: String?): Time
         TimetableDataSource.Bridge
     }
 
-/**
- * The real-account state until the FFI record lands: not wired,
- * not retryable (a retry cannot conjure the record), and never
- * demo classes in its place.
- */
-internal fun timetableBridgeProblem(): Problem = Problem(
-    ProblemKind.UNEXPECTED,
-    "Timetable isn't wired yet",
-    "Your ERP timetable can't be shown in the app yet. Nothing here is demo data — check the ERP for now.",
-    "timetable.bridge",
-    retryable = false,
-    userInitiated = false,
-    scope = null,
+/** FFI record → display record: a 1:1 field copy, absent stays absent. */
+internal fun ErpTimetable.toTimetableRecord(): TimetableRecord = TimetableRecord(
+    semester = semester,
+    session = session,
+    slots = slots.map { slot ->
+        TimetableSlotRecord(
+            weekday = slot.weekday,
+            slotLabel = slot.slotLabel,
+            startMin = slot.startMin,
+            endMin = slot.endMin,
+            courseCode = slot.courseCode,
+            courseName = slot.courseName,
+        )
+    },
+    fetchedAtUnix = fetchedAtUnix,
 )
-
-@Composable
-fun TimetablePage() {
-    val account = AppStore.view.account
-    when (timetableDataSource(account.demo, account.username)) {
-        // The demo bundle is legacy-shaped, so the demo account
-        // keeps the existing screen (labelled demo data on it).
-        TimetableDataSource.DemoBundle -> TimetableScreen()
-        TimetableDataSource.Bridge -> PageScaffold<TimetableRecord>(
-            PageState.Failed(timetableBridgeProblem()),
-            onRefresh = {},
-            isEmpty = { false },
-            empty = {},
-        ) {}
-    }
-}
 
 /**
  * Kotlin-side mirror of the bridge record `ErpTimetable`
- * (rust/mmate-core/src/erp_bridge.rs), field for field: slots
+ * (rust/mmate-domain/src/erp_pages.rs), field for field: slots
  * ordered Mon→Sun then start time by the bridge. Empty [slots] is
  * legitimate ERP data, not an error.
  */

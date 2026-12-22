@@ -14,7 +14,6 @@ use mmate_domain::backup::BackupBackup;
 use mmate_domain::client_config::ClientConfigView;
 use mmate_domain::forwarding::Forwarding;
 use mmate_domain::foundations::docs::Doc;
-use mmate_domain::gmail::GmailAccount;
 use mmate_domain::policy::settings_rows::Settings;
 pub use mmate_domain::shell::{FeatureFlags, ShellView, shell_boot};
 
@@ -90,10 +89,6 @@ impl ShellHub {
         self.update(|view| view.docs = docs);
     }
 
-    pub(crate) fn set_gmail(&self, gmail: Option<GmailAccount>) {
-        self.update(|view| view.set_gmail(gmail));
-    }
-
     pub(crate) fn set_forwarding(&self, forwarding: Forwarding) {
         self.update(|view| view.set_forwarding(forwarding));
     }
@@ -118,12 +113,6 @@ impl ShellHub {
         self.update(|view| view.set_client_config(config));
     }
 
-    /// Puts the OTP prompt in the view.
-    pub(crate) fn otp_listener(self: &Arc<Self>) -> crate::otp::OtpListener {
-        let shell = self.clone();
-        Arc::new(move |challenge| shell.update(|view| view.otp = challenge))
-    }
-
     /// Every view since the hub began, oldest first.
     #[cfg(all(test, feature = "remote-server"))]
     pub(crate) fn history(&self) -> Vec<Arc<ShellView>> {
@@ -131,6 +120,13 @@ impl ShellHub {
     }
 
     /// Whether a watch is open, so prompts have somewhere to show.
+    #[cfg_attr(
+        all(not(test), not(feature = "remote-server")),
+        expect(
+            dead_code,
+            reason = "only the frozen remote-server routes ask this in a local-only build"
+        )
+    )]
     pub(crate) fn watching(&self) -> bool {
         self.hub().wakes.iter().any(|wake| !wake.is_closed())
     }

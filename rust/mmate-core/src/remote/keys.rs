@@ -214,8 +214,6 @@ pub(crate) struct KeyView {
     /// The phone that answers for it.
     #[serde(default)]
     phone_id: Option<String>,
-    #[serde(default)]
-    outings: bool,
     /// Absent from a server before keys kept it: off.
     #[serde(default)]
     session: bool,
@@ -255,7 +253,6 @@ impl From<KeyView> for AccessKey {
                 .collect(),
             id: view.id,
             label: clean_label(&view.label, 256),
-            outings: view.outings,
             session: view.session,
             created_at: view.created_at,
             last_used_at: view.last_used_at,
@@ -409,7 +406,6 @@ impl Core {
     pub async fn create_key(
         &self,
         flow: String,
-        outings: bool,
         pair_code: Option<String>,
         name: Option<String>,
     ) -> Result<NewKey, CoreError> {
@@ -419,7 +415,7 @@ impl Core {
                     reason: "Connected apps aren't available right now.".into(),
                 });
             }
-            self.create_key_with(&flow, "Connect an app", outings, pair_code, name)
+            self.create_key_with(&flow, "Connect an app", pair_code, name)
                 .await
         })
         .await
@@ -498,29 +494,6 @@ impl Core {
             let Moved { moved } = serde_json::from_value(answer).map_err(unexpected)?;
             info!(moved, "keys moved");
             Ok(moved)
-        })
-        .await
-    }
-
-    pub async fn set_key_outings(
-        &self,
-        flow: String,
-        id: String,
-        outings: bool,
-    ) -> Result<(), CoreError> {
-        traced("set_key_outings", &flow, async {
-            if outings && !self.feature_flags().connected_apps {
-                return Err(CoreError::Other {
-                    reason: "Connected apps aren't available right now.".into(),
-                });
-            }
-            let (path, action) = ("keys:setOutings", "Change a connected app's outing access");
-            let body = json!({ "id": id, "outings": outings });
-            self.account_call(&flow, Kind::Mutation, path, action, true, body)
-                .await?
-                .map_err(refused_plain)?;
-            info!(outings, "key outings");
-            Ok(())
         })
         .await
     }
@@ -751,7 +724,6 @@ impl Core {
         &self,
         flow: &str,
         action: &str,
-        outings: bool,
         pair_code_input: Option<String>,
         name: Option<String>,
     ) -> Result<NewKey, CoreError> {
@@ -767,7 +739,6 @@ impl Core {
         let paired = pair_code.is_some();
         let mut body = json!({
             "label": if paired { BROWSER_LABEL } else { MCP_LABEL },
-            "outings": outings,
         });
         if let Some(code) = pair_code {
             crate::json_set(&mut body, "pairCode", json!(code));
@@ -785,7 +756,7 @@ impl Core {
             .await?
             .map_err(refused)?;
         let key: NewKey = serde_json::from_value(answer).map_err(unexpected)?;
-        info!(paired, outings, "key made");
+        info!(paired, "key made");
         Ok(key)
     }
 

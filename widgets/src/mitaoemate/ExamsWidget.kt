@@ -48,16 +48,19 @@ internal class WidgetPaper(
      * When the paper stops being "next": its end, else its start, else day's
      * end (the core's rule). An end at or before the start is ERP noise, not
      * a sitting that finishes before it begins: it falls back to the start,
-     * so the paper is never dropped before it starts. The same goes for an
-     * end outside the day with no start to compare against: a corrupt
-     * end of 0 or less (which the core's end filter lets through for an
-     * untimed paper) dropped the paper for its whole exam day, and an end
-     * past midnight kept it "next" long after the sitting.
+     * so the paper is never dropped before it starts. The same goes for a
+     * corrupt end of 0 or less with no start to compare against (which the
+     * core's end filter lets through for an untimed paper): it dropped the
+     * paper for its whole exam day. An end past midnight is not discarded
+     * the same way, though: discarding it fell back to the start, so a
+     * 22:00-01:00 paper vanished at 22:00 and no boundary alarm was armed
+     * at all. It clamps to midnight instead, when its day becomes
+     * yesterday and the render filter drops it.
      */
     val effectiveEndMinute: Int
         get() {
             val start = validStartMinute
-            return endMinute?.takeIf { it in 1..1440 && (start == null || it > start) } ?: start ?: 1440
+            return endMinute?.takeIf { it >= 1 && (start == null || it > start) }?.coerceAtMost(1440) ?: start ?: 1440
         }
 }
 
@@ -163,7 +166,7 @@ object ExamsWidget : GlanceAppWidget() {
             Log.info("widget", "exams", f, mapOf("coming" to "${papers.size}", "next_in_days" to "${papers.firstOrNull()?.let { it.day.toLong() - now.today }}"))
             // The fetch stamp is only the age label: its read failing must not
             // sink the papers `now` already gave (age reads unknown instead).
-            val updatedAtMs = widgetAttempt { c.cachedExams(f, "")?.updatedAt?.let(::widgetUpdatedAtMs) }.getOrNull() ?: 0L
+            val updatedAtMs = widgetAttempt { c.cachedExams(f)?.fetchedAtUnix?.let { widgetUpdatedAtMs(it.toLong()) } }.getOrNull() ?: 0L
             Schedule(papers, updatedAtMs, demo)
         }
         // Flip at the paper's end and at midnight instead of waiting out the

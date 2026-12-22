@@ -5,7 +5,6 @@
 //! expected shape are skipped and missing cells read as empty strings.
 
 pub mod attendance;
-pub mod biometric;
 pub mod calendar;
 pub mod course_page;
 pub mod exam_schedule;

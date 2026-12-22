@@ -185,16 +185,17 @@ private suspend fun fetchMissing(f: String, semester: String): Problem? {
     }
     suspend fun <T> cached(read: (Core) -> T): T = withContext(Dispatchers.IO) { read(core) }
     if (cached { it.cachedAttendance(f) } == null && !step("attendance") { it.fetchAttendance(f) }) return first
-    val histories = cached { c -> c.cachedAttendance(f)?.courses?.map { it.key }.orEmpty().filter { c.cachedAttendanceDetail(f, it) == null } + c.mismatchedAttendanceDetails(f) }.distinct()
-    for (key in histories) if (!step("history") { it.fetchAttendanceDetail(f, key) }) return first
+    // Class-by-class histories have no bridge record yet: no
+    // history step to fetch, Wrapped's history slides stay out.
     val stale = cached { it.wrappedStale(f, semester) }
     val pages = listOf<Triple<String, (Core) -> Boolean, suspend (Core) -> Unit>>(
         Triple("timetable", { it.cachedTimetable(f) == null }, { it.fetchTimetable(f) }),
-        Triple("calendar", { it.cachedCalendar(f, "") == null }, { it.fetchCalendar(f, "") }),
+        Triple("calendar", { it.cachedCalendar(f) == null }, { it.fetchCalendar(f) }),
         Triple("marks", { it.cachedMarks(f, "") == null }, { it.fetchMarks(f, "") }),
-        Triple("grades", { stale.grades }, { it.fetchGrades(f, semester) }),
-        Triple("grade_history", { stale.gradeHistory }, { it.fetchGradeHistory(f) }),
-        Triple("exams", { it.cachedExams(f, "") == null }, { it.fetchExams(f, "") }),
+        // One results envelope is both grades and their history
+        // (per-semester summaries); no grade-history fetch exists.
+        Triple("grades", { stale.grades }, { it.fetchResults(f) }),
+        Triple("exams", { it.cachedExams(f) == null }, { it.fetchExams(f) }),
         Triple("previous", { true }, { it.fetchWrappedPrevious(f) }),
     )
     for ((page, needed, fetch) in pages) if (cached(needed) && !step(page, fetch)) return first

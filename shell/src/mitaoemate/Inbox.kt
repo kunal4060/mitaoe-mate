@@ -27,24 +27,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Bell
-import com.composables.icons.lucide.BookOpenCheck
 import com.composables.icons.lucide.CalendarCheck
-import com.composables.icons.lucide.CalendarClock
-import com.composables.icons.lucide.CalendarDays
 import com.composables.icons.lucide.Check
-import com.composables.icons.lucide.ClipboardList
 import com.composables.icons.lucide.EllipsisVertical
-import com.composables.icons.lucide.FileText
-import com.composables.icons.lucide.GraduationCap
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Trash2
-import com.composables.icons.lucide.TriangleAlert
 import kotlinx.coroutines.launch
-import mitaoemate.core.Change
-import mitaoemate.core.ChangeDelta
-import mitaoemate.core.ChangeKind
-import mitaoemate.core.ChangeTone
 import mitaoemate.core.ChangesAction
+import mitaoemate.core.ErpInboxChange
+import mitaoemate.core.ErpInboxChangeDetail
+import mitaoemate.core.ErpInboxKind
 import mitaoemate.data.AppCore
 import mitaoemate.data.AppStore
 import mitaoemate.data.Problem
@@ -77,7 +69,6 @@ import mitaoemate.ui.showToast
 import mitaoemate.ui.Tone
 import mitaoemate.ui.clock
 import mitaoemate.ui.formatDay
-import mitaoemate.ui.heroCookie
 import mitaoemate.ui.is24Hour
 import mitaoemate.ui.neutralTone
 import mitaoemate.ui.nums
@@ -213,13 +204,12 @@ internal fun openRequestLands(request: OpenRequest.Pending, topKey: String, now:
 val LocalOpenRequest = staticCompositionLocalOf { OpenRequest() }
 
 suspend fun pageOpened(page: String) {
-    // The inbox itself is not a kind's page: pageOf's else-branch maps OUTING
-    // (and any future kind with no page) to INBOX, so matching it here marked
-    // that kind seen the moment the inbox opened — before its list loaded,
+    // The inbox itself is not a kind's page: matching it here would mark
+    // a kind seen the moment the inbox opened — before its list loaded,
     // and even when the load then failed, dropping the badge for a change
     // never shown. InboxScreen's MarkAllSeen owns seen-marking for the inbox.
     if (page == INBOX) return
-    val kind = ChangeKind.entries.firstOrNull { pageOf(it) == page } ?: return
+    val kind = ErpInboxKind.entries.firstOrNull { pageOf(it) == page } ?: return
     orNull { coreFlow("inbox.page_seen") { c, id -> c.changesAction(id, ChangesAction.MarkPageSeen(kind)) } }
 }
 
@@ -249,17 +239,81 @@ fun InboxRow(count: Int) {
     )
 }
 
-/** Which changes the list shows: all, the urgent ones, or one kind. */
+/** Which changes the list shows: all, or one kind. */
 private sealed interface InboxFilter {
     data object All : InboxFilter
-    data object Urgent : InboxFilter
-    data class Of(val kind: ChangeKind) : InboxFilter
+    data class Of(val kind: ErpInboxKind) : InboxFilter
 }
 
-private fun InboxFilter.keeps(change: Change): Boolean = when (this) {
+private fun InboxFilter.keeps(change: ErpInboxChange): Boolean = when (this) {
     InboxFilter.All -> true
-    InboxFilter.Urgent -> change.urgent
-    is InboxFilter.Of -> change.kind == kind
+    is InboxFilter.Of -> change.kind() == kind
+}
+
+/** The page a change belongs to, from its structured detail. */
+fun ErpInboxChange.kind(): ErpInboxKind = when (detail) {
+    is ErpInboxChangeDetail.AttendancePercentChanged,
+    is ErpInboxChangeDetail.AttendanceSummaryPercentChanged -> ErpInboxKind.ATTENDANCE
+    is ErpInboxChangeDetail.NewNotice -> ErpInboxKind.NOTICES
+}
+
+/** An ERP-printed percent as the inbox draws it: "82%", "83.7%". */
+fun percentText(percent: Float?): String? {
+    val value = percent?.takeIf { it.isFinite() && it in 0f..100f } ?: return null
+    val text = if (value % 1f == 0f) value.toInt().toString()
+    else value.toString().trimEnd('0').trimEnd('.')
+    return "$text%"
+}
+
+private fun percentMove(old: Float?, new: Float?): String {
+    val before = percentText(old)
+    val after = percentText(new)
+    return when {
+        before != null && after != null -> "Attendance $before \u2192 $after"
+        after != null -> "Attendance now $after"
+        before != null -> "Attendance was $before"
+        else -> "Attendance percent updated"
+    }
+}
+
+/** What the change is about: the course by name when ERP gave one. */
+fun ErpInboxChange.title(): String = when (val detail = detail) {
+    is ErpInboxChangeDetail.AttendancePercentChanged ->
+        detail.courseName?.takeIf { it.isNotBlank() } ?: detail.courseCode
+    is ErpInboxChangeDetail.AttendanceSummaryPercentChanged -> "Overall attendance"
+    is ErpInboxChangeDetail.NewNotice -> detail.title
+}
+
+/** What happened, rendered from the structured fields. */
+fun ErpInboxChange.body(): String = when (val detail = detail) {
+    is ErpInboxChangeDetail.AttendancePercentChanged -> percentMove(detail.oldPercent, detail.newPercent)
+    is ErpInboxChangeDetail.AttendanceSummaryPercentChanged -> percentMove(detail.oldPercent, detail.newPercent)
+    is ErpInboxChangeDetail.NewNotice ->
+        "New notice" + (detail.date?.takeIf { it.isNotBlank() }?.let { " \u00b7 $it" } ?: "")
+}
+
+/** The percent move as (before, after) for the delta pill; null without a new figure. */
+fun ErpInboxChange.delta(): Pair<String?, String>? = when (val detail = detail) {
+    is ErpInboxChangeDetail.AttendancePercentChanged ->
+        percentText(detail.newPercent)?.let { percentText(detail.oldPercent) to it }
+    is ErpInboxChangeDetail.AttendanceSummaryPercentChanged ->
+        percentText(detail.newPercent)?.let { percentText(detail.oldPercent) to it }
+    is ErpInboxChangeDetail.NewNotice -> null
+}
+
+/** Up is good news, down is worth a look; no threshold is invented. */
+@Composable
+private fun ErpInboxChange.deltaTone(): Tone {
+    val (old, new) = when (val detail = detail) {
+        is ErpInboxChangeDetail.AttendancePercentChanged -> detail.oldPercent to detail.newPercent
+        is ErpInboxChangeDetail.AttendanceSummaryPercentChanged -> detail.oldPercent to detail.newPercent
+        is ErpInboxChangeDetail.NewNotice -> null to null
+    }
+    return when {
+        old == null || new == null || old == new -> neutralTone
+        new > old -> AppTheme.tones.success
+        else -> AppTheme.tones.warning
+    }
 }
 
 /**
@@ -288,7 +342,7 @@ internal fun inboxShouldReload(unseen: UInt, loaded: Boolean): Boolean = loaded 
 fun InboxScreen() {
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
-    var changes by remember { mutableStateOf<List<Change>?>(null) }
+    var changes by remember { mutableStateOf<List<ErpInboxChange>?>(null) }
     var problem by remember { mutableStateOf<Problem?>(null) }
     var round by remember { mutableIntStateOf(0) }
     var fresh by remember { mutableStateOf(emptySet<String>()) }
@@ -352,8 +406,8 @@ fun InboxScreen() {
                 }
                 val (unseen, loadedAll) = loaded
                 // The list keys rows by id and groups by day: a duplicated id would crash the
-                // LazyColumn and an out-of-order batch would scramble the day headers (and the
-                // spotlight's "newest urgent" lead). Normalise here, whatever the store handed up.
+                // LazyColumn and an out-of-order batch would scramble the day headers.
+                // Normalise here, whatever the store handed up.
                 // Sorted first, so a duplicated id keeps its newest copy, not whichever
                 // stale copy the store happened to hand up first.
                 val first = loadedAll.sortedByDescending { it.atMs }.distinctBy { it.id }
@@ -389,14 +443,10 @@ fun InboxScreen() {
             if (round == myRound) loading = false
         }
     }
-    val open: (Change) -> Unit = { change ->
-        val target = pageOf(change.kind)
-        // A kind with no page of its own (OUTING: MITAOE has no such module) maps back to
-        // the inbox itself; tapping it must do nothing, not log an open and re-push inbox.
-        if (target != INBOX) {
-            scope.logAction("inbox.open_change", "ui.inbox", "open ${change.kind.name.lowercase()}")
-            if (target in navTabs) nav.goTab(target) else nav.push(Route.Screen(target))
-        }
+    val open: (ErpInboxChange) -> Unit = { change ->
+        val target = pageOf(change.kind())
+        scope.logAction("inbox.open_change", "ui.inbox", "open ${change.kind().name.lowercase()}")
+        if (target in navTabs) nav.goTab(target) else nav.push(Route.Screen(target))
     }
     Page("Changes", INBOX, actions = {
         if (!changes.isNullOrEmpty()) {
@@ -433,7 +483,6 @@ fun InboxScreen() {
             return@Page
         }
         val newIds = fresh
-        val urgent = remember(list) { list.filter { it.urgent } }
         // A filter whose changes are gone (none left of that kind) falls back to all.
         val shownFilter = filter.takeIf { f -> f == InboxFilter.All || list.any { f.keeps(it) } } ?: InboxFilter.All
         val shown = remember(list, shownFilter) { list.filter { shownFilter.keeps(it) } }
@@ -445,10 +494,7 @@ fun InboxScreen() {
             // Intersect with the rows shown: unseen ids fetched a moment earlier can
             // name a change since trimmed/cleared, and "5 new · 3 total" must not render.
             item("summary") { InboxSummary(list.count { it.id in newIds }, list.size) }
-            if (shownFilter == InboxFilter.All && urgent.isNotEmpty()) {
-                item("spotlight") { Spotlight(urgent, Modifier.padding(top = 12.dp), open) }
-            }
-            item("filters") { InboxFilters(list, urgent.size, shownFilter) { filter = it } }
+            item("filters") { InboxFilters(list, shownFilter) { filter = it } }
             shown.groupBy { epochDayOf(it.atMs) }.forEach { (day, items) ->
                 item("day.$day") { DayHeader(dayLabel(day, today), items.count { it.id in newIds }, items.size) }
                 // Namespaced: a restored change id ("summary", "day.5") must not collide
@@ -463,7 +509,6 @@ fun InboxScreen() {
     if (confirmClear && list.isNotEmpty()) {
         ClearDialog(
             total = list.size,
-            urgent = list.count { it.urgent },
             new = list.count { it.id in fresh },
             onDismiss = { confirmClear = false; clearBaselineUnseen = null },
         ) {
@@ -549,100 +594,23 @@ private fun InboxSummary(new: Int, total: Int) {
     }
 }
 
-/** The urgent changes first, the newest one large with a button to its page. */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/** All, then each kind that has changes, with counts. */
 @Composable
-private fun Spotlight(urgent: List<Change>, modifier: Modifier = Modifier, open: (Change) -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    val danger = AppTheme.tones.danger
-    val lead = urgent.first()
-    Column(
-        modifier.fillMaxWidth()
-            .clip(MaterialTheme.shapes.extraLarge)
-            .background(danger.subtle)
-            .heroCookie()
-            .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 12.dp)
-            .testTag("inbox.spotlight"),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Lucide.TriangleAlert, null, Modifier.size(14.dp), tint = danger.base)
-            Text(
-                "Needs a look · ${urgent.size}",
-                Modifier.padding(start = 6.dp),
-                style = MaterialTheme.typography.labelLarge.nums(),
-                color = danger.base,
-            )
-        }
-        Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.Top) {
-            KindBadge(lead.kind, danger, 48.dp)
-            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(lead.title, style = MaterialTheme.typography.titleMedium, color = danger.onSubtle)
-                Text(lead.body, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = danger.onSubtle)
-                lead.delta?.let { DeltaPill(it, Modifier.padding(top = 10.dp).testTag("inbox.spotlight.delta"), large = true) }
-            }
-        }
-        if (pageOf(lead.kind) != INBOX) {
-            Button(
-                { open(lead) },
-                Modifier.padding(top = 14.dp).testTag("inbox.spotlight.open"),
-                colors = ButtonDefaults.buttonColors(scheme.error, scheme.onError),
-            ) {
-                Icon(iconOf(lead.kind), null, Modifier.size(ButtonDefaults.IconSize))
-                Text("Open ${pageNameOf(lead.kind)}", Modifier.padding(start = ButtonDefaults.IconSpacing))
-            }
-        }
-        // Capped: the spotlight is one LazyColumn item, so rendering every urgent
-        // change here defeats lazy composition when a sync lands dozens. The rest
-        // are in the day list directly below, under the Urgent filter too.
-        urgent.drop(1).take(2).forEach { change ->
-            HorizontalDivider(Modifier.padding(top = 12.dp), color = danger.base.copy(alpha = 0.22f))
-            Row(
-                Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-                    .then(if (pageOf(change.kind) != INBOX) Modifier.tappable({ open(change) }, change.title, Role.Button) else Modifier)
-                    .padding(vertical = 10.dp).testTag("inbox.spotlight.item"),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                KindBadge(change.kind, danger, 32.dp)
-                Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                    Text(change.title, style = MaterialTheme.typography.titleSmall, color = danger.onSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(change.body, style = MaterialTheme.typography.bodySmall, color = danger.onSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (pageOf(change.kind) != INBOX) Chevron()
-            }
-        }
-        if (urgent.size > 3) {
-            Text(
-                "+${urgent.size - 3} more below",
-                Modifier.padding(top = 10.dp).testTag("inbox.spotlight.more"),
-                style = MaterialTheme.typography.labelLarge.nums(),
-                color = danger.base,
-            )
-        }
-    }
-}
-
-/** All, Urgent, then each kind that has changes, with counts. */
-@Composable
-private fun InboxFilters(list: List<Change>, urgent: Int, picked: InboxFilter, onPick: (InboxFilter) -> Unit) {
+private fun InboxFilters(list: List<ErpInboxChange>, picked: InboxFilter, onPick: (InboxFilter) -> Unit) {
     val haptics = rememberHaptics()
-    val kinds = remember(list) { list.groupingBy { it.kind }.eachCount() }
+    val kinds = remember(list) { list.groupingBy { it.kind() }.eachCount() }
     val chips = buildList {
         add(Triple<InboxFilter, String, Int>(InboxFilter.All, "All", list.size))
-        if (urgent > 0) add(Triple(InboxFilter.Urgent, "Urgent", urgent))
-        ChangeKind.entries.forEach { kind -> kinds[kind]?.let { add(Triple(InboxFilter.Of(kind), labelOf(kind), it)) } }
+        ErpInboxKind.entries.forEach { kind -> kinds[kind]?.let { add(Triple(InboxFilter.Of(kind), labelOf(kind), it)) } }
     }
     LazyRow(
         Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp).testTag("inbox.filters"),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Keyed by the filter, not its label: two kinds can share a label (the
-        // else-branch "Update"), and duplicate LazyRow keys crash.
         items(chips, key = { it.first.toString() }) { (filter, label, count) ->
             val selected = filter == picked
-            val danger = filter == InboxFilter.Urgent
             val tag = when (filter) {
                 InboxFilter.All -> "all"
-                InboxFilter.Urgent -> "urgent"
                 is InboxFilter.Of -> filter.kind.name.lowercase()
             }
             FilterChip(
@@ -659,15 +627,7 @@ private fun InboxFilters(list: List<Change>, urgent: Int, picked: InboxFilter, o
                     )
                 },
                 leadingIcon = if (selected) ({ Icon(Lucide.Check, null, Modifier.size(FilterChipDefaults.IconSize)) }) else null,
-                colors = if (danger) {
-                    val tone = AppTheme.tones.danger
-                    FilterChipDefaults.filterChipColors(
-                        labelColor = tone.base,
-                        selectedContainerColor = tone.subtle,
-                        selectedLabelColor = tone.onSubtle,
-                        selectedLeadingIconColor = tone.onSubtle,
-                    )
-                } else FilterChipDefaults.filterChipColors(),
+                colors = FilterChipDefaults.filterChipColors(),
                 modifier = Modifier.testTag("inbox.filter.$tag"),
             )
         }
@@ -693,16 +653,13 @@ private fun DayHeader(day: String, new: Int, total: Int) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun ChangeRow(change: Change, new: Boolean, shape: Shape, onClick: () -> Unit) {
+private fun ChangeRow(change: ErpInboxChange, new: Boolean, shape: Shape, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val tones = AppTheme.tones
     val accent = tones.accent
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val badge = when {
-        change.urgent -> tones.danger
-        new -> tones.accentTone
-        else -> Tone(scheme.onSurfaceVariant, scheme.surfaceContainerHighest, scheme.onSurfaceVariant)
-    }
+    val badge = if (new) tones.accentTone
+    else Tone(scheme.onSurfaceVariant, scheme.surfaceContainerHighest, scheme.onSurfaceVariant)
     Row(
         Modifier.fillMaxWidth()
             .clip(shape)
@@ -716,19 +673,19 @@ private fun ChangeRow(change: Change, new: Boolean, shape: Shape, onClick: () ->
                     drawRoundRect(accent, Offset(x, 10.dp.toPx()), Size(w, size.height - 20.dp.toPx()), CornerRadius(w, w))
                 } else Modifier,
             )
-            .then(if (pageOf(change.kind) != INBOX) Modifier.tappable(onClick, change.title, Role.Button) else Modifier)
+            .tappable(onClick, change.title(), Role.Button)
             .padding(start = 12.dp, top = 12.dp, end = 14.dp, bottom = 12.dp)
             .testTag("inbox.change"),
         verticalAlignment = Alignment.Top,
     ) {
-        KindBadge(change.kind, badge, 40.dp)
+        KindBadge(change.kind(), badge, 40.dp)
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(change.title, Modifier.weight(1f).padding(end = 8.dp), style = MaterialTheme.typography.titleSmall)
+                Text(change.title(), Modifier.weight(1f).padding(end = 8.dp), style = MaterialTheme.typography.titleSmall)
                 Text(clock(minuteOf(change.atMs), is24Hour()), style = MaterialTheme.typography.labelSmall.nums(), color = scheme.onSurfaceVariant)
             }
-            Text(change.body, Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-            val delta = change.delta
+            Text(change.body(), Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+            val delta = change.delta()
             if (delta != null || new) {
                 FlowRow(
                     Modifier.padding(top = 8.dp),
@@ -736,10 +693,7 @@ private fun ChangeRow(change: Change, new: Boolean, shape: Shape, onClick: () ->
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (delta != null) {
-                        DeltaPill(delta)
-                        delta.label?.let { StatusChip(it, if (delta.tone == ChangeTone.DANGER) tones.danger else neutralTone, Modifier.testTag("inbox.change.label")) }
-                    }
+                    if (delta != null) DeltaPill(delta, change.deltaTone())
                     if (new) StatusChip("New", tones.accentTone, Modifier.testTag("inbox.change.new"))
                 }
             }
@@ -747,23 +701,20 @@ private fun ChangeRow(change: Change, new: Boolean, shape: Shape, onClick: () ->
     }
 }
 
-/** "78% → 73%" in the delta's tone; just the new value when there was none before. */
+/** "78% \u2192 73%" in the move's tone; just the new value when there was none before. */
 @Composable
-private fun DeltaPill(delta: ChangeDelta, modifier: Modifier = Modifier, large: Boolean = false) {
-    val tone = toneOf(delta.tone)
-    val bg = if (large) tone.base else tone.subtle
-    val fg = if (large) MaterialTheme.colorScheme.surface else tone.onSubtle
+private fun DeltaPill(delta: Pair<String?, String>, tone: Tone) {
     Text(
         buildAnnotatedString {
-            delta.before?.let { before ->
-                withStyle(SpanStyle(color = fg, fontWeight = FontWeight.Medium)) { append(before) }
-                append(" → ")
+            delta.first?.let { before ->
+                withStyle(SpanStyle(color = tone.onSubtle, fontWeight = FontWeight.Medium)) { append(before) }
+                append(" \u2192 ")
             }
-            append(delta.after)
+            append(delta.second)
         },
-        modifier.background(bg, RoundedCornerShape(50)).padding(horizontal = if (large) 12.dp else 9.dp, vertical = if (large) 5.dp else 3.dp).testTag("inbox.delta"),
-        style = (if (large) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelMedium).nums(fontWeight = FontWeight.Bold),
-        color = fg,
+        Modifier.background(tone.subtle, RoundedCornerShape(50)).padding(horizontal = 9.dp, vertical = 3.dp).testTag("inbox.delta"),
+        style = MaterialTheme.typography.labelMedium.nums(fontWeight = FontWeight.Bold),
+        color = tone.onSubtle,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
@@ -771,14 +722,14 @@ private fun DeltaPill(delta: ChangeDelta, modifier: Modifier = Modifier, large: 
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun KindBadge(kind: ChangeKind, tone: Tone, size: Dp) {
+private fun KindBadge(kind: ErpInboxKind, tone: Tone, size: Dp) {
     Box(Modifier.size(size).background(tone.subtle, shapeOf(kind)), Alignment.Center) {
         Icon(iconOf(kind), null, Modifier.size(size * 0.45f), tint = tone.base)
     }
 }
 
 @Composable
-private fun ClearDialog(total: Int, urgent: Int, new: Int, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+private fun ClearDialog(total: Int, new: Int, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     val tones = AppTheme.tones
     AppDialog(
         onDismiss = onDismiss,
@@ -796,7 +747,6 @@ private fun ClearDialog(total: Int, urgent: Int, new: Int, onDismiss: () -> Unit
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (urgent > 0) StatusChip("$urgent urgent", tones.danger)
             if (new > 0) StatusChip("$new new", tones.accentTone)
             StatusChip("$total in all", neutralTone)
         }
@@ -807,62 +757,23 @@ private fun ClearDialog(total: Int, urgent: Int, new: Int, onDismiss: () -> Unit
     }
 }
 
-@Composable
-private fun toneOf(tone: ChangeTone): Tone = when (tone) {
-    ChangeTone.NEUTRAL -> neutralTone
-    ChangeTone.POSITIVE -> AppTheme.tones.success
-    ChangeTone.WARNING -> AppTheme.tones.warning
-    ChangeTone.DANGER -> AppTheme.tones.danger
-}
-
-private fun labelOf(kind: ChangeKind): String = when (kind) {
-    ChangeKind.ATTENDANCE -> "Attendance"
-    ChangeKind.MARKS -> "Marks"
-    ChangeKind.TIMETABLE -> "Timetable"
-    ChangeKind.EXAMS -> "Exams"
-    ChangeKind.GRADES -> "Grades"
-    ChangeKind.FILES -> "Files"
-    ChangeKind.CALENDAR -> "Calendar"
-    ChangeKind.OUTING -> "Outing"
-    else -> "Update"
-}
-
-private fun pageNameOf(kind: ChangeKind): String = when (kind) {
-    ChangeKind.FILES -> "course page"
-    else -> labelOf(kind).lowercase()
+private fun labelOf(kind: ErpInboxKind): String = when (kind) {
+    ErpInboxKind.ATTENDANCE -> "Attendance"
+    ErpInboxKind.NOTICES -> "Notices"
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun shapeOf(kind: ChangeKind): Shape = when (kind) {
-    ChangeKind.ATTENDANCE -> MaterialShapes.Cookie9Sided.toShape()
-    ChangeKind.MARKS -> MaterialShapes.Sunny.toShape()
-    ChangeKind.TIMETABLE -> MaterialShapes.Clover4Leaf.toShape()
-    ChangeKind.EXAMS -> MaterialShapes.Cookie7Sided.toShape()
-    ChangeKind.GRADES -> MaterialShapes.SoftBurst.toShape()
-    ChangeKind.FILES -> MaterialShapes.Gem.toShape()
-    ChangeKind.CALENDAR -> MaterialShapes.Flower.toShape()
-    else -> MaterialShapes.Pentagon.toShape()
+private fun shapeOf(kind: ErpInboxKind): Shape = when (kind) {
+    ErpInboxKind.ATTENDANCE -> MaterialShapes.Cookie9Sided.toShape()
+    ErpInboxKind.NOTICES -> MaterialShapes.Flower.toShape()
 }
 
-private fun iconOf(kind: ChangeKind): ImageVector = when (kind) {
-    ChangeKind.ATTENDANCE -> Lucide.CalendarCheck
-    ChangeKind.MARKS -> Lucide.ClipboardList
-    ChangeKind.TIMETABLE -> Lucide.CalendarClock
-    ChangeKind.EXAMS -> Lucide.BookOpenCheck
-    ChangeKind.GRADES -> Lucide.GraduationCap
-    ChangeKind.FILES -> Lucide.FileText
-    ChangeKind.CALENDAR -> Lucide.CalendarDays
-    else -> Lucide.Bell
+private fun iconOf(kind: ErpInboxKind): ImageVector = when (kind) {
+    ErpInboxKind.ATTENDANCE -> Lucide.CalendarCheck
+    ErpInboxKind.NOTICES -> Lucide.Bell
 }
 
-fun pageOf(kind: ChangeKind): String = when (kind) {
-    ChangeKind.ATTENDANCE -> "attendance"
-    ChangeKind.MARKS -> "marks"
-    ChangeKind.TIMETABLE -> "timetable"
-    ChangeKind.EXAMS -> "exams"
-    ChangeKind.GRADES -> "grades"
-    ChangeKind.FILES -> "coursepage"
-    ChangeKind.CALENDAR -> "calendar"
-    else -> "inbox"
+fun pageOf(kind: ErpInboxKind): String = when (kind) {
+    ErpInboxKind.ATTENDANCE -> "attendance"
+    ErpInboxKind.NOTICES -> "notices"
 }

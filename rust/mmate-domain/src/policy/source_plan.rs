@@ -290,12 +290,11 @@ mod tests {
             "exam_schedule",
             "mentor",
         ];
-        const UNSUPPORTED: [&str; 12] = [
+        const UNSUPPORTED: [&str; 11] = [
             "grades",
             "academic_calendar",
             "grade_details",
             "grade_history",
-            "biometric",
             "profile",
             "general_outing",
             "weekend_outing",

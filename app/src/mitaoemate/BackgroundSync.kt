@@ -25,9 +25,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import mitaoemate.core.Change
-import mitaoemate.core.ChangeKind
 import mitaoemate.core.ChangesAction
+import mitaoemate.core.ErpInboxChange
+import mitaoemate.core.ErpInboxChangeDetail
+import mitaoemate.core.ErpInboxKind
 import mitaoemate.core.DevAction
 import mitaoemate.core.SettingChange
 import mitaoemate.data.AppCore
@@ -185,7 +186,7 @@ object BackgroundSync {
         }
     }
 
-    /** Drops every posted change notification (marks, attendance, …): on sign-out / switch they are the last student's. */
+    /** Drops every posted change notification (attendance, notices): on sign-out / switch they are the last student's. */
     suspend fun cancelNotifications(context: Context) =
         offMain("notify", "cancel") {
             val app = context.applicationContext
@@ -205,7 +206,7 @@ object BackgroundSync {
                     }
                 }
             }
-            ChangeKind.entries.forEach { kind ->
+            ErpInboxKind.entries.forEach { kind ->
                 contained { NotificationManagerCompat.from(app).cancel(kind.ordinal + 100) }
             }
         }
@@ -213,20 +214,26 @@ object BackgroundSync {
     fun notifyTest(context: Context) {
         notify(
             context,
-            listOf(Change("test", ChangeKind.ATTENDANCE, System.currentTimeMillis(), "Sample course (Theory)", "Attendance posted · 1 class present, now 92%", null, null, false, null)),
+            listOf(
+                ErpInboxChange(
+                    "test",
+                    System.currentTimeMillis(),
+                    ErpInboxChangeDetail.AttendancePercentChanged("SAMPLE", "Sample course (Theory)", 91f, 92f),
+                ),
+            ),
         )
     }
 
     /**
      * Posts one notification per kind for [changes] (newest first), each on its kind's channel (so
-     * the student can mute marks but keep attendance): tapping opens the inbox, "Open …" the page,
+     * the student can mute notices but keep attendance): tapping opens the inbox, "Open …" the page,
      * "Mark as seen" clears the inbox's new count ([SeenReceiver]). Returns true only when every
      * kind posted, so a caller advancing the notification watermark on true cannot skip a kind
      * whose post threw (re-posting the kinds that landed replaces them by id). An empty list
      * posts nothing and returns true: no kind failed, so the watermark may still advance —
      * false there would re-present the same empty batch on every later check.
      */
-    internal fun notify(context: Context, changes: List<Change>): Boolean {
+    internal fun notify(context: Context, changes: List<ErpInboxChange>): Boolean {
         if (changes.isEmpty()) return true
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
         // Permission granted is not enough: notifications switched off for the
@@ -240,7 +247,7 @@ object BackgroundSync {
         val channels = contained {
             if (Build.VERSION.SDK_INT >= 26) {
                 manager.deleteNotificationChannel(OLD_CHANNEL)
-                for (kind in ChangeKind.entries) {
+                for (kind in ErpInboxKind.entries) {
                     manager.createNotificationChannel(
                         NotificationChannel(channelOf(kind), channelNameOf(kind), NotificationManager.IMPORTANCE_DEFAULT).apply {
                             description = "${pluralLabelOf(kind).replaceFirstChar { it.uppercase() }} on ERP"
@@ -275,7 +282,7 @@ object BackgroundSync {
         }
         val now = System.currentTimeMillis()
         var posted = 0
-        val byKind = changes.groupBy { it.kind }
+        val byKind = changes.groupBy { it.kind() }
         for ((kind, list) in byKind) {
             // Isolated per kind: one kind's build/post throw must not skip the
             // remaining kinds, and the return value counts what actually posted.
@@ -285,7 +292,7 @@ object BackgroundSync {
                 // and a huge string cannot fail the post's Binder transaction.
                 // Only the first six are ever shown (content text + inbox
                 // lines), so only those are cleaned, however large the batch.
-                val cleaned = list.take(6).map { (cleanClassText(it.title, 80) ?: "Update") to (cleanClassText(it.body, 500) ?: "") }
+                val cleaned = list.take(6).map { (cleanClassText(it.title(), 80) ?: "Update") to (cleanClassText(it.body(), 500) ?: "") }
                 val title = if (list.size == 1) cleaned[0].first else "${list.size} ${pluralLabelOf(kind)}"
                 val style = if (list.size == 1) NotificationCompat.BigTextStyle().bigText(cleaned[0].second)
                 else NotificationCompat.InboxStyle().also { s -> cleaned.take(6).forEach { s.addLine("${it.first} · ${it.second}") } }
@@ -314,22 +321,14 @@ object BackgroundSync {
     }
 }
 
-private fun channelOf(kind: ChangeKind) = "changes.${kind.name.lowercase()}"
+private fun channelOf(kind: ErpInboxKind) = "changes.${kind.name.lowercase()}"
 
-private fun channelNameOf(kind: ChangeKind) = when (kind) {
-    ChangeKind.FILES -> "Course files"
-    else -> kind.name.lowercase().replaceFirstChar { it.uppercase() }
-}
+private fun channelNameOf(kind: ErpInboxKind) =
+    kind.name.lowercase().replaceFirstChar { it.uppercase() }
 
-private fun pluralLabelOf(kind: ChangeKind) = when (kind) {
-    ChangeKind.ATTENDANCE -> "attendance updates"
-    ChangeKind.MARKS -> "marks updates"
-    ChangeKind.TIMETABLE -> "timetable updates"
-    ChangeKind.EXAMS -> "exam updates"
-    ChangeKind.GRADES -> "grade updates"
-    ChangeKind.FILES -> "new course files"
-    ChangeKind.CALENDAR -> "calendar updates"
-    else -> "${kind.name.lowercase()} updates"
+private fun pluralLabelOf(kind: ErpInboxKind) = when (kind) {
+    ErpInboxKind.ATTENDANCE -> "attendance updates"
+    ErpInboxKind.NOTICES -> "notice updates"
 }
 
 class SeenReceiver : android.content.BroadcastReceiver() {

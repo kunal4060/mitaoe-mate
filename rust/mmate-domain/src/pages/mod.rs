@@ -1,5 +1,4 @@
-//! Pure app-specific page models and parsers (mess menu, nav tabs and ERP assets).
+//! Pure app-specific page models and parsers (nav tabs and ERP assets).
 
 pub mod erp_assets;
-pub mod mess_menu;
 pub mod nav_tabs;

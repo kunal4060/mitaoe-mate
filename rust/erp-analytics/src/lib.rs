@@ -16,15 +16,13 @@
 #[cfg(feature = "ffi")]
 boltffi::scaffolding!();
 
-pub mod biometric;
 pub mod calendar;
 pub mod calendar_diff;
 pub mod changes_diff;
-pub mod course_page;
 pub mod exams;
+pub mod file_link;
 pub mod grades_plan;
 pub mod marks;
-pub mod outing;
 pub mod profile;
 pub mod records;
 pub mod wrapped;

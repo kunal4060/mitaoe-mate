@@ -4,7 +4,7 @@
 
 use crate::error::ErpResult;
 use crate::http::{Request, Response, url_encode};
-use crate::inputs::{BiometricDate, CourseId, CourseType, SemesterId};
+use crate::inputs::{CourseId, CourseType, SemesterId};
 use crate::machine::{Machine, Signed, Step, signed_page};
 use crate::parser::calendar;
 use crate::types::{AcademicCalendarData, CalendarEntry};
@@ -155,17 +155,6 @@ pub fn grade_view_details(s: &Signed, semester: &SemesterId, course: &CourseId) 
             ("semesterSubId", semester.as_str()),
             ("courseId", course.as_str()),
             ("_csrf", &s.csrf),
-        ],
-    )
-}
-
-pub fn biometric(s: &Signed, date: &BiometricDate) -> Request {
-    Request::form(
-        s.url("/erp/getStudBioHistory"),
-        &[
-            ("_csrf", &s.csrf),
-            ("fromDate", date.as_str()),
-            ("authorizedID", &s.registration_number),
         ],
     )
 }

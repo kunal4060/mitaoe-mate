@@ -1,6 +1,6 @@
-//! What's on now and next, in India time, from the saved timetable, exam schedule, attendance
-//! and mess timings: one answer for the live updates, In class, the widgets, the Quick Settings
-//! tile, the Mess or exams tab, the assistant and the phone calendar. Kotlin only draws it and
+//! What's on now and next, in India time, from the saved timetable, exam schedule and
+//! attendance: one answer for the live updates, In class, the widgets, the Quick Settings
+//! tile, the assistant and the phone calendar. Kotlin only draws it and
 //! does the Android part (notifications, the Do Not Disturb rule, the alarm at `wake_at_ms`).
 
 #[cfg(test)]
@@ -8,15 +8,12 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use serde::{Deserialize, Serialize};
 use tracing::info;
 
-use crate::{Core, traced_sync};
+use crate::Core;
 use erp_analytics::calendar_diff::{CalendarDiff, CalendarRow, SyncEvent, calendar_diff};
 use erp_analytics::exams::{ExamGroup, ScheduledPaper};
-use erp_analytics::outing::{OutingRequest, OutingStanding};
-use erp_analytics::records::{AttendanceCourse, CalendarMark, ClassDay, ClassKind, ClassSlot};
-use mmate_domain::pages::mess_menu::{Meal, current_or_next_meal, window_at as window};
+use erp_analytics::records::{CalendarMark, ClassDay, ClassKind, ClassSlot};
 
 impl Core {
     /// [`ist_at`](erp_analytics::records::ist_at) now, by the runtime's clock.
@@ -28,24 +25,16 @@ use mmate_domain::now::ClassAdvice;
 use mmate_domain::now::ClassUp;
 use mmate_domain::now::ExamNow;
 use mmate_domain::now::LiveClass;
-use mmate_domain::now::MealNow;
 use mmate_domain::now::Now;
 use mmate_domain::now::NowPaper;
-use mmate_domain::now::NowTab;
-use mmate_domain::now::OutingUpdate;
-use mmate_domain::policy::settings_rows::MealWindow;
 use mmate_domain::policy::settings_rows::{LiveUpdateKind, Settings};
 use page_client::dates::{self, DAY_MS};
 
 const DAY: i32 = 1440;
 /// Days ahead the next class and In class look.
 const AHEAD: i32 = 8;
-/// The Mess or exams tab shows a meal from this many minutes before it is served.
-const MEAL_LEAD: i32 = 30;
 /// Exams show (the tab, the live update) from this many minutes before a paper.
 const EXAM_LEAD: i32 = 60;
-/// The tab leaves Exams this many minutes after a paper starts.
-const EXAM_TAIL: i32 = 20;
 /// The live update shows the next class from this many minutes before the day's first.
 const CLASS_LEAD: i32 = 30;
 /// A live paper's length when ERP gives no end and no paper of its exam has one.
@@ -61,7 +50,6 @@ const CALENDAR_DAYS: i32 = 14;
 /// not land in the phone calendar or be retried against the provider on
 /// every sync. Ten years is past any semester either source describes.
 const CALENDAR_HORIZON_DAYS: i32 = 3660;
-pub(crate) const OUTINGS_FILE: &str = "live_outings.json";
 
 impl Core {
     /// What's on at `at_ms` (unix ms).
@@ -80,25 +68,9 @@ impl Core {
         now
     }
 
-    /// The Mess or exams tab at `at_ms` (unix ms): reads only the exam schedule.
-    pub fn now_tab(&self, flow: String, at_ms: i64) -> NowTab {
-        let (today, minute) = ist(at_ms);
-        let groups = self
-            .cached_exams(flow.clone(), String::new())
-            .map(|e| e.groups)
-            .unwrap_or_default();
-        let menu = self.docs_active_mess_menu(flow).is_some();
-        tab_of(
-            today,
-            minute,
-            &groups,
-            &self.settings().mess_windows(),
-            menu,
-        )
-    }
-
     /// What the phone calendar sync writes over `rows` at `at_ms`: the next two weeks of
-    /// classes, the dated papers and the academic calendar's holidays, exam and no-class days.
+    /// classes, the dated papers and the academic calendar's holidays. (Exam sittings
+    /// already ride `groups`; no-class days have no clean source and are not invented.)
     pub fn calendar_plan(&self, flow: String, at_ms: i64, rows: Vec<CalendarRow>) -> CalendarDiff {
         // Demo preview serves sample pages from RAM over the real student's
         // account: diffing them against the phone calendar would delete the
@@ -115,69 +87,34 @@ impl Core {
             .scheduled_days(&flow, today, CALENDAR_DAYS)
             .unwrap_or_default();
         let groups = self
-            .cached_exams(flow.clone(), String::new())
-            .map(|e| e.groups)
+            .cached_exams(flow.clone())
+            .map(exam_groups)
             .unwrap_or_default();
-        let marked: Vec<_> = (self
-            .cached_calendar(flow, String::new())
-            .map(|c| c.months)
-            .unwrap_or_default())
-        .into_iter()
-        .flat_map(|m| m.days)
-        .filter_map(|d| Some((d.day, d.mark?, d.title, d.label)))
-        .collect();
+        // Holidays only: exam sittings are already in `groups`
+        // above, so marking them here too would double-write them.
+        // A raw-text holiday date cannot sit on the phone calendar.
+        let marked: Vec<_> = self
+            .cached_calendar(flow)
+            .map(|c| c.events)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|event| event.kind == mmate_domain::erp_pages::ErpCalendarEventKind::Holiday)
+            .filter_map(|event| {
+                let day = mmate_domain::foundations::dates::iso_day_number(&event.date)
+                    .and_then(|day| i32::try_from(day).ok())?;
+                Some((
+                    day,
+                    CalendarMark::Holiday,
+                    event.title,
+                    "Holiday".to_string(),
+                ))
+            })
+            .collect();
         let wanted = calendar_events(today, &days, &groups, marked);
         let events = wanted.len();
         let diff = calendar_diff(rows, wanted, at(today, 0));
         info!(events, "calendar plan");
         diff
-    }
-
-    /// The cached outing requests against the last look: one pending for a trip still ahead
-    /// (ERP keeps old ones pending) shows, one that went from pending to decided shows its
-    /// outcome, one gone (cancelled) or pending without a trip ahead goes. With outing Live
-    /// updates off every one goes, and the look is still saved so turning them on again doesn't
-    /// replay old outcomes.
-    pub fn outing_updates(&self, flow: String) -> Vec<OutingUpdate> {
-        // Demo preview serves sample outings over the real student's
-        // account: showing them would post live updates for a fake trip,
-        // and saving their standings would overwrite the real student's
-        // last look, replaying or swallowing a real outcome after exit.
-        if self.is_demo_preview() {
-            info!("outing updates skipped in demo preview");
-            return Vec::new();
-        }
-        // Serialised: two concurrent looks both read the same `seen`, both
-        // showed a just-decided outcome, and the later write could resurrect
-        // standings the earlier one had already moved past.
-        static LOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _look = LOOK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        traced_sync("outing_updates", &flow, || {
-            let requests: Vec<OutingRequest> = (self.cached_general_outing(flow.clone()))
-                .map(|o| o.requests)
-                .unwrap_or_default()
-                .into_iter()
-                .chain(
-                    self.cached_weekend_outing(flow.clone())
-                        .map(|o| o.requests)
-                        .unwrap_or_default(),
-                )
-                .chain(
-                    self.cached_vacation_outing(flow.clone())
-                        .map(|o| o.requests)
-                        .unwrap_or_default(),
-                )
-                .collect();
-            let seen = self.read::<SeenOutings>(OUTINGS_FILE);
-            let on = self.settings().live_update_enabled(LiveUpdateKind::Outings);
-            let (updates, now) = outing_updates(seen, requests, on);
-            self.write_plain(OUTINGS_FILE, &now);
-            info!(updates = updates.len(), "outing updates");
-            Ok(updates)
-        })
-        .unwrap_or_default()
     }
 }
 
@@ -190,24 +127,21 @@ impl Core {
         from: i32,
         count: i32,
     ) -> Option<Vec<(i32, Vec<ClassSlot>)>> {
-        let timetable = self.cached_timetable(flow.to_owned())?;
-        let mut days: Vec<(i32, Vec<ClassSlot>)> = if self.settings().calculated_insights {
-            self.timetable_days(flow.to_owned(), from, count)
-                .into_iter()
-                .map(|d| {
-                    let slots = d.classes.into_iter().filter(|c| c.state != ClassDay::Off);
-                    (d.day, slots.map(|c| c.slot).collect())
-                })
-                .collect()
-        } else {
-            (from..from.saturating_add(count))
-                .map(|day| {
-                    let weekday = i32::from(dates::weekday(i64::from(day)).mon0());
-                    let slots = timetable.slots.iter().filter(|s| s.day == weekday);
-                    (day, slots.cloned().collect())
-                })
-                .collect()
-        };
+        // Clean timetable only (bridge envelope under the stored
+        // current term): no saved timetable, no scheduled days.
+        // `timetable_days` builds bare held days from the weekly
+        // slots — the legacy calendar-mark/attendance joins went
+        // with the legacy page; calculated insights no longer
+        // changes this until those pages swap.
+        self.cached_timetable(flow.to_owned())?;
+        let mut days: Vec<(i32, Vec<ClassSlot>)> = self
+            .timetable_days(flow.to_owned(), from, count)
+            .into_iter()
+            .map(|d| {
+                let slots = d.classes.into_iter().filter(|c| c.state != ClassDay::Off);
+                (d.day, slots.map(|c| c.slot).collect())
+            })
+            .collect();
         for (_, slots) in &mut days {
             slots.sort_by_key(|s| s.start);
         }
@@ -222,32 +156,87 @@ impl Core {
                 .map(|a| a.courses)
                 .unwrap_or_default())
             .into_iter()
-            .map(|c| (c.key.clone(), c))
+            .map(|c| {
+                let kind = if c.course_type.eq_ignore_ascii_case("lab") {
+                    "lab"
+                } else {
+                    "theory"
+                };
+                (format!("{}.{kind}", c.course_code), c)
+            })
             .collect()
         } else {
             HashMap::new()
         };
         Inputs {
-            mess_menu: self.docs_active_mess_menu(flow.to_owned()).is_some(),
             days: self.scheduled_days(flow, ist(at_ms).0, AHEAD),
-            exams: self
-                .cached_exams(flow.to_owned(), String::new())
-                .map(|e| e.groups),
+            exams: self.cached_exams(flow.to_owned()).map(exam_groups),
             attendance,
             settings,
         }
     }
 }
 
+/// The clean exam schedule as the groups `now_of` / the calendar
+/// read, grouped by the ERP's verbatim registration kind
+/// (`Regular` / `Backlog` / …) — the bridge record has no exam-type
+/// group (CAT/FAT) to name. Absent fields stay absent (reporting,
+/// session, venue, seat: the Admit Card page owns seats); the
+/// theory/lab kind follows the timetable swap's rule (code suffix
+/// `L` is the only printed kind signal).
+pub(crate) fn exam_groups(schedule: crate::erp_bridge::ErpExamSchedule) -> Vec<ExamGroup> {
+    let mut groups: Vec<ExamGroup> = Vec::new();
+    for exam in schedule.exams {
+        let kind = if exam.course_code.ends_with('L') {
+            ClassKind::Lab
+        } else {
+            ClassKind::Theory
+        };
+        let paper = ScheduledPaper {
+            key: format!(
+                "{}.{}",
+                exam.course_code,
+                if kind == ClassKind::Lab {
+                    "lab"
+                } else {
+                    "theory"
+                }
+            ),
+            name: exam
+                .course_name
+                .clone()
+                .unwrap_or_else(|| exam.course_code.clone()),
+            code: exam.course_code,
+            kind,
+            course_type: String::new(),
+            slot: exam.slot_label,
+            day: dates::parse_iso_date(&exam.date).and_then(|d| i32::try_from(d).ok()),
+            start: exam.start_min.map(i32::from),
+            end: exam.end_min.map(i32::from),
+            reporting: None,
+            session: None,
+            venue: None,
+            seat: None,
+            seat_no: None,
+        };
+        match groups.iter_mut().find(|g| g.name == exam.registration_kind) {
+            Some(group) => group.papers.push(paper),
+            None => groups.push(ExamGroup {
+                name: exam.registration_kind,
+                papers: vec![paper],
+            }),
+        }
+    }
+    groups
+}
+
 /// What [`now_of`] reads.
 pub(crate) struct Inputs {
     pub(crate) days: Option<Vec<(i32, Vec<ClassSlot>)>>,
     pub(crate) exams: Option<Vec<ExamGroup>>,
-    /// By `AttendanceCourse::key`; empty without calculated insights.
-    pub(crate) attendance: HashMap<String, AttendanceCourse>,
+    /// By `<code>.theory` / `<code>.lab`; empty without calculated insights.
+    pub(crate) attendance: HashMap<String, crate::erp_bridge::ErpAttendanceCourse>,
     pub(crate) settings: Settings,
-    /// Whether a mess menu is set: without one the tab never names a meal.
-    pub(crate) mess_menu: bool,
 }
 
 pub(crate) fn now_of(at_ms: i64, inputs: &Inputs) -> Now {
@@ -258,7 +247,6 @@ pub(crate) fn now_of(at_ms: i64, inputs: &Inputs) -> Now {
         .iter()
         .find(|(d, _)| *d == today)
         .map_or(&[][..], |(_, s)| s);
-    let windows = inputs.settings.mess_windows();
 
     // A corrupt cache slot (negative start, end at/before start, end past
     // midnight) is dropped here as `quiet`/the calendar drop it: taken
@@ -468,14 +456,6 @@ pub(crate) fn now_of(at_ms: i64, inputs: &Inputs) -> Now {
         ahead
     });
 
-    let next_meal = current_or_next_meal(minute, windows.clone());
-    let meal = MealNow {
-        meal: next_meal.unwrap_or(Meal::Breakfast),
-        day: today.saturating_add(i32::from(next_meal.is_none())),
-        started: next_meal.is_some_and(|m| minute >= window(&windows, m).start),
-        windows: windows.clone(),
-    };
-
     let wakes = [live_wake, quiet_wake.filter(|_| s.class_mode)];
     Now {
         today,
@@ -484,8 +464,6 @@ pub(crate) fn now_of(at_ms: i64, inputs: &Inputs) -> Now {
         live_class,
         exam_now,
         papers_ahead,
-        meal,
-        tab: tab_of(today, minute, groups, &windows, inputs.mess_menu),
         quiet,
         wake_at_ms: wakes.into_iter().flatten().min().map(|m| at(today, m)),
     }
@@ -563,58 +541,35 @@ fn quiet(
     (current.map(|(.., name)| name.clone()), wake)
 }
 
-fn tab_of(
-    today: i32,
-    minute: i32,
-    groups: &[ExamGroup],
-    windows: &[MealWindow],
-    menu: bool,
-) -> NowTab {
-    let exam = groups
-        .iter()
-        .flat_map(|g| &g.papers)
-        .filter(|p| p.day == Some(today))
-        .any(|p| match p.start {
-            // Untimed today: the Exams tab all day. A corrupt start past
-            // midnight is not untimed and must not claim the tab tonight.
-            None => true,
-            Some(s) => {
-                (0..DAY).contains(&s)
-                    && (s.saturating_sub(EXAM_LEAD)..s.saturating_add(EXAM_TAIL)).contains(&minute)
-            }
-        });
-    if exam {
-        return NowTab::Exams;
-    }
-    if !menu {
-        return NowTab::Menu;
-    }
-    Meal::ALL
-        .into_iter()
-        .find(|m| {
-            let w = window(windows, *m);
-            (w.start.saturating_sub(MEAL_LEAD)..w.end).contains(&minute)
-        })
-        .map_or(NowTab::Menu, |meal| NowTab::Meal { meal })
-}
-
 /// Shown when it is close to 75% (no class to spare, or one or two with skip advice on).
-fn advice(settings: &Settings, course: Option<&AttendanceCourse>) -> Option<ClassAdvice> {
-    // No counted class yet has no advice to show — sessions_held is checked
-    // too, so a corrupt cache with a positive total but nothing counted
-    // cannot surface "Don't skip" / "Attend N" (nor can a drifted can_skip
-    // of 1–2 at total 0). The app reads the same course as "No classes yet".
+fn advice(
+    settings: &Settings,
+    course: Option<&crate::erp_bridge::ErpAttendanceCourse>,
+) -> Option<ClassAdvice> {
+    // Planner advice only from a verdict the clean planner actually
+    // gave: while MITAOE's threshold and OD rule are unmeasured the
+    // record's verdict fields are `None` (unknown rule, no verdict),
+    // so no skip/attend advice is derived here either. No counted
+    // class yet has no advice to show.
     let course = course
         .filter(|_| settings.calculated_insights)
-        .filter(|c| c.total > 0 && c.sessions_held > 0)?;
+        .filter(|c| c.classes_total > 0)?;
     let skips = settings.effective_skip_advice();
-    let danger = !course.safe || course.debarred || (skips && course.can_skip == 0);
-    (!course.advice.is_empty() && (danger || (skips && (1..=2).contains(&course.can_skip)))).then(
-        || ClassAdvice {
-            text: course.advice.clone(),
-            danger,
-        },
-    )
+    match (course.skippable, course.classes_needed) {
+        (_, Some(needed)) if needed > 0 => Some(ClassAdvice {
+            text: format!("Attend {needed}"),
+            danger: true,
+        }),
+        (Some(0), Some(0)) if skips => Some(ClassAdvice {
+            text: "Don't skip".into(),
+            danger: true,
+        }),
+        (Some(can_skip), Some(0)) if skips && (1..=2).contains(&can_skip) => Some(ClassAdvice {
+            text: format!("Can skip {can_skip}"),
+            danger: false,
+        }),
+        _ => None,
+    }
 }
 
 fn live(
@@ -840,87 +795,4 @@ fn calendar_events(
         }
     }
     events
-}
-
-/// [`OUTINGS_FILE`]: the standing each request had at the last look.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SeenOutings {
-    #[serde(default)]
-    standings: BTreeMap<String, StoredStanding>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum StoredStanding {
-    Pending,
-    Approved,
-    Rejected,
-    Other,
-}
-
-impl From<OutingStanding> for StoredStanding {
-    fn from(standing: OutingStanding) -> Self {
-        match standing {
-            OutingStanding::Pending => Self::Pending,
-            OutingStanding::Approved => Self::Approved,
-            OutingStanding::Rejected => Self::Rejected,
-            OutingStanding::Other => Self::Other,
-        }
-    }
-}
-
-pub(crate) fn outing_updates(
-    seen: Option<SeenOutings>,
-    requests: Vec<OutingRequest>,
-    on: bool,
-) -> (Vec<OutingUpdate>, SeenOutings) {
-    let was = seen.unwrap_or_default().standings;
-    let mut now = SeenOutings::default();
-    let mut updates = Vec::new();
-    // One update per key: a duplicated request in the cache otherwise
-    // emitted Show and Hide for the same key in one batch (the last copy
-    // is the one `now.standings` kept, so it is the one that speaks).
-    let mut seen_keys: HashSet<String> = HashSet::new();
-    let mut requests: Vec<OutingRequest> = requests
-        .into_iter()
-        .rev()
-        .filter(|request| {
-            seen_keys.insert(format!("{:?}.{}", request.kind, request.key).to_lowercase())
-        })
-        .collect();
-    requests.reverse();
-    for request in requests {
-        let key = format!("{:?}.{}", request.kind, request.key).to_lowercase();
-        let standing = StoredStanding::from(request.standing);
-        let pending = standing == StoredStanding::Pending;
-        now.standings.insert(key.clone(), standing);
-        if pending && request.highlight.is_none() {
-            updates.push(OutingUpdate::Hide { key });
-        } else if pending
-            || was
-                .get(&key)
-                .is_some_and(|w| *w == StoredStanding::Pending && *w != standing)
-        {
-            // Pending for a trip still ahead (also newly applied), or just decided.
-            updates.push(OutingUpdate::Show { key, request });
-        }
-    }
-    for (key, standing) in was {
-        if standing == StoredStanding::Pending && !now.standings.contains_key(&key) {
-            updates.push(OutingUpdate::Hide { key });
-        }
-    }
-    if !on {
-        // Everything seen, so a shown one (pending, or decided within the hour) goes too.
-        updates = (now.standings.keys().cloned())
-            .map(|key| OutingUpdate::Hide { key })
-            .chain(updates.into_iter().filter_map(|u| match u {
-                OutingUpdate::Hide { key } if !now.standings.contains_key(&key) => {
-                    Some(OutingUpdate::Hide { key })
-                }
-                _ => None,
-            }))
-            .collect();
-    }
-    (updates, now)
 }

@@ -62,8 +62,6 @@ const START_EPOCH_MS: i64 = 1_794_218_405_000;
 const SIM_USER: &str = "22BCE0001";
 const SIM_PASS: &str = "VoprPass123!";
 const SEMESTERS: [&str; 3] = ["AP2026271", "AP2025264", "AP2025261"];
-const COURSE_ID: &str = "AP2026271000055";
-const CLASS_ID: &str = "AP2026271000046";
 
 const SEMESTERS_HTML: &str = include_str!("../../page-proto/tests/fixtures/semesters.html");
 const TIMETABLE_HTML: &str = include_str!("../../page-proto/tests/fixtures/timetable.html");
@@ -75,30 +73,6 @@ const CALENDAR_MONTH_HTML: &str =
     include_str!("../../page-proto/tests/fixtures/calendar_month.html");
 const EXAMS_HTML: &str = include_str!("../../page-proto/tests/fixtures/exam_schedule.html");
 const CAPTCHA_JPG: &[u8] = include_bytes!("../../page-proto/tests/captchas/1.jpg");
-
-const COURSE_PAGE_COURSES_HTML: &str = r#"<select id="courseCode">
-<option value="">--Choose Course --</option>
-<option value="AP2026271000055">CSE4007 - Digital Image Processing - ETH</option>
-</select>"#;
-
-const COURSE_PAGE_CLASSES_HTML: &str = r#"<table>
-<tr><td>Class Group</td><td>Class ID</td><td>Course Code</td><td>Course Title</td><td>Course Type</td><td>Slot</td><td>Faculty</td><td>View</td></tr>
-<tr><td>ALL</td><td>AP2026271000046</td><td>CSE4007</td><td>Digital Image Processing</td><td>ETH</td><td>A1+TA1</td><td>Dr. Sim - SCOPE</td>
-<td><button onclick="processViewStudentCourseDetail('AP2026271','70435','AP2026271000046')">View</button></td></tr>
-</table>"#;
-
-const COURSE_PAGE_DETAIL_HTML: &str = r#"<html>
-<input id="classId" value="AP2026271000046">
-<input id="courseId" value="AP2026271000055">
-<table>
-<tr><td>Class Group</td><td>Class ID</td><td>Course Code</td><td>Course Title</td><td>Course Type</td><td>Slot</td><td>Faculty</td></tr>
-<tr><td>ALL</td><td>AP2026271000046</td><td>CSE4007</td><td>Digital Image Processing</td><td>ETH</td><td>A1+TA1</td><td>Dr. Sim - SCOPE</td></tr>
-</table>
-<table>
-<tr><td>Sl.No.</td><td>Lecture Date</td><td>Lecture Day</td><td>Lecture Topic</td><td>Reference Material</td></tr>
-<tr><td>1</td><td><span>09-Nov-2026</span></td><td>MON</td><td>Deterministic Simulation</td><td></td></tr>
-</table>
-</html>"#;
 
 pub(crate) fn captcha_prelogin_html() -> &'static str {
     static HTML: OnceLock<String> = OnceLock::new();
@@ -242,7 +216,7 @@ struct NetState {
     latency_ms: u64,
     session_seq: u64,
     active_user: String,
-    require_otp: bool,
+    present_captcha: bool,
     attendance_override: Option<String>,
     recorded: Vec<RecordedHttp>,
 }
@@ -255,7 +229,7 @@ impl Default for NetState {
             latency_ms: 0,
             session_seq: 0,
             active_user: SIM_USER.to_owned(),
-            require_otp: false,
+            present_captcha: false,
             attendance_override: None,
             recorded: Vec::new(),
         }
@@ -287,8 +261,8 @@ impl SimNetPort {
         lock(&self.state).latency_ms = ms;
     }
 
-    fn set_require_otp(&self, on: bool) {
-        lock(&self.state).require_otp = on;
+    fn set_present_captcha(&self, on: bool) {
+        lock(&self.state).present_captcha = on;
     }
 
     fn set_attendance_override(&self, html: Option<String>) {
@@ -424,11 +398,7 @@ impl NetPort for SimNetPort {
         let is_login_step = via_mastersoft
             || matches!(
                 path,
-                "/erp/open/page"
-                    | "/erp/prelogin/setup"
-                    | "/erp/login"
-                    | "/erp/validateSecurityOtp"
-                    | "/erp/resendSecurityOtp"
+                "/erp/open/page" | "/erp/prelogin/setup" | "/erp/login"
             );
 
         match st.erp_fault {
@@ -508,10 +478,10 @@ impl NetPort for SimNetPort {
             name: "content-type".into(),
             value: "text/html".into(),
         }];
-        let mut response_url = request.url.clone();
+        let response_url = request.url.clone();
         let (status, body): (u16, Vec<u8>) = match path {
             "/" | "" if via_mastersoft => {
-                let captcha = if st.require_otp {
+                let captcha = if st.present_captcha {
                     r#"<img src="/enc-session-1/captcha.png"><input type="text" name="txtCaptcha">"#
                 } else {
                     ""
@@ -601,45 +571,14 @@ impl NetPort for SimNetPort {
                     name: "set-cookie".into(),
                     value: format!("JSESSIONID=SIMSID_{sid}; Path=/; HttpOnly"),
                 });
-                if st.require_otp {
-                    response_url = format!("{origin}/erp/login/error");
-                    (
-                        200,
-                        br#"<html><input name="_csrf" value="csrf-sim-otp">OTP sent to your registered email.</html>"#
-                            .to_vec(),
+                let user = st.active_user.clone();
+                (
+                    200,
+                    format!(
+                        r#"<html><input name="_csrf" value="csrf-sim-2"><input type="hidden" name="authorizedIDX" value="{user}"></html>"#
                     )
-                } else {
-                    let user = st.active_user.clone();
-                    (
-                        200,
-                        format!(
-                            r#"<html><input name="_csrf" value="csrf-sim-2"><input type="hidden" name="authorizedIDX" value="{user}"></html>"#
-                        )
-                        .into_bytes(),
-                    )
-                }
-            }
-            "/erp/validateSecurityOtp" => {
-                headers = vec![Header {
-                    name: "content-type".into(),
-                    value: "application/json".into(),
-                }];
-                if body_text.contains("123456") {
-                    st.require_otp = false;
-                    (200, br#"{"status":"SUCCESS"}"#.to_vec())
-                } else {
-                    (
-                        200,
-                        br#"{"status":"INVALID","message":"Invalid OTP"}"#.to_vec(),
-                    )
-                }
-            }
-            "/erp/resendSecurityOtp" => {
-                headers = vec![Header {
-                    name: "content-type".into(),
-                    value: "application/json".into(),
-                }];
-                (200, br#"{"status":"SUCCESS"}"#.to_vec())
+                    .into_bytes(),
+                )
             }
             "/erp/content" => {
                 let user = st.active_user.clone();
@@ -673,11 +612,6 @@ impl NetPort for SimNetPort {
             "/erp/processViewCalendar" => (200, CALENDAR_MONTH_HTML.as_bytes().to_vec()),
             "/erp/examinations/doSearchExamScheduleForStudent" => {
                 (200, EXAMS_HTML.as_bytes().to_vec())
-            }
-            "/erp/getCourseForCoursePage" => (200, COURSE_PAGE_COURSES_HTML.as_bytes().to_vec()),
-            "/erp/getSlotIdForCoursePage" => (200, COURSE_PAGE_CLASSES_HTML.as_bytes().to_vec()),
-            "/erp/processViewStudentCourseDetail" => {
-                (200, COURSE_PAGE_DETAIL_HTML.as_bytes().to_vec())
             }
             _ => (200, b"<html></html>".to_vec()),
         };
@@ -827,8 +761,6 @@ struct SimSystemPort {
 }
 
 impl SystemPort for SimSystemPort {
-    fn open_url(&self, _url: String) {}
-
     fn connectivity(&self) -> ProofConnectivity {
         ProofConnectivity {
             unmetered: true,
@@ -1254,7 +1186,7 @@ impl VoprSim {
         shared.cookies = crate::store::cookies::Shared::new(cookies);
         shared.convex = Some(host::convex_network(net.clone(), ws.clone()));
         shared.ws = ws;
-        shared.proof = Some(host::proof_network(net, system.clone()));
+        shared.proof = Some(host::proof_network(net));
         shared.label = Some("vopr-sim".to_owned());
         shared.cipher = Some(host::password_cipher(secrets.clone()));
         shared.secrets = Some(host::secret_box_with_fs(
@@ -1262,7 +1194,6 @@ impl VoprSim {
             dir.to_path_buf(),
             Fs::new(fs_dyn.clone()),
         ));
-        shared.urls = Some(host::url_opener(system.clone()));
         shared.system = Some(system);
 
         let core = match Core::open_with_fs_and_runtime(
@@ -1377,21 +1308,11 @@ impl VoprSim {
     }
 
     fn random_page(&mut self) -> PageId {
-        let insights = self.core.settings().calculated_insights;
-        match self.rng.usize(5) {
+        match self.rng.usize(4) {
             0 => PageId::Timetable,
             1 => PageId::Attendance,
             2 => PageId::Marks,
-            3 => PageId::CoursePage,
-            _ => PageId::CoursePageCourse {
-                course_id: COURSE_ID.to_owned(),
-                class_id: if self.rng.bool_pct(50) {
-                    Some(CLASS_ID.to_owned())
-                } else {
-                    None
-                },
-                insights,
-            },
+            _ => PageId::Exams,
         }
     }
 
@@ -2220,16 +2141,9 @@ impl VoprSim {
             Some(PageContent::Marks { .. }) => 5,
             Some(PageContent::Exams { .. }) => 6,
             Some(PageContent::Grades { .. }) => 7,
-            Some(PageContent::GradeHistory { .. }) => 8,
-            Some(PageContent::Profile { .. }) => 9,
-            Some(PageContent::GeneralOuting { .. }) => 10,
-            Some(PageContent::WeekendOuting { .. }) => 11,
-            Some(PageContent::Biometric { .. }) => 12,
-            Some(PageContent::CoursePage { .. }) => 13,
-            Some(PageContent::CourseView { .. }) => 14,
-            Some(PageContent::VacationOuting { .. }) => 15,
-            Some(PageContent::Fees { .. }) => 16,
-            Some(PageContent::Notices { .. }) => 17,
+            Some(PageContent::Profile { .. }) => 8,
+            Some(PageContent::Fees { .. }) => 9,
+            Some(PageContent::Notices { .. }) => 10,
         };
         self.hash.u64(content_tag);
     }
@@ -2874,12 +2788,12 @@ fn vopr_live_watch_renewal_and_core_drop_never_leak_shared() {
 }
 
 #[test]
-fn vopr_manual_captcha_challenge_flow_and_legacy_otp_refusal() {
+fn vopr_manual_captcha_challenge_flow() {
     crate::obs::with_seeded_flow_ids(0x104, || {
         let sim = VoprSim::new(0x104);
         // MasterSoft presents a captcha: a one-call sign-in must not
         // submit the password without the student's typed answer.
-        sim.net.set_require_otp(true);
+        sim.net.set_present_captcha(true);
         let authenticate_posts = |sim: &VoprSim| {
             sim.net
                 .recorded()
@@ -2949,26 +2863,6 @@ fn vopr_manual_captcha_challenge_flow_and_legacy_otp_refusal() {
         );
         assert_eq!(authenticate_posts(&sim), posts_before + 1);
 
-        // Legacy emailed-OTP entry points never send a code anywhere:
-        // already signed in, they answer that no code is needed.
-        sim.net.set_require_otp(false);
-        let c4 = sim.core.clone();
-        let otp = sim.drive(
-            "legacy_otp",
-            async move {
-                c4.submit_otp("f.otp.legacy".to_owned(), "123456".to_owned())
-                    .await
-            },
-            30,
-        );
-        assert_eq!(otp, Some(Ok(())));
-        let c5 = sim.core.clone();
-        let resend = sim.drive(
-            "legacy_resend",
-            async move { c5.resend_otp("f.otp.resend".to_owned()).await },
-            30,
-        );
-        assert_eq!(resend, Some(Ok(None)));
         sim.assert_step_invariants();
     });
 }
@@ -3131,10 +3025,11 @@ fn vopr_secret_port_fail_open_locks_and_reopens_cleanly() {
 }
 
 #[test]
-fn vopr_changes_diffing_and_cache_eviction_on_in_memory_fs() {
+fn vopr_clean_inbox_records_and_survives_cache_eviction_on_in_memory_fs() {
     crate::obs::with_seeded_flow_ids(0x107, || {
         let sim = VoprSim::new(0x107);
-        // First fetch primes attendance on InMemoryFs (no changes recorded yet).
+        // A legacy page fetch records nothing in the clean inbox:
+        // only the sync sweep's diffs do.
         let c1 = sim.core.clone();
         assert!(matches!(
             sim.drive(
@@ -3145,46 +3040,38 @@ fn vopr_changes_diffing_and_cache_eviction_on_in_memory_fs() {
             Some(Ok(_))
         ));
         assert!(sim.core.changes("f.list1".to_owned()).is_empty());
-        assert!(sim.fs.exists(&sim.dir.join(crate::pages::changes::FILE)));
+        let inbox_file = sim
+            .dir
+            .join("erp-pages/real")
+            .join(crate::erp_bridge::cache_io::INBOX_FILE);
+        assert!(!sim.fs.exists(&inbox_file));
 
-        // Serve modified attendance HTML (increment attended & total classes) and re-fetch.
-        let modified = ATTENDANCE_HTML.replacen("<td>28</td>", "<td>29</td>", 1);
-        let modified = modified.replacen("<td>31</td>", "<td>32</td>", 1);
-        assert_ne!(
-            modified, ATTENDANCE_HTML,
-            "fixture must contain replaceable class counts"
+        // A sweep change records into the namespace inbox.
+        let added = sim.core.record_inbox_changes(
+            crate::erp_bridge::cache_io::CacheNamespace::Real,
+            vec![crate::erp_bridge::sweep::InboxChange::NewNotice {
+                id: Some("n1".into()),
+                title: "Exam timetable".into(),
+                date: None,
+            }],
         );
-        sim.net.set_attendance_override(Some(modified));
+        assert_eq!(added, 1);
+        assert_eq!(sim.core.changes("f.list2".to_owned()).len(), 1);
+        assert!(sim.fs.exists(&inbox_file));
 
-        let c2 = sim.core.clone();
-        assert!(matches!(
-            sim.drive(
-                "att_2",
-                async move { c2.fetch_attendance("f.ch2".to_owned()).await },
-                30,
-            ),
-            Some(Ok(_))
-        ));
-        let recorded = sim.core.changes("f.list2".to_owned());
-        assert!(
-            !recorded.is_empty(),
-            "expected changes.rs diffing to record an attendance change on InMemoryFs"
-        );
-
-        // Simulate Android externally evicting changes.json from cache_dir.
-        sim.fs
-            .remove_file(&sim.dir.join(crate::pages::changes::FILE))
-            .unwrap();
+        // Externally evicting the inbox file: no stale in-memory
+        // copy is trusted (there is none — every read is from disk).
+        sim.fs.remove_file(&inbox_file).unwrap();
         assert!(
             sim.core.changes("f.after_evict".to_owned()).is_empty(),
-            "stale in-memory ChangeStore must not be trusted after cache_dir eviction"
+            "stale inbox must not be trusted after eviction"
         );
-        // Next update must re-persist changes.json cleanly.
+        // Next update re-persists the inbox file cleanly.
         sim.core
             .mark_changes_notified("f.repersist".to_owned(), sim.clock.now_ms());
         assert!(
-            sim.fs.exists(&sim.dir.join(crate::pages::changes::FILE)),
-            "changes.json was not re-persisted after external cache eviction"
+            sim.fs.exists(&inbox_file),
+            "change-inbox.json was not re-persisted after external eviction"
         );
     });
 }
@@ -3204,7 +3091,6 @@ fn vopr_mid_multi_file_write_crash_and_reboot_recovers_cleanly() {
             source: "folder".to_owned(),
             added_at: START_EPOCH_MS,
             last_opened_at: None,
-            as_mess_menu: false,
             page: 0,
             zoom: 1.0,
         };

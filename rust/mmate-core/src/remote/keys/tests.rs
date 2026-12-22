@@ -72,13 +72,8 @@ fn keys_read_from_the_account_view() {
         }]
     );
     assert_eq!(
-        (
-            keys[1].kind,
-            keys[1].outings,
-            keys[1].session,
-            keys[1].last_used_at
-        ),
-        (KeyKind::Mcp, true, true, None)
+        (keys[1].kind, keys[1].session, keys[1].last_used_at),
+        (KeyKind::Mcp, true, None)
     );
     assert!(!keys[0].session);
     assert!(keys[1].uses.is_empty());
@@ -184,7 +179,6 @@ async fn keys_are_made_as_the_student() {
         .create_key_with(
             "f-key",
             "Make an access key",
-            true,
             Some("ABCDE12345".into()),
             Some("  Chrome on my laptop ".into()),
         )
@@ -200,7 +194,7 @@ async fn keys_are_made_as_the_student() {
         assert!(edge.requests.iter().all(|r| r.signed && r.flow == "f-key"));
         assert_eq!(
             edge.requests[1].body,
-            json!({ "label": "Browser", "outings": true, "pairCode": "ABCDE12345", "name": "Chrome on my laptop" })
+            json!({ "label": "Browser", "pairCode": "ABCDE12345", "name": "Chrome on my laptop" })
         );
     }
     can(&edge, "keys:rename", 200, json!(null));
@@ -290,19 +284,13 @@ async fn refusals_read_as_what_to_do() {
         Err(CoreError::Other { reason }) => reason,
         other => panic!("{other:?}"),
     };
-    let full = core.create_key_with("f", "Key", false, None, None).await;
+    let full = core.create_key_with("f", "Key", None, None).await;
     assert_eq!(
         reason(full),
         "Remove a connected app first — you've reached the maximum number of connected apps."
     );
     let bad = core
-        .create_key_with(
-            "f",
-            "Key",
-            false,
-            Some("ABCDE12345".into()),
-            Some(" ".into()),
-        )
+        .create_key_with("f", "Key", Some("ABCDE12345".into()), Some(" ".into()))
         .await;
     assert_eq!(
         reason(bad),
@@ -321,11 +309,7 @@ async fn account_calls_never_ask_or_send_the_session() {
     let core = signed_in(&core("consent").dir, server);
     let gate = consent::tests::no(&core);
     assert!(core.connected_apps("f".into()).await.is_err());
-    assert!(
-        core.create_key("f2".into(), false, None, None)
-            .await
-            .is_err()
-    );
+    assert!(core.create_key("f2".into(), None, None).await.is_err());
     assert_eq!(gate.asks(), 0);
     assert!(edge.lock().unwrap().requests.is_empty());
 }

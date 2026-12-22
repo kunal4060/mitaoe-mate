@@ -160,7 +160,6 @@ run = [
   "cargo check --locked -p mmate-domain -p erp-analytics",
   "cargo check --locked -p mmate-core --no-default-features",
   "cargo check --locked -p page-client --no-default-features",
-  "cargo check --locked -p page-proof --no-default-features",
   "cargo check --locked -p mmate-server --no-default-features",
   "cargo check --locked -p mmate-ffi --no-default-features",
   "cargo clippy --locked --workspace --all-targets -- -D warnings",

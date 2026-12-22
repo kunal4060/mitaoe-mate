@@ -2,18 +2,15 @@ package mitaoemate.features.profile
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Space
-import mitaoemate.ui.Tone
 
 @Composable
 internal fun SectionTitle(text: String, modifier: Modifier = Modifier) = Text(
@@ -39,9 +36,3 @@ internal fun Segment(modifier: Modifier = Modifier, color: Color = AppTheme.colo
     modifier.fillMaxWidth().clip(SegmentShape).background(color).padding(horizontal = Space.lg, vertical = Space.md),
     content = content,
 )
-
-@Composable
-internal fun IconCircle(icon: ImageVector, tone: Tone, size: Dp = 42.dp, shape: Shape = CircleShape) =
-    Box(Modifier.size(size).background(tone.subtle, shape), Alignment.Center) {
-        Icon(icon, null, Modifier.size(20.dp), tint = tone.base)
-    }

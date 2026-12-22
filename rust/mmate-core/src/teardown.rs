@@ -53,7 +53,7 @@ struct AccountSignal {
     /// queued status is finally processed misclassifies both ways — a
     /// preview DEMO processed after the preview exited (follow task busy)
     /// would run another-student teardown on the restored real student
-    /// (photo/settings/Gmail forgotten), and a real status queued before
+    /// (photo/settings forgotten), and a real status queued before
     /// the preview entered would be skipped as preview. Shared with
     /// the follow task separately from `wake`: if the task held the whole
     /// signal it would hold a wake sender forever, the channel would never
@@ -334,9 +334,9 @@ impl Core {
     /// Whether `username` signing in replaces the student whose things are kept.
     /// Student-bound fields with no recorded student are a previous
     /// student's remnants too (their `Student` persist failed, a later
-    /// avatar/OTP-source persist succeeded, then the process died):
+    /// avatar persist succeeded, then the process died):
     /// keying the forgetting only on `student` let whoever signed in
-    /// next inherit that photo, OTP source and Wrapped state. Forgetting
+    /// next inherit that photo and Wrapped state. Forgetting
     /// is the safe side even if it is the same student returning.
     pub(crate) fn is_another_student(&self, username: &str) -> bool {
         let settings = self.settings();
@@ -349,13 +349,9 @@ impl Core {
             // inherited by whoever signs in next either.
             None => {
                 settings.avatar_path.is_some()
-                    || settings.otp_source.is_some()
-                    || settings.sync_course.is_some()
-                    || settings.outing_contact.is_some()
                     || !settings.wrapped_seen.is_empty()
                     || !settings.wrapped_hide_grades.is_empty()
                     || settings.wrapped_hide_name
-                    || settings.wrapped_hide_hostel
                     || settings.background_sync
                     || settings.live_updates
                     || !settings.live_updates_off.is_empty()
@@ -370,36 +366,27 @@ impl Core {
         }
     }
 
-    /// The student who signed out or was replaced: their running page fetches and OTP prompt
-    /// end (not over the login screen, not into the next account), their Gmail grant goes, then
-    /// their photo and setup (OTP source, sync, Wrapped, outing contact); the app drops what it
+    /// The student who signed out or was replaced: their running page fetches
+    /// end (not over the login screen, not into the next account), then
+    /// their photo and setup (sync, Wrapped); the app drops what it
     /// shows of them and reschedules sync. The new student's ERP cookies are already in place on
     /// a switch, so cookies are [`Core::sign_out`]'s alone.
     pub(crate) async fn forget_student(&self, flow: &str) {
-        self.forget_student_with(flow, false).await;
-    }
-
-    /// [`Self::forget_student`] with `Shared::session_turn` already held
-    /// ([`Core::sign_out`]): the pending OTP challenge is dropped through the
-    /// in-turn cancel, since the public one would wait on the held turn forever.
-    pub(crate) async fn forget_student_in_turn(&self, flow: &str) {
-        self.forget_student_with(flow, true).await;
-    }
-
-    async fn forget_student_with(&self, flow: &str, in_turn: bool) {
         // Their password leaves memory with them, not at process death.
         self.shared.sealed.clear();
         self.cancel_fetches(flow.to_owned());
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "nothing pending, or signed out already, is fine: the call logged it"
-        )]
-        let _ = if in_turn {
-            self.cancel_otp_in_turn(flow.to_owned()).await
-        } else {
-            self.cancel_otp(flow.to_owned()).await
-        };
-        self.gmail_disconnect(flow.to_owned()).await;
+        // The legacy Gmail OTP source is gone, but a sealed grant an older
+        // build left on this phone must not outlive the student it belonged
+        // to. Best effort, logged either way it ends.
+        if let Some(secrets) = &self.shared.secrets {
+            if let Err(error) = secrets.remove("gmail".into()) {
+                warn!(%error, "legacy gmail secret not removed");
+            }
+        } else if let Err(error) = self.shared.fs.remove_file(&self.at("gmail.sealed"))
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            warn!(%error, "legacy gmail secret file not removed");
+        }
         self.push_forwarding();
         span("forget_student", flow).in_scope(|| {
             // Re-confine at the delete site, whatever is in memory: only a bare

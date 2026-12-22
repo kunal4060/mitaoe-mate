@@ -1,234 +1,196 @@
 package mitaoemate.features.attendance
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
-import com.composables.icons.lucide.CalendarMinus
-import androidx.compose.ui.*
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import com.composables.icons.lucide.ClipboardList
 import com.composables.icons.lucide.Lucide
-import kotlinx.coroutines.launch
-import mitaoemate.core.Attendance
-import mitaoemate.core.AttendanceCourse
-import mitaoemate.core.AttendancePlan
-import mitaoemate.core.PageActivity
-import mitaoemate.core.PageId
-import mitaoemate.data.Histories
-import mitaoemate.data.PageState
-import mitaoemate.data.Settings
-import mitaoemate.data.rememberPage
-import mitaoemate.observability.Log
-import mitaoemate.observability.StateRegistry
-import mitaoemate.observability.flow
-import mitaoemate.observability.logAction
+import mitaoemate.ui.AppTheme
 import mitaoemate.ui.EmptyView
-import mitaoemate.ui.IconAction
-import mitaoemate.ui.InsightsHint
 import mitaoemate.ui.LocalContentPadding
-import mitaoemate.ui.PageScaffold
-import mitaoemate.ui.ScrollToTopOnReselect
+import mitaoemate.ui.SectionCard
 import mitaoemate.ui.Space
 import mitaoemate.ui.UpdatedFooter
-import mitaoemate.ui.rememberSyncedPager
-import mitaoemate.ui.system.IconActionKind
+import mitaoemate.ui.nums
 
+/**
+ * The attendance screen on the clean bridge record: ERP's overall
+ * summary boxes verbatim above the course rows, each row showing
+ * the ERP-printed percent as the badge figure, Present/Total and
+ * Absent/OD exactly as printed (unprinted OD is "–", never 0).
+ *
+ * No standing, skip or attend verdict is derived here: MITAOE's
+ * attendance threshold and OD-counting rule are unmeasured, so
+ * the record's planner verdicts are null and the screen says so
+ * once, instead of planning against an assumed target. When a
+ * verdict does arrive it renders as-is.
+ */
 @Composable
-fun AttendanceScreen() {
-    val page = rememberPage<Attendance>(PageId.Attendance)
-    val scope = rememberCoroutineScope()
-    var filter by rememberSaveable { mutableStateOf(Kind.All) }
-    var open by rememberSaveable { mutableStateOf<String?>(null) }
-    var skipDay by rememberSaveable { mutableStateOf(false) }
-    val insights = Settings.current.calculatedInsights
-    // After each fetch of the summary, histories that fell behind it are fetched again in the
-    // background; the refresh spinner doesn't wait. A newer refresh cancels the last run.
-    val fresh = (page.state as? PageState.Ready)?.takeIf { it.activity !is PageActivity.Refreshing }?.updatedAt
-    var seen by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(fresh, insights) {
-        if (fresh == null || !insights) return@LaunchedEffect
-        val before = seen
-        seen = fresh
-        if (before == null || before == fresh) return@LaunchedEffect
-        Histories.sync("attendance") { c, id -> c.mismatchedAttendanceDetails(id) }
-    }
-    // ERP's overall summary + per-course Absent/OD columns ride the
-    // bridge seam (AttendanceSummary.kt): null until the FFI record
-    // lands, so neither surface renders and no figure is derived
-    // from the legacy attended/total in their place.
-    val bridge = AttendanceBridgeSeam.record
-    PageScaffold(
-        page.state,
-        { page.refresh("pull") },
-        // A summary with no course rows is still ERP data to show,
-        // not the empty state; with no bridge record (today) this
-        // is exactly the old courses-only reading.
-        isEmpty = { it.courses.isEmpty() && bridge == null },
-        // Empty replaces the content (and its demo label), so the empty
-        // state carries the label itself, as FeesScreen's empty state does:
-        // on the demo account "no attendance yet" is not an ERP fact.
-        empty = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
-                EmptyView(Lucide.ClipboardList, "No attendance yet", Modifier.testTag("attendance.empty"))
-            }
-        },
-    ) { data ->
-        // One row per course key: a duplicated key from a drifted cache
-        // crashes the list's item keys (and double-counts the filter
-        // chips), so every surface below reads the deduped list.
-        val courses = remember(data.courses) { data.courses.distinctBy { it.key } }
-        // Read again when a history lands too: what is held but not posted yet counts from it.
-        // Long sum: an Int total of arrival counts can wrap back onto a
-        // previous key and leave the outlook reading the old snapshot.
-        val outlook = if (insights) rememberOutlook(data to Histories.arrived.values.sumOf { it.toLong() }) else emptyMap()
-        val labs = remember(courses) { courses.count { it.isLab } }
-        val pages = remember(labs, courses.size) { if (labs in 1..<courses.size) Kind.entries else listOf(Kind.All) }
-        val counts = remember(courses.size, labs) { mapOf(Kind.All to courses.size, Kind.Theory to courses.size - labs, Kind.Lab to labs) }
-        val pager = rememberSyncedPager(pages, filter) { kind ->
-            filter = kind
-            flow("attendance.filter") { id -> Log.info("ui.attendance", "filter ${kind.name.lowercase()} (swipe)", id, mapOf("filter" to kind.name.lowercase(), "by" to "swipe")) }
+internal fun AttendanceScreen(record: AttendanceRecord, demo: Boolean) {
+    val bridge = record.toBridgeRecord()
+    Column(Modifier.fillMaxSize().testTag("screen.attendance")) {
+        if (demo) {
+            DemoDataLabel(
+                Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs),
+            )
         }
-        val lists = Kind.entries.map { rememberLazyListState() }
-        ScrollToTopOnReselect(lists[pages[pager.currentPage.coerceIn(0, pages.lastIndex)].ordinal])
-        // Keyed by courses/pages too: a refresh that changes the counts (or
-        // shrinks the pages under the same settled index) must re-report,
-        // not leave the registry describing the previous snapshot.
-        LaunchedEffect(pager.settledPage, courses, pages) {
-            val kind = pages.getOrNull(pager.settledPage) ?: return@LaunchedEffect
-            StateRegistry.report("ui.attendance", mapOf("filter" to kind.name.lowercase(), "shown" to courses.of(kind).size, "debarred" to courses.count { it.debarred }))
-        }
-        val canSkipDay = remember(insights, outlook) { insights && outlook.values.any { it.days.isNotEmpty() } }
-        LaunchedEffect(insights) {
-            if (!insights && skipDay) skipDay = false
-        }
-        // An open course a refresh removed must not linger in saved
-        // state: the sheet would reopen by itself if the key returns.
-        LaunchedEffect(courses) {
-            if (open != null && courses.none { it.key == open }) open = null
-        }
-        Column(Modifier.fillMaxSize()) {
-            DemoDataLabel(Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs))
-            if (pages.size > 1 || canSkipDay) Row(
-                Modifier.padding(start = Space.sm, top = Space.xs, end = Space.sm, bottom = Space.sm),
-                verticalAlignment = Alignment.CenterVertically,
+        if (record.courses.isEmpty() && record.summaryTotal == 0u) {
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                if (pages.size > 1) KindFilter(
-                    // Clamped like the reselect list below: pages can shrink
-                    // (last lab course gone) before the pager settles.
-                    pages[pager.targetPage.coerceIn(pages.indices)],
-                    counts,
-                    onSelect = { kind ->
-                        filter = kind
-                        scope.launch { pager.animateScrollToPage(pages.indexOf(kind)) }
-                        scope.launch {
-                            flow("attendance.filter") { id ->
-                                Log.info("ui.attendance", "filter ${kind.name.lowercase()}", id, mapOf("filter" to kind.name.lowercase(), "by" to "tap"))
-                            }
-                        }
-                    },
-                    { pager.currentPage + pager.currentPageOffsetFraction },
-                    Modifier.weight(1f),
-                ) else Spacer(Modifier.weight(1f))
-                if (canSkipDay) {
-                    IconAction(
-                        Lucide.CalendarMinus,
-                        {
-                            skipDay = true
-                            scope.logAction("attendance.skip_day.open", "ui.attendance", "open skip days")
-                        },
-                        "Skip days",
-                        Modifier.padding(start = Space.sm).testTag("attendance.skip_day.open"),
-                        kind = IconActionKind.Tonal,
+                EmptyView(
+                    Lucide.ClipboardList,
+                    "No attendance yet",
+                    Modifier.testTag("attendance.empty"),
+                    message = "No attendance came back from ERP for this semester yet. Pull down to check again.",
+                )
+            }
+            return
+        }
+        LazyColumn(
+            Modifier.fillMaxSize().testTag("attendance.list"),
+            contentPadding = PaddingValues(
+                start = Space.sm,
+                top = Space.xs,
+                end = Space.sm,
+                bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg,
+            ),
+            verticalArrangement = Arrangement.spacedBy(Space.md),
+        ) {
+            item("summary") {
+                OverallSummaryCard(bridge.summary)
+            }
+            if (record.courses.any { it.skippable == null && it.classesNeeded == null }) {
+                item("planner-unknown") {
+                    Text(
+                        "Skip/attend advice isn't shown: MITAOE's attendance threshold and OD counting rule aren't confirmed yet, so the app won't plan against a guessed target. The figures above are ERP's own.",
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Space.xs)
+                            .testTag("attendance.planner_unknown"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-            // ERP's summary boxes sit above the table, overall across
-            // every course: above the pager, not inside a Theory/Lab
-            // page, so filtering never re-reads them as a subtotal.
-            bridge?.let { record ->
-                OverallSummaryCard(
-                    record.summary,
-                    Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.sm),
-                )
+            items(
+                record.courses,
+                key = { "${it.courseCode}-${it.courseType}-${it.component.orEmpty()}" },
+            ) { course ->
+                CourseRow(course)
             }
-            // getOrNull: pages can shrink (last lab course gone) while the
-            // pager still holds the old page index; a stale index must
-            // render nothing for a frame, not crash.
-            HorizontalPager(pager, Modifier.weight(1f).testTag("attendance.pager"), key = { pages.getOrNull(it)?.name ?: "gone.$it" }) { i ->
-                pages.getOrNull(i)?.let { kind ->
-                    CourseList(courses.of(kind), lists[kind.ordinal], outlook, bridge, { open = it }, Modifier.testTag("attendance.list.${kind.name.lowercase()}"))
+            item("updated") { UpdatedFooter() }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CourseRow(course: AttendanceCourseRecord) {
+    SectionCard(
+        Modifier
+            .fillMaxWidth()
+            .testTag("attendance.course.${course.courseCode}"),
+        shape = AppTheme.shapes.extraLargeIncreased,
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Space.md),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                Text(
+                    course.courseName.ifBlank { course.courseCode },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val meta = listOfNotNull(
+                    course.courseCode.takeIf { it.isNotBlank() && it != course.courseName },
+                    course.courseType.takeIf { it.isNotBlank() },
+                    course.component?.takeIf { it.isNotBlank() },
+                    course.facultyName?.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+                if (meta.isNotEmpty()) {
+                    Text(
+                        meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
-        }
-        if (insights && skipDay) SkipDaySheet(courses, outlook) { skipDay = false }
-        courses.firstOrNull { it.key == open }?.let { course ->
-            CourseSheet(course.key, course.displayName) {
-                open = null
-                scope.logAction("attendance.detail.close", "ui.attendance", "close ${course.key}", mapOf("course" to course.key))
-            }
-        }
-    }
-}
-
-private fun List<AttendanceCourse>.of(kind: Kind) = when (kind) {
-    Kind.All -> this
-    Kind.Theory -> filter { !it.isLab }
-    Kind.Lab -> filter { it.isLab }
-}
-
-@Composable
-private fun CourseList(
-    courses: List<AttendanceCourse>,
-    state: LazyListState,
-    outlook: Map<String, AttendancePlan>,
-    bridge: AttendanceBridgeRecord?,
-    onOpen: (String) -> Unit,
-    modifier: Modifier,
-) {
-    val scope = rememberCoroutineScope()
-    val insights = Settings.current.calculatedInsights
-    val showSkip = Settings.current.effectiveSkipAdvice()
-    LazyColumn(
-        modifier.fillMaxSize(),
-        state,
-        contentPadding = PaddingValues(
-            start = Space.sm,
-            top = Space.xs,
-            end = Space.sm,
-            bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg,
-        ),
-        verticalArrangement = Arrangement.spacedBy(Space.md),
-    ) {
-        items(courses, key = { it.key }) { course ->
-            CourseCard(
-                course,
-                if (insights) outlook[course.key] else null,
-                insights,
-                showSkip,
-                // Absent/OD columns only from a matched bridge row;
-                // unmatched or no record yet means no columns, never
-                // a derived absent or a zero OD.
-                absentOd = absentOdFor(course.code, course.isLab, bridge),
-                onClick = {
-                    onOpen(course.key)
-                    scope.launch {
-                        flow("attendance.open_course") { id ->
-                            Log.info(
-                                "ui.attendance",
-                                "open ${course.key}",
-                                id,
-                                mapOf("course" to course.key, "standing" to course.standing.name, "total" to "${course.total}"),
-                            )
-                        }
-                    }
-                },
-                Modifier.animateItem(placementSpec = null),
+            // The badge is always the ERP-printed percent; absent
+            // reads "–", never the computed figure in its place.
+            Text(
+                erpPercentLabel(course.erpPercent?.toDouble()),
+                style = MaterialTheme.typography.headlineSmallEmphasized.nums(fontWeight = FontWeight.W800),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
             )
         }
-        if (!insights) item("insights.hint") { InsightsHint(Modifier.animateItem(placementSpec = null)) }
-        item("updated") { UpdatedFooter() }
+        Text(
+            "${course.classesPresent}/${course.classesTotal} present",
+            Modifier.padding(top = Space.sm),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        AbsentOdColumns(
+            CourseAbsentOdRecord(
+                courseCode = course.courseCode,
+                courseType = course.courseType,
+                absent = course.classesAbsent.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt(),
+                od = course.classesOd?.coerceAtMost(Int.MAX_VALUE.toUInt())?.toInt(),
+            ),
+            Modifier.padding(top = Space.sm),
+        )
+        if (!course.countsAddUp) {
+            Text(
+                "ERP's counts for this course don't add up — shown as printed.",
+                Modifier.padding(top = Space.sm).testTag("attendance.course.${course.courseCode}.mismatch"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        plannerLine(course)?.let { line ->
+            Text(
+                line,
+                Modifier.padding(top = Space.sm).testTag("attendance.course.${course.courseCode}.planner"),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
     }
+}
+
+/**
+ * The planner verdict line, only when the record actually carries
+ * one. Null verdicts (unmeasured rule) render nothing here — the
+ * screen's one planner-unknown note covers them.
+ */
+internal fun plannerLine(course: AttendanceCourseRecord): String? = when {
+    course.classesNeeded != null && course.classesNeeded > 0u ->
+        "Attend ${course.classesNeeded} in a row to reach the threshold"
+    course.skippable != null && course.skippable > 0u ->
+        "Can skip ${course.skippable}"
+    course.skippable == 0u && course.classesNeeded == 0u -> "Don't skip"
+    else -> null
 }

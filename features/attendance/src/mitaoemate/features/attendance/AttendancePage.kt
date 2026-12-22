@@ -1,46 +1,39 @@
 package mitaoemate.features.attendance
 
 import androidx.compose.runtime.Composable
+import mitaoemate.core.ErpAttendance
+import mitaoemate.core.PageId
 import mitaoemate.data.AppStore
 import mitaoemate.data.PageState
 import mitaoemate.data.Problem
 import mitaoemate.data.ProblemKind
 import mitaoemate.data.demo
+import mitaoemate.data.rememberPage
 import mitaoemate.data.username
 import mitaoemate.ui.PageScaffold
 
 /**
- * Attendance data source, prepared for the bridge switch on the
- * Fees/Notices pattern (`FeesPage.kt` / `NoticesPage.kt`): fictional
- * demo figures only on the explicit demo account (standing or
- * identity, as the shell judges it — the account can name DEMO2026
- * before its standing flips); a real account gets bridge data in
- * Loading/Failed/Ready states, never the demo bundle and never the
- * legacy page record.
+ * Attendance data source, on the Fees/Notices pattern
+ * (`FeesPage.kt` / `NoticesPage.kt`): the bridge record over the
+ * page watch (`rememberPage<ErpAttendance>` → Rust watch row →
+ * bridge cache envelope under the stored current term), rendered
+ * through the 1:1 adapter below. Fictional demo figures appear
+ * only on the explicit demo account (standing or identity, as the
+ * shell judges it — the account can name DEMO2026 before its
+ * standing flips), read from its seeded demo-namespace envelope
+ * through the same watch and labelled demo data on screen; a real
+ * account with no cached envelope yet gets the watch's honest
+ * Loading/Failed state, never demo data and never the legacy page
+ * record.
  *
- * Exact FFI gap (22 Dec 2026): the bridge record exists in Rust —
- * `ErpAttendance` / `ErpAttendanceCourse` in
- * `rust/mmate-core/src/erp_bridge.rs` — but unlike `ErpFees` /
- * `ErpNotices` it has not moved to
- * `rust/mmate-domain/src/erp_pages.rs`, has no
- * `#[cfg_attr(feature = "ffi", boltffi::data)]`, no `PageId` /
- * `PageContent` variant of its own (the existing
- * `PageId.Attendance` still carries the legacy
- * `mitaoemate.core.Attendance`), no watch row reading bridge cache
- * envelopes, and therefore no generated Kotlin type to feed
- * `rememberPage<ErpAttendance>(...)`. The course-history detail is
- * one step further back: there is no bridge record for it at all
- * (no `ErpAttendanceHistory`; docs/DATA-LAYER-BRIDGE.md gap 3).
- *
- * So the seam is: [AttendanceRecord] mirrors the bridge record
- * field for field, [toBridgeRecord] adapts it onto the summary /
- * Absent-OD surface the screen already renders
- * (`AttendanceSummary.kt`), and until the FFI increment lands a
- * real account gets the honest Failed state below instead of demo
- * or legacy data. When it lands, only this file's real branch
- * changes: `rememberPage<ErpAttendance>(PageId.Attendance)` +
- * `PageScaffold` Loading/Failed/Ready + a 1:1 field copy into
- * [AttendanceRecord], exactly as `FeesPage` does.
+ * Shape notes: the summary boxes are ERP's own, never the sum of
+ * the course rows; the percent badge is the ERP-printed figure
+ * (`erpPercent`), with the app-computed one kept apart; and
+ * planner verdicts (`skippable` / `classesNeeded`) stay null
+ * while MITAOE's threshold and OD-counting rule are unmeasured —
+ * unknown rule means no verdict, and no threshold is hard-coded
+ * on this path. The class-by-class history has no bridge record
+ * yet, so the detail page is the honest Failed state below.
  */
 
 /** Which bundle feeds the attendance screen; see the file doc. */
@@ -50,6 +43,7 @@ internal enum class AttendanceDataSource { DemoBundle, Bridge }
  * Demo only for the explicit demo account: Demo standing, or the
  * DEMO2026 identity (trimmed, any case) named before the standing
  * flips. A real username, and a signed-out account, are Bridge.
+ * Both read the watch; this only decides the demo label.
  */
 internal fun attendanceDataSource(demoStanding: Boolean, username: String?): AttendanceDataSource =
     if (demoStanding || username?.trim().equals("DEMO2026", ignoreCase = true)) {
@@ -58,60 +52,90 @@ internal fun attendanceDataSource(demoStanding: Boolean, username: String?): Att
         AttendanceDataSource.Bridge
     }
 
+@Composable
+fun AttendancePage() {
+    val account = AppStore.view.account
+    val demoAccount = attendanceDataSource(account.demo, account.username) ==
+        AttendanceDataSource.DemoBundle
+    val page = rememberPage<ErpAttendance>(PageId.Attendance)
+    PageScaffold(
+        page.state,
+        { page.refresh("pull") },
+        // AttendanceScreen owns its empty state (a summary with no
+        // course rows is still ERP data, and the demo label rides
+        // along).
+        isEmpty = { false },
+        empty = {},
+    ) { data ->
+        AttendanceScreen(data.toAttendanceRecord(), demo = demoAccount)
+    }
+}
+
 /**
- * The real-account state until the FFI record lands: not wired,
- * not retryable (a retry cannot conjure the record), and never
- * demo figures in its place.
+ * The class-history state until a bridge history record exists:
+ * not wired, not retryable (a retry cannot conjure the record),
+ * and never demo or legacy figures in its place.
  */
-internal fun attendanceBridgeProblem(): Problem = Problem(
+internal fun attendanceHistoryProblem(): Problem = Problem(
     ProblemKind.UNEXPECTED,
-    "Attendance isn't wired yet",
-    "Your ERP attendance can't be shown in the app yet. Nothing here is demo data — check the ERP for now.",
-    "attendance.bridge",
+    "Class history isn't wired yet",
+    "Your per-class attendance history can't be shown in the app yet. Nothing here is demo data — check the ERP for now.",
+    "attendance.history",
     retryable = false,
     userInitiated = false,
     scope = null,
 )
 
-@Composable
-fun AttendancePage() {
-    val account = AppStore.view.account
-    when (attendanceDataSource(account.demo, account.username)) {
-        // The demo bundle is legacy-shaped, so the demo account
-        // keeps the existing screen (labelled demo data on it).
-        AttendanceDataSource.DemoBundle -> AttendanceScreen()
-        AttendanceDataSource.Bridge -> PageScaffold<AttendanceRecord>(
-            PageState.Failed(attendanceBridgeProblem()),
-            onRefresh = {},
-            isEmpty = { false },
-            empty = {},
-        ) {}
-    }
-}
-
 /**
- * One course's history, same source rule as [AttendancePage]. The
- * bridge has no attendance-history record yet (see the file doc),
- * so a real account gets the same honest Failed state; the guide
- * is static text and stays reachable for everyone.
+ * One course's history. The bridge has no attendance-history
+ * record yet (see the file doc), so every account gets the same
+ * honest Failed state; the guide is static text and stays
+ * reachable for everyone.
  */
 @Composable
 fun AttendanceDetailPage(item: String) {
-    val account = AppStore.view.account
-    when (attendanceDataSource(account.demo, account.username)) {
-        AttendanceDataSource.DemoBundle -> CourseDetail(item)
-        AttendanceDataSource.Bridge -> PageScaffold<AttendanceRecord>(
-            PageState.Failed(attendanceBridgeProblem()),
-            onRefresh = {},
-            isEmpty = { false },
-            empty = {},
-        ) {}
-    }
+    PageScaffold<AttendanceRecord>(
+        PageState.Failed(attendanceHistoryProblem()),
+        onRefresh = {},
+        isEmpty = { false },
+        empty = {},
+    ) {}
 }
+
+/** FFI record → display record: a 1:1 field copy, absent stays absent. */
+internal fun ErpAttendance.toAttendanceRecord(): AttendanceRecord = AttendanceRecord(
+    semester = semester,
+    session = session,
+    summaryTotal = summaryTotal,
+    summaryPresent = summaryPresent,
+    summaryAbsent = summaryAbsent,
+    summaryOd = summaryOd,
+    summaryPercent = summaryPercent,
+    summaryMatchesCourses = summaryMatchesCourses,
+    courses = courses.map { course ->
+        AttendanceCourseRecord(
+            courseCode = course.courseCode,
+            courseName = course.courseName,
+            courseType = course.courseType,
+            component = course.component,
+            facultyName = course.facultyName,
+            classesTotal = course.classesTotal,
+            classesPresent = course.classesPresent,
+            classesAbsent = course.classesAbsent,
+            classesOd = course.classesOd,
+            erpPercent = course.erpPercent,
+            computedPercent = course.computedPercent,
+            countsAddUp = course.countsAddUp,
+            skippable = course.skippable,
+            classesNeeded = course.classesNeeded,
+        )
+    },
+    fetchedAtUnix = fetchedAtUnix,
+)
 
 /**
  * Kotlin-side mirror of the bridge record `ErpAttendance`
- * (rust/mmate-core/src/erp_bridge.rs), field for field: the ERP
+ * (rust/mmate-domain/src/erp_pages.rs), field for field: the ERP
  * summary boxes verbatim (never the sum of the course rows) and
  * the bridge-resolved consistency flag. An absent optional stays
  * null, never 0 and never recomputed.
@@ -148,7 +172,7 @@ internal data class AttendanceCourseRecord(
     /** App-derived percent, labelled extras only, never the badge. */
     val computedPercent: Float?,
     val countsAddUp: Boolean,
-    /** Planner verdicts, withheld (null) while the OD rule is unmeasured. */
+    /** Planner verdicts, withheld (null) while the rule is unmeasured. */
     val skippable: UInt?,
     val classesNeeded: UInt?,
 )
@@ -159,8 +183,8 @@ private fun UInt.toCount(): Int = coerceAtMost(Int.MAX_VALUE.toUInt()).toInt()
 
 /**
  * Bridge record → the summary / Absent-OD surface the screen
- * already renders (`AttendanceSummary.kt`): summary boxes and
- * per-course Absent/OD verbatim, unprinted OD stays null.
+ * renders (`AttendanceSummary.kt`): summary boxes and per-course
+ * Absent/OD verbatim, unprinted OD stays null.
  */
 internal fun AttendanceRecord.toBridgeRecord(): AttendanceBridgeRecord = AttendanceBridgeRecord(
     summary = AttendanceSummaryRecord(

@@ -2,16 +2,11 @@
 //! `PageActivity` and `refreshTrigger`.
 
 use super::problem::Problem;
-use crate::erp_pages::{ErpFees, ErpNotices};
-use erp_analytics::biometric::BiometricDay;
-use erp_analytics::calendar::AcademicCalendar;
-use erp_analytics::course_page::{CoursePage, CourseView};
-use erp_analytics::exams::Exams;
-use erp_analytics::grades_plan::{GradeHistory, Grades};
-use erp_analytics::marks::Marks;
-use erp_analytics::outing::{GeneralOuting, WeekendOuting};
-use erp_analytics::profile::Profile;
-use erp_analytics::records::{Attendance, AttendanceDetail, Timetable};
+use crate::erp_pages::{
+    ErpAcademicCalendar, ErpAttendance, ErpExamSchedule, ErpFees, ErpInternalMarks, ErpNotices,
+    ErpProfile, ErpResults, ErpTimetable,
+};
+use erp_analytics::records::AttendanceDetail;
 
 /// Every page a screen watches. [`PageId::name`] gives its id in logs, flows and queue keys.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -21,27 +16,17 @@ pub enum PageId {
     /// `item`: the course key.
     AttendanceDetail,
     Timetable,
-    /// `item`: the semester id, empty for the selected one (also for marks and exams).
+    /// The light academic calendar (holidays + exam sittings); no item.
     Calendar,
     Marks,
     Exams,
-    /// `item`: the semester id.
+    /// MITAOE ERP Result Details (`ErpResults`): per-semester
+    /// summary rows as printed, display-only — no GPA planner
+    /// derives from it while MITAOE's grade-point/CGPA rules are
+    /// unverified. The summaries are the history; there is no
+    /// separate grade-history page.
     Grades,
-    GradeHistory,
     Profile,
-    GeneralOuting,
-    WeekendOuting,
-    VacationOuting,
-    /// `item`: the day (IST epoch day).
-    Biometric,
-    CoursePage,
-    /// One course part's sections and lecture plan (`class_id`: picked section, `insights`: match
-    /// the student's timetable when `true`).
-    CoursePageCourse {
-        course_id: String,
-        class_id: Option<String>,
-        insights: bool,
-    },
     /// MITAOE ERP fees, read-only display (payment is permanently out).
     /// No cache/fetch row yet: the watch reads nothing and refuses the
     /// fetch until the ERP cache-I/O + transport increments land
@@ -62,12 +47,7 @@ impl PageId {
             Self::Marks => "marks",
             Self::Exams => "exams",
             Self::Grades => "grades",
-            Self::GradeHistory => "grade_history",
             Self::Profile => "profile",
-            Self::GeneralOuting | Self::WeekendOuting | Self::VacationOuting => "outing",
-            Self::Biometric => "biometric",
-            Self::CoursePage => "coursepage",
-            Self::CoursePageCourse { .. } => "coursepage_course",
             Self::Fees => "fees",
             Self::Notices => "notices",
         }
@@ -83,14 +63,7 @@ impl PageId {
             Self::Marks => "marks",
             Self::Exams => "exams",
             Self::Grades => "grades",
-            Self::GradeHistory => "grade_history",
             Self::Profile => "profile",
-            Self::GeneralOuting => "general_outing",
-            Self::WeekendOuting => "weekend_outing",
-            Self::VacationOuting => "vacation_outing",
-            Self::Biometric => "biometric",
-            Self::CoursePage => "course_page",
-            Self::CoursePageCourse { .. } => "course_files",
             Self::Fees => "fees",
             Self::Notices => "notices",
         }
@@ -106,14 +79,7 @@ impl PageId {
             Self::Marks => "Marks",
             Self::Exams => "Exams",
             Self::Grades => "Grades",
-            Self::GradeHistory => "Grade history",
             Self::Profile => "Profile",
-            Self::GeneralOuting => "General outing",
-            Self::WeekendOuting => "Weekend outing",
-            Self::VacationOuting => "Vacation request",
-            Self::Biometric => "Biometric",
-            Self::CoursePage => "Course page",
-            Self::CoursePageCourse { .. } => "Course",
             Self::Fees => "Fees",
             Self::Notices => "Notices",
         }
@@ -147,25 +113,18 @@ pub enum PageStatus {
 }
 
 /// Decoded payload of a watched page, matching every variant of [`PageId`]
-/// (legacy ERP records, plus the MITAOE ERP fees/notices records).
+/// (legacy ERP records, plus the MITAOE ERP attendance/timetable/exams/grades/fees/notices/profile records).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum PageContent {
-    Attendance { data: Attendance },
+    Attendance { data: ErpAttendance },
     AttendanceDetail { data: AttendanceDetail },
-    Timetable { data: Timetable },
-    Calendar { data: AcademicCalendar },
-    Marks { data: Marks },
-    Exams { data: Exams },
-    Grades { data: Grades },
-    GradeHistory { data: GradeHistory },
-    Profile { data: Profile },
-    GeneralOuting { data: GeneralOuting },
-    WeekendOuting { data: WeekendOuting },
-    VacationOuting { data: GeneralOuting },
-    Biometric { data: BiometricDay },
-    CoursePage { data: CoursePage },
-    CourseView { data: CourseView },
+    Timetable { data: ErpTimetable },
+    Calendar { data: ErpAcademicCalendar },
+    Marks { data: ErpInternalMarks },
+    Exams { data: ErpExamSchedule },
+    Grades { data: ErpResults },
+    Profile { data: ErpProfile },
     Fees { data: ErpFees },
     Notices { data: ErpNotices },
 }
@@ -446,17 +405,11 @@ fn page_display_name(id: &str) -> String {
         "marks" => PageId::Marks.display_name(),
         "exams" => PageId::Exams.display_name(),
         "grades" => PageId::Grades.display_name(),
-        "grade_history" => PageId::GradeHistory.display_name(),
+        // Historical log ids: the legacy grade-history/details
+        // pages are gone (results summaries are the history).
+        "grade_history" => "Grade history",
         "grade_details" => "Grade details",
         "profile" => PageId::Profile.display_name(),
-        "outing" => "Outings",
-        "general_outing" => PageId::GeneralOuting.display_name(),
-        "weekend_outing" => PageId::WeekendOuting.display_name(),
-        "vacation_outing" => PageId::VacationOuting.display_name(),
-        "biometric" | "biometric_range" => PageId::Biometric.display_name(),
-        "coursepage" | "course_page" => PageId::CoursePage.display_name(),
-        "coursepage_course" | "course_view" => "Course",
-        "course_files" => "Course files",
         "fees" => PageId::Fees.display_name(),
         "notices" => PageId::Notices.display_name(),
         "semesters" => "Semesters",
@@ -742,12 +695,8 @@ mod tests {
             Some("Waiting for Class history to finish")
         );
         assert_eq!(
-            waiting_for(&["coursepage_course".into()]).as_deref(),
-            Some("Waiting for Course to finish")
-        );
-        assert_eq!(
-            waiting_for(&["coursepage".into()]).as_deref(),
-            Some("Waiting for Course page to finish")
+            waiting_for(&["marks".into()]).as_deref(),
+            Some("Waiting for Marks to finish")
         );
         assert_eq!(
             waiting_for(&["marks".into(), "exams".into()]).as_deref(),
@@ -885,5 +834,57 @@ mod tests {
             PageContent::Notices { data: notices },
             PageContent::Notices { .. }
         ));
+        // Attendance rides the clean bridge record, not the legacy one.
+        let attendance = ErpAttendance {
+            semester: None,
+            session: None,
+            summary_total: 0,
+            summary_present: 0,
+            summary_absent: 0,
+            summary_od: 0,
+            summary_percent: None,
+            summary_matches_courses: true,
+            courses: Vec::new(),
+            fetched_at_unix: 0,
+        };
+        assert_eq!(
+            PageContent::Attendance {
+                data: attendance.clone()
+            },
+            PageContent::Attendance { data: attendance }
+        );
+        // Timetable rides the clean bridge record, not the legacy one.
+        let timetable = ErpTimetable {
+            semester: None,
+            session: None,
+            slots: Vec::new(),
+            fetched_at_unix: 0,
+        };
+        assert_eq!(
+            PageContent::Timetable {
+                data: timetable.clone()
+            },
+            PageContent::Timetable { data: timetable }
+        );
+        // Profile rides the clean bridge record, not the legacy one:
+        // redacted subset only, no contact field exists to carry.
+        let profile = ErpProfile {
+            name: "Mock Student".into(),
+            prn: None,
+            programme: None,
+            branch: None,
+            semester: None,
+            division: None,
+            batch: None,
+            display_subtitle: None,
+            photo_pattern: None,
+            fetched_at_unix: 0,
+        };
+        assert_eq!(
+            PageContent::Profile {
+                data: profile.clone()
+            },
+            PageContent::Profile { data: profile }
+        );
     }
 }

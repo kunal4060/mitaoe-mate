@@ -103,9 +103,11 @@ use erp_proto::pagespec::{
 use erp_proto::term::TermKey;
 
 use super::{
-    BridgeError, ErpAttendance, ErpCacheEnvelope, ErpCourseRegistered, ErpExamSchedule, ErpFees,
-    ErpHolidays, ErpInternalMarks, ErpNotices, ErpPlacements, ErpProfile, ErpResults, ErpTimetable,
-    IngestOutcome, decode_cache, encode_cache, fees_record, ingest, notices_record,
+    BridgeError, ErpAcademicCalendar, ErpAttendance, ErpCacheEnvelope, ErpCourseRegistered,
+    ErpExamSchedule, ErpFees, ErpHolidays, ErpInternalMarks, ErpNotices, ErpPlacements, ErpProfile,
+    ErpResults, ErpTimetable, IngestOutcome, attendance_record, decode_cache, encode_cache,
+    exam_schedule_record, fees_record, fill_timetable_course_names, holidays_record, ingest,
+    internal_marks_record, notices_record, profile_record, results_record, timetable_record,
 };
 use crate::store::fs::FileSystem;
 use crate::{Core, traced, traced_sync};
@@ -128,6 +130,41 @@ const MAX_ENVELOPE_BYTES: usize = 32 << 20;
 /// would land on it, so no page envelope can overwrite the counter
 /// (or be overwritten by it).
 pub(crate) const GENERATION_COUNTER_FILE: &str = "sweep-generation.json";
+
+/// The stored current term, one per namespace, beside the generation
+/// counter: which *(session, semester)* the term-scoped pages the
+/// watch reads belong to. Written by whoever discovers the term
+/// (today only demo seeding, from the bundle payload's own labels;
+/// Phase F session discovery for a real account) — never derived by
+/// parsing a legacy semester id, which could serve another term's
+/// envelope. Reserved name, like the counter: no page envelope may
+/// land on it. Teardown deletes it with the namespace root.
+pub(crate) const CURRENT_TERM_FILE: &str = "current-term.json";
+
+/// The clean change inbox, one per namespace, beside the counter
+/// and current term: the sweep's `InboxChange`s persisted by
+/// [`super::inbox`]. Reserved name, like the counter: no page
+/// envelope may land on it. Teardown deletes it with the namespace
+/// root, so demo entries never reach a real student (or back).
+pub(crate) const INBOX_FILE: &str = "change-inbox.json";
+
+/// Read cap for the inbox file, matching `Core::read`'s store cap:
+/// the inbox is trimmed under the app's history cap, so a file far
+/// past this is corrupt (= empty), not an unbounded allocation.
+const MAX_INBOX_BYTES: usize = 32 << 20;
+
+/// Read cap for the current-term file: two short labels, ~80 bytes.
+const MAX_CURRENT_TERM_BYTES: usize = 1024;
+
+/// The current-term document: `{"version":1,"session":…,"semester":…}`.
+/// Labels go through [`TermKey::new`] on read, so a corrupt or
+/// hand-edited file reads as no stored term, never a smuggled path.
+#[derive(Serialize, Deserialize)]
+struct CurrentTerm {
+    version: u32,
+    session: String,
+    semester: String,
+}
 
 /// Read cap for the counter file: the whole document is ~40 bytes,
 /// so anything past this is corrupt (= no counter), not a document
@@ -284,6 +321,8 @@ impl<'a> ErpCache<'a> {
             // name would let an envelope and the counter overwrite
             // each other, so it fails closed here.
             *below != GENERATION_COUNTER_FILE
+                && *below != CURRENT_TERM_FILE
+                && *below != INBOX_FILE
                 && !below.is_empty()
                 && below.split('/').all(|segment| {
                     !segment.is_empty()
@@ -486,6 +525,59 @@ impl<'a> ErpCache<'a> {
         self.write_json(None, &self.counter_path(namespace), &json)
     }
 
+    fn current_term_path(&self, namespace: CacheNamespace) -> PathBuf {
+        self.namespace_root(namespace).join(CURRENT_TERM_FILE)
+    }
+
+    /// The stored current term in `namespace`; `None` when none was
+    /// written or the file is corrupt/oversize/wrong-version (the
+    /// watch then reads term-scoped pages as absent — honest, never
+    /// another term's envelope). A genuine I/O failure is `Err`.
+    pub(crate) fn current_term(
+        &self,
+        namespace: CacheNamespace,
+    ) -> Result<Option<TermKey>, CacheIoError> {
+        let path = self.current_term_path(namespace);
+        let bytes = match self
+            .fs
+            .read_capped_with_stamp(&path, MAX_CURRENT_TERM_BYTES)
+        {
+            Ok((bytes, _stamp)) => bytes,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(CacheIoError::Io { page: None, error }),
+        };
+        let stored: Option<CurrentTerm> = serde_json::from_slice(&bytes).ok();
+        Ok(stored
+            .filter(|term| term.version == 1)
+            .and_then(|term| TermKey::new(term.session, term.semester).ok()))
+    }
+
+    /// Stores `term` as `namespace`'s current term (atomic write).
+    /// Caller holds the `erp_cache` lock, as for the counter.
+    pub(crate) fn write_current_term(
+        &self,
+        namespace: CacheNamespace,
+        term: &TermKey,
+    ) -> Result<(), CacheIoError> {
+        let stored = CurrentTerm {
+            version: 1,
+            session: term.session().to_owned(),
+            semester: term.semester().to_owned(),
+        };
+        let json = serde_json::to_string(&stored).map_err(|error| CacheIoError::Io {
+            page: None,
+            error: io::Error::new(io::ErrorKind::InvalidData, error),
+        })?;
+        self.write_json(None, &self.current_term_path(namespace), &json)
+    }
+
     /// Atomically persists and returns `max(counter, floor) + 1`
     /// (never 0, and never a reused `u64::MAX`: at the ceiling the
     /// reserve fails closed instead of saturating back onto the
@@ -532,6 +624,53 @@ impl<'a> ErpCache<'a> {
             return Ok(());
         }
         self.write_counter(namespace, generation)
+    }
+
+    fn inbox_path(&self, namespace: CacheNamespace) -> PathBuf {
+        self.namespace_root(namespace).join(INBOX_FILE)
+    }
+
+    /// The inbox document's raw bytes in `namespace`: `None` when
+    /// absent or corrupt-sized (corrupt = empty inbox, the next
+    /// record rewrites it); a genuine I/O failure is `Err`, never
+    /// flattened into absence that a rewrite would then cement.
+    pub(crate) fn read_inbox(
+        &self,
+        namespace: CacheNamespace,
+    ) -> Result<Option<Vec<u8>>, CacheIoError> {
+        match self
+            .fs
+            .read_capped_with_stamp(&self.inbox_path(namespace), MAX_INBOX_BYTES)
+        {
+            Ok((bytes, _stamp)) => Ok(Some(bytes)),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(CacheIoError::Io { page: None, error }),
+        }
+    }
+
+    /// Atomically writes the inbox document in `namespace`. Caller
+    /// holds the `erp_cache` lock, as for the counter.
+    pub(crate) fn write_inbox(
+        &self,
+        namespace: CacheNamespace,
+        json: &str,
+    ) -> Result<(), CacheIoError> {
+        self.write_json(None, &self.inbox_path(namespace), json)
+    }
+
+    /// The inbox file's size in `namespace`, for the app's storage
+    /// cap; 0 when absent.
+    pub(crate) fn inbox_bytes(&self, namespace: CacheNamespace) -> u64 {
+        self.fs
+            .stat(&self.inbox_path(namespace))
+            .map_or(0, |meta| meta.len)
     }
 
     /// Counts files under `dir` recursively; `None` when the walk
@@ -807,11 +946,51 @@ impl Core {
             .reserve_generation(namespace, SyncGeneration(0))
     }
 
+    /// Stores `term` as `namespace`'s current term, identity-gated
+    /// and serialised like the other cache ops. Demo seeding writes
+    /// the bundle payload's own labels here; a real account's term
+    /// is session discovery's to write (Phase F) — nothing derives
+    /// it from a legacy semester id.
+    pub(crate) fn erp_store_current_term(
+        &self,
+        namespace: CacheNamespace,
+        term: &TermKey,
+    ) -> Result<(), CacheIoError> {
+        let epoch = self.erp_gate_epoch(namespace)?;
+        let _lock = self
+            .shared
+            .locks
+            .erp_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.erp_epoch_still(namespace, epoch)?;
+        self.erp_cache().write_current_term(namespace, term)
+    }
+
+    /// This identity's stored current term, if one was written for
+    /// its namespace (demo mirror only on the explicit demo
+    /// account, real cache only for a real student, neither signed
+    /// out or in RAM-only demo preview). `None` is honest absence:
+    /// term-scoped watch rows then read as absent, never a guessed
+    /// term or another term's envelope.
+    pub(crate) fn erp_current_term(&self) -> Option<TermKey> {
+        let namespace = self.erp_namespace()?;
+        let epoch = self.erp_gate_epoch(namespace).ok()?;
+        let _lock = self
+            .shared
+            .locks
+            .erp_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.erp_epoch_still(namespace, epoch).ok()?;
+        self.erp_cache().current_term(namespace).ok().flatten()
+    }
+
     /// The ERP cache namespace this identity may read, if any: the
     /// persistent demo account reads the demo mirror, a real student
     /// the real cache, and the RAM-only demo preview (zero disk
     /// writes) and a signed-out core read neither.
-    fn erp_namespace(&self) -> Option<CacheNamespace> {
+    pub(crate) fn erp_namespace(&self) -> Option<CacheNamespace> {
         if self.is_demo_preview() {
             None
         } else if self.is_demo() {
@@ -995,7 +1174,7 @@ erp_accessors!(
     fetch_erp_attendance,
     ErpAttendance,
     ATTENDANCE,
-    |payload| ErpAttendance::from(payload),
+    attendance_record,
     term
 );
 erp_accessors!(
@@ -1004,7 +1183,7 @@ erp_accessors!(
     fetch_erp_internal_marks,
     ErpInternalMarks,
     INTERNAL_MARKS,
-    |payload| ErpInternalMarks::from(payload),
+    internal_marks_record,
     term
 );
 erp_accessors!(
@@ -1013,7 +1192,7 @@ erp_accessors!(
     fetch_erp_results,
     ErpResults,
     RESULTS,
-    |payload| ErpResults::from(payload),
+    results_record,
     term
 );
 erp_accessors!(
@@ -1022,18 +1201,181 @@ erp_accessors!(
     fetch_erp_exam_schedule,
     ErpExamSchedule,
     EXAM_SCHEDULE,
-    |payload| ErpExamSchedule::from(payload),
+    exam_schedule_record,
     term
 );
+
+impl Core {
+    /// The saved attendance for the page watch: the bridge envelope
+    /// under this identity's stored current term (see
+    /// [`Core::erp_current_term`]). No stored term reads as absent —
+    /// never a guessed term, never the legacy page cache. Planner
+    /// verdicts in the record stay withheld while MITAOE's threshold
+    /// and OD rule are unmeasured (unknown rule, no verdict).
+    pub fn cached_attendance(&self, flow: String) -> Option<ErpAttendance> {
+        let term = self.erp_current_term()?;
+        self.cached_erp_attendance(flow, Some(&term))
+    }
+
+    /// Fetch for the attendance page watch; see
+    /// [`Core::cached_attendance`]. The demo account answers from
+    /// its seeded envelope; a real account refuses honestly until
+    /// the session transport lands. A remote-config pause on this
+    /// page (or all ERP) refuses first, as the legacy fetch did;
+    /// the cached envelope still renders.
+    pub async fn fetch_attendance(&self, flow: String) -> Result<ErpAttendance, CoreError> {
+        self.require_scope(&mmate_domain::client_config::page_scope(ATTENDANCE.name))?;
+        let term = self.erp_current_term();
+        self.fetch_erp_attendance(flow, term.as_ref()).await
+    }
+
+    /// Class-by-class history has no bridge record yet
+    /// (docs/DATA-LAYER-BRIDGE.md gap 3), so the detail page reads
+    /// absent and its fetch refuses honestly — the legacy history
+    /// cache is never served in its place. The course key is not
+    /// echoed anywhere.
+    pub fn cached_attendance_detail(
+        &self,
+        _flow: String,
+        _course_key: String,
+    ) -> Option<erp_analytics::records::AttendanceDetail> {
+        None
+    }
+
+    /// Fetch for the class-history page; see
+    /// [`Core::cached_attendance_detail`].
+    pub async fn fetch_attendance_detail(
+        &self,
+        _flow: String,
+        _course_key: String,
+    ) -> Result<erp_analytics::records::AttendanceDetail, CoreError> {
+        Err(transport_pending("attendance_history"))
+    }
+
+    /// No history record means no history can mismatch the summary:
+    /// nothing to refetch in the background.
+    pub fn mismatched_attendance_details(&self, _flow: String) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Same: no saved history can be stale.
+    pub fn stale_attendance_details(
+        &self,
+        _flow: String,
+        _from_day: i32,
+        _count: i32,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The legacy outlook projected skip/attend verdicts from a
+    /// hard-coded threshold; MITAOE's threshold and OD rule are
+    /// unmeasured, so the outlook is empty rather than guessed.
+    /// The clean planner maths lives in
+    /// `mmate_domain::attendance_planner` for when the rule is
+    /// measured.
+    pub fn attendance_outlook(&self, _flow: String) -> Vec<erp_analytics::records::CourseOutlook> {
+        Vec::new()
+    }
+}
+
+impl Core {
+    /// The saved exam schedule for the page watch: the bridge
+    /// envelope under this identity's stored current term (see
+    /// [`Core::erp_current_term`]). No stored term reads as absent —
+    /// never a guessed term, never the legacy page cache.
+    pub fn cached_exams(&self, flow: String) -> Option<ErpExamSchedule> {
+        let term = self.erp_current_term()?;
+        self.cached_erp_exam_schedule(flow, Some(&term))
+    }
+
+    /// Fetch for the exams page watch; see [`Core::cached_exams`].
+    /// The demo account answers from its seeded envelope; a real
+    /// account refuses honestly until the session transport lands.
+    pub async fn fetch_exams(&self, flow: String) -> Result<ErpExamSchedule, CoreError> {
+        let term = self.erp_current_term();
+        self.fetch_erp_exam_schedule(flow, term.as_ref()).await
+    }
+
+    /// The saved internal marks for the page watch: the bridge
+    /// envelope under this identity's stored current term (see
+    /// [`Core::erp_current_term`]). No stored term reads as absent —
+    /// never a guessed term, never the legacy page cache.
+    pub fn cached_marks(&self, flow: String) -> Option<ErpInternalMarks> {
+        let term = self.erp_current_term()?;
+        self.cached_erp_internal_marks(flow, Some(&term))
+    }
+
+    /// Fetch for the marks page watch; see [`Core::cached_marks`].
+    /// The demo account answers from its seeded envelope; a real
+    /// account refuses honestly until the session transport lands.
+    pub async fn fetch_marks(&self, flow: String) -> Result<ErpInternalMarks, CoreError> {
+        let term = self.erp_current_term();
+        self.fetch_erp_internal_marks(flow, term.as_ref()).await
+    }
+
+    /// The saved results for the page watch: the bridge envelope
+    /// under this identity's stored current term (see
+    /// [`Core::erp_current_term`]). No stored term reads as absent —
+    /// never a guessed term, never the legacy grades cache. The
+    /// per-semester summaries are the history; SGPA/CGPA are the
+    /// ERP's printed figures, display-only (no GPA planner while
+    /// MITAOE's grade-point/CGPA rules are unverified).
+    pub fn cached_results(&self, flow: String) -> Option<ErpResults> {
+        let term = self.erp_current_term()?;
+        self.cached_erp_results(flow, Some(&term))
+    }
+
+    /// Fetch for the grades page watch; see
+    /// [`Core::cached_results`]. The demo account answers from its
+    /// seeded envelope; a real account refuses honestly until the
+    /// session transport lands. A remote-config pause on this page
+    /// (or all ERP) refuses first, as the legacy fetch did; the
+    /// cached envelope still renders.
+    pub async fn fetch_results(&self, flow: String) -> Result<ErpResults, CoreError> {
+        self.require_scope(&mmate_domain::client_config::page_scope(RESULTS.name))?;
+        let term = self.erp_current_term();
+        self.fetch_erp_results(flow, term.as_ref()).await
+    }
+}
 erp_accessors!(
     "The saved holidays record from the bridge cache envelope, if one is stored for this identity.",
     cached_erp_holidays,
     fetch_erp_holidays,
     ErpHolidays,
     HOLIDAYS,
-    |payload| ErpHolidays::from(payload),
+    holidays_record,
     global_term
 );
+impl Core {
+    /// The saved academic calendar for the page watch: the light
+    /// clean model (`ErpAcademicCalendar`) merged at read from this
+    /// identity's holidays envelope and the exam schedule under its
+    /// stored current term. Either source alone is a real calendar;
+    /// neither saved reads absent — never the legacy page cache,
+    /// never invented semester dates around the events.
+    pub fn cached_calendar(&self, flow: String) -> Option<ErpAcademicCalendar> {
+        let holidays = self.cached_erp_holidays(flow.clone(), None);
+        let exams = self.cached_exams(flow);
+        ErpAcademicCalendar::from_sources(holidays.as_ref(), exams.as_ref())
+    }
+
+    /// Fetch for the calendar page watch; see
+    /// [`Core::cached_calendar`]. The demo account answers from its
+    /// seeded envelopes; a real account refuses honestly until the
+    /// session transport lands. A remote-config pause on this page
+    /// (or all ERP) refuses first, as the legacy fetch did; the
+    /// cached envelopes still render.
+    pub async fn fetch_calendar(&self, flow: String) -> Result<ErpAcademicCalendar, CoreError> {
+        self.require_scope(&mmate_domain::client_config::page_scope(
+            "academic_calendar",
+        ))?;
+        self.fetch_erp_record(flow, "fetch_calendar", "academic_calendar", |flow| {
+            self.cached_calendar(flow)
+        })
+        .await
+    }
+}
 erp_accessors!(
     "The saved placements record from the bridge cache envelope, if one is stored for this identity. Salary stays verbatim text as printed.",
     cached_erp_placements,
@@ -1058,9 +1400,26 @@ erp_accessors!(
     fetch_erp_profile,
     ErpProfile,
     PROFILE,
-    |payload| ErpProfile::from(payload),
+    profile_record,
     global_term
 );
+
+impl Core {
+    /// The saved profile for the page watch (and Settings/Wrapped
+    /// headers): the bridge envelope, redacted subset only — never
+    /// the legacy page cache, never demo data on a real account.
+    pub fn cached_profile(&self, flow: String) -> Option<ErpProfile> {
+        self.cached_erp_profile(flow, None)
+    }
+
+    /// Fetch for the profile page watch; see
+    /// [`Core::cached_profile`]. The demo account answers from its
+    /// seeded envelope; a real account refuses honestly until the
+    /// session transport lands.
+    pub async fn fetch_profile(&self, flow: String) -> Result<ErpProfile, CoreError> {
+        self.fetch_erp_profile(flow, None).await
+    }
+}
 
 impl Core {
     /// The saved timetable record for `term` from the bridge cache
@@ -1077,12 +1436,9 @@ impl Core {
     ) -> Option<ErpTimetable> {
         traced_sync("cached_erp_timetable", &flow, || {
             Ok(self
-                .read_erp_record(
-                    &TIMETABLE,
-                    term,
-                    |payload| ErpTimetable::from(payload),
-                    |record, stamp| record.fetched_at_unix = stamp,
-                )
+                .read_erp_record(&TIMETABLE, term, timetable_record, |record, stamp| {
+                    record.fetched_at_unix = stamp
+                })
                 .map(|mut timetable| {
                     if let Some(registered) = self.read_erp_record(
                         &COURSE_REGISTERED,
@@ -1090,7 +1446,7 @@ impl Core {
                         |payload| ErpCourseRegistered::from(payload),
                         |record, stamp| record.fetched_at_unix = stamp,
                     ) {
-                        timetable.fill_course_names(&registered);
+                        fill_timetable_course_names(&mut timetable, &registered);
                     }
                     timetable
                 }))
@@ -1109,6 +1465,117 @@ impl Core {
             self.cached_erp_timetable(flow, term)
         })
         .await
+    }
+
+    /// The saved timetable for the page watch: the bridge envelope
+    /// under this identity's stored current term (see
+    /// [`Core::erp_current_term`]). No stored term reads as absent —
+    /// never a guessed term, never the legacy page cache.
+    pub fn cached_timetable(&self, flow: String) -> Option<ErpTimetable> {
+        let term = self.erp_current_term()?;
+        self.cached_erp_timetable(flow, Some(&term))
+    }
+
+    /// Fetch for the page watch; see [`Core::cached_timetable`]. The
+    /// demo account answers from its seeded envelope; a real
+    /// account refuses honestly until the session transport lands.
+    pub async fn fetch_timetable(&self, flow: String) -> Result<ErpTimetable, CoreError> {
+        // A remote-config pause on this page (or all ERP) refuses
+        // before anything else, as the legacy fetch did; the cached
+        // envelope still renders. Demo is exempt inside the check.
+        self.require_scope(&mmate_domain::client_config::page_scope(TIMETABLE.name))?;
+        let term = self.erp_current_term();
+        self.fetch_erp_timetable(flow, term.as_ref()).await
+    }
+
+    /// `count` agenda days from epoch day `from_day` (local), built
+    /// from the clean timetable's weekly slots alone: every class is
+    /// held, with no academic-calendar mark, attendance posting or
+    /// exam paper filled in — those joins were the legacy agenda's,
+    /// and their pages have not swapped yet. Slots without a parsed
+    /// start/end cannot sit on a day and are left out, never timed
+    /// by guessing. Empty when no timetable is saved.
+    pub fn timetable_days(
+        &self,
+        flow: String,
+        from_day: i32,
+        count: i32,
+    ) -> Vec<erp_analytics::records::TimetableDay> {
+        use erp_analytics::records::{ClassDay, ClassKind, ClassSlot, DayClass, TimetableDay};
+        let Some(timetable) = self.cached_timetable(flow) else {
+            return Vec::new();
+        };
+        let weekday = |label: &str| match label {
+            "Mon" => Some(0),
+            "Tue" => Some(1),
+            "Wed" => Some(2),
+            "Thu" => Some(3),
+            "Fri" => Some(4),
+            "Sat" => Some(5),
+            "Sun" => Some(6),
+            _ => None,
+        };
+        let slots: Vec<ClassSlot> = timetable
+            .slots
+            .iter()
+            .filter_map(|slot| {
+                Some(ClassSlot {
+                    day: weekday(&slot.weekday)?,
+                    start: i32::from(slot.start_min?),
+                    end: i32::from(slot.end_min?),
+                    code: slot.course_code.clone(),
+                    name: slot
+                        .course_name
+                        .clone()
+                        .unwrap_or_else(|| slot.course_code.clone()),
+                    // The clean record carries no theory/lab kind;
+                    // the ERP code suffix is the only printed kind
+                    // signal (`…L` lab, `…T` theory), anything else
+                    // reads theory rather than inventing a lab.
+                    kind: if slot.course_code.ends_with('L') {
+                        ClassKind::Lab
+                    } else {
+                        ClassKind::Theory
+                    },
+                    room: String::new(),
+                    block: String::new(),
+                    slot: slot.slot_label.clone(),
+                    faculty: String::new(),
+                    credits: None,
+                })
+            })
+            .collect();
+        (0..count.max(0))
+            .map(|offset| {
+                let day = from_day.saturating_add(offset);
+                // Epoch day 0 (1970-01-01) was a Thursday (Mon=0 → 3).
+                let day_weekday = (i64::from(day) + 3).rem_euclid(7) as i32;
+                let mut classes: Vec<DayClass> = slots
+                    .iter()
+                    .filter(|slot| slot.day == day_weekday)
+                    .map(|slot| DayClass {
+                        slot: slot.clone(),
+                        state: ClassDay::Held,
+                        last_class: false,
+                        posted: None,
+                    })
+                    .collect();
+                classes.sort_by_key(|class| (class.slot.start, class.slot.end));
+                TimetableDay {
+                    day,
+                    classes,
+                    mark: None,
+                    title: None,
+                    named: false,
+                    is_lab_fat: false,
+                    holds_theory: true,
+                    last_class_day: false,
+                    papers: Vec::new(),
+                    class_days_left: 0,
+                    upcoming_exam: None,
+                }
+            })
+            .collect()
     }
 
     /// Sign-out / student-switch teardown of the whole ERP cache

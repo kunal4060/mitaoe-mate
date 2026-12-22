@@ -47,8 +47,15 @@
 //! dance — and the sync sweep ([`sweep`]: TTL planner + executor over
 //! a mock-transport seam, change-inbox diffs) is not yet driven by
 //! scheduling. See docs/DATA-LAYER-BRIDGE.md gap list.
+//!
+//! Change-inbox increment (22 Dec 2026): the legacy
+//! `pages/changes.rs` inbox (legacy page diffs into `changes.json`)
+//! is deleted; the clean inbox ([`inbox`]) persists the sweep's
+//! structured `InboxChange`s as `ErpInboxChange` records inside
+//! the cache namespace, and Kotlin renders them from the fields.
 
 pub(crate) mod cache_io;
+pub(crate) mod inbox;
 #[allow(
     dead_code,
     reason = "sweep unwired until the Phase F session transport lands; tests cover it"
@@ -69,16 +76,25 @@ use erp_proto::term::TermKey;
 use erp_proto::types::{
     AttendanceData, CourseRegisteredData, ExamRegistrationKind, ExamScheduleData, FeeKind,
     FeeStatus, HolidaysData, InternalMarkComponent, InternalMarksData, InternalMarksDetailData,
-    NoticesData, OdRule, PhotoPattern, PlacementData, ResultData, StudentProfile, TimetableData,
-    Weekday,
+    NoticesData, PhotoPattern, PhotoSrcShape, PlacementData, ResultData, StudentProfile,
+    TimetableData, Weekday,
 };
 
-/// The fees/notices records live in `mmate-domain` (below this crate)
-/// so `PageContent` can hold them over BoltFFI; re-exported so bridge
-/// callers keep one path. Conversion from the parsed payloads is
-/// [`fees_record`] / [`notices_record`] below — a `From` impl would be
-/// an orphan (neither type is local to this crate).
-pub use mmate_domain::erp_pages::{ErpFeeInstallment, ErpFeeRow, ErpFees, ErpNotice, ErpNotices};
+/// The attendance/fees/notices/timetable/exams/marks/results/profile records live in `mmate-domain`
+/// (below this crate) so `PageContent` can hold them over BoltFFI;
+/// re-exported so bridge callers keep one path. Conversion from the
+/// parsed payloads is [`fees_record`] / [`notices_record`] /
+/// [`attendance_record`] / [`timetable_record`] / [`exam_schedule_record`] /
+/// [`internal_marks_record`] / [`results_record`] / [`profile_record`] below — a `From` impl would be an
+/// orphan (neither type is local to this crate).
+pub use mmate_domain::erp_pages::{
+    ErpAcademicCalendar, ErpAttendance, ErpAttendanceCourse, ErpCalendarEvent,
+    ErpCalendarEventKind, ErpExam, ErpExamSchedule, ErpFeeInstallment, ErpFeeRow, ErpFees,
+    ErpHoliday, ErpHolidays, ErpInboxChange, ErpInboxChangeDetail, ErpInboxKind,
+    ErpInboxNotificationBatch, ErpInternalMarkComponent, ErpInternalMarks, ErpInternalMarksCourse,
+    ErpNotice, ErpNotices, ErpPhotoPattern, ErpPhotoSrcShape, ErpProfile, ErpResultCourse,
+    ErpResultSummary, ErpResults, ErpTimetable, ErpTimetableSlot,
+};
 
 /// Why a cache envelope was refused. Distinct from [`ErpError`] (a fetch/
 /// parse outcome): these mean the stored bytes are not this page's
@@ -267,87 +283,36 @@ where
 // recomputes. `Option` still means "the ERP did not show it", never 0.
 // ---------------------------------------------------------------------------
 
-/// One course's attendance line, ready to render.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ErpAttendanceCourse {
-    pub course_code: String,
-    pub course_name: String,
-    /// `Theory` / `Lab` / the ERP's verbatim label.
-    pub course_type: String,
-    /// Shape A's `Component` column verbatim; `None` in Shape B.
-    #[serde(default)]
-    pub component: Option<String>,
-    /// Shape A's `Faculty Name` column verbatim; `None` in Shape B.
-    #[serde(default)]
-    pub faculty_name: Option<String>,
-    pub classes_total: u32,
-    pub classes_present: u32,
-    pub classes_absent: u32,
-    /// Shape B's per-subject `Total OD`; `None` in Shape A, whose
-    /// table prints no per-subject OD (never distributed from the
-    /// summary, never 0-invented).
-    #[serde(default)]
-    pub classes_od: Option<u32>,
-    /// The percent exactly as the ERP printed it (Kunal, 22 Dec 2026:
-    /// the ERP's numbers are the truth) — the primary figure a screen
-    /// shows, at the ERP's own precision. `None` when the ERP printed
-    /// none (or a corrupt cache value outside 0..=100): the screen
-    /// shows no figure there, never a recomputed one in its place.
-    pub erp_percent: Option<f32>,
-    /// App-derived present-only percent, for clearly-labelled extras
-    /// only (calculator / 75%-warning surfaces). It can disagree with
-    /// [`Self::erp_percent`] (rounding, the unmeasured OD rule), so it
-    /// must never occupy the ERP figure's place.
-    pub computed_percent: Option<f32>,
-    /// Present + absent (+ OD where printed) equals total; `false` is a consistency
-    /// warning for the screen, never a reason to blank it.
-    pub counts_add_up: bool,
-    /// Planner verdicts, withheld (`None`) while whether the ERP counts
-    /// OD as attended is unmeasured (`OdRule::Unknown`): a guessed rule
-    /// must never tell a student they may skip into detention.
-    pub skippable: Option<u32>,
-    pub classes_needed: Option<u32>,
-}
-
-/// The attendance page, ready to render. The `summary_*` fields are
-/// the ERP's own summary boxes verbatim — never the sum of the course
-/// rows, which can legitimately differ (partial table, double-counted
-/// OD); `summary_matches_courses` only flags that difference.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ErpAttendance {
-    pub semester: Option<String>,
-    pub session: Option<String>,
-    pub summary_total: u32,
-    pub summary_present: u32,
-    pub summary_absent: u32,
-    pub summary_od: u32,
-    /// Overall percent exactly as the ERP's summary box printed it;
-    /// `None` when unprinted or corrupt, with no computed fallback.
-    pub summary_percent: Option<f32>,
-    /// Summary boxes equal the sum of the course rows (warning if not).
-    pub summary_matches_courses: bool,
-    pub courses: Vec<ErpAttendanceCourse>,
-    pub fetched_at_unix: u64,
-}
-
-impl From<&AttendanceData> for ErpAttendance {
-    fn from(data: &AttendanceData) -> Self {
-        Self {
-            semester: data.semester.clone(),
-            session: data.session.clone(),
-            summary_total: data.summary.total,
-            summary_present: data.summary.present,
-            summary_absent: data.summary.absent,
-            summary_od: data.summary.od,
-            summary_percent: data
-                .summary
-                .percent
-                .filter(|p| p.is_finite() && (0.0..=100.0).contains(p)),
-            summary_matches_courses: data.summary_matches_courses(),
-            courses: data
-                .courses
-                .iter()
-                .map(|course| ErpAttendanceCourse {
+/// The attendance record for a parsed attendance payload: ERP
+/// summary boxes and printed percents verbatim, computed percent
+/// apart, and planner verdicts from the clean domain planner under
+/// [`AttendanceRule::UNKNOWN`] — MITAOE's threshold and OD-counting
+/// rule are unmeasured, so unknown means no verdict and no
+/// threshold is hard-coded here.
+pub fn attendance_record(data: &AttendanceData) -> ErpAttendance {
+    ErpAttendance {
+        semester: data.semester.clone(),
+        session: data.session.clone(),
+        summary_total: data.summary.total,
+        summary_present: data.summary.present,
+        summary_absent: data.summary.absent,
+        summary_od: data.summary.od,
+        summary_percent: data
+            .summary
+            .percent
+            .filter(|p| p.is_finite() && (0.0..=100.0).contains(p)),
+        summary_matches_courses: data.summary_matches_courses(),
+        courses: data
+            .courses
+            .iter()
+            .map(|course| {
+                let verdict = mmate_domain::attendance_planner::planner_verdict(
+                    course.classes_present,
+                    course.classes_total,
+                    course.classes_od,
+                    mmate_domain::attendance_planner::AttendanceRule::UNKNOWN,
+                );
+                ErpAttendanceCourse {
                     course_code: course.course_code.clone(),
                     course_name: course.course_name.clone(),
                     course_type: course.course_type.label().to_string(),
@@ -362,45 +327,13 @@ impl From<&AttendanceData> for ErpAttendance {
                         .filter(|p| p.is_finite() && (0.0..=100.0).contains(p)),
                     computed_percent: course.computed_percent(),
                     counts_add_up: course.counts_add_up(),
-                    skippable: course.skippable_with_rule(
-                        erp_proto::types::ATTENDANCE_THRESHOLD_PERCENT,
-                        OdRule::Unknown,
-                    ),
-                    classes_needed: course.classes_needed_with_rule(
-                        erp_proto::types::ATTENDANCE_THRESHOLD_PERCENT,
-                        OdRule::Unknown,
-                    ),
-                })
-                .collect(),
-            fetched_at_unix: data.fetched_at_unix,
-        }
+                    skippable: verdict.map(|v| v.skippable),
+                    classes_needed: verdict.and_then(|v| v.classes_needed),
+                }
+            })
+            .collect(),
+        fetched_at_unix: data.fetched_at_unix,
     }
-}
-
-/// One weekly timetable slot, ready to render. The ERP supplies slot +
-/// course code only: no faculty/room fields exist here to invent, and
-/// `course_name` stays `None` until a Course Registered join fills it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ErpTimetableSlot {
-    /// `Mon` … `Sun`.
-    pub weekday: String,
-    pub slot_label: String,
-    pub start_min: Option<u16>,
-    pub end_min: Option<u16>,
-    pub course_code: String,
-    pub course_name: Option<String>,
-}
-
-/// The timetable page, slots ordered Mon→Sun then by start time
-/// (unparseable slot labels last within their day, label order kept).
-/// Empty `slots` is legitimate (real check 22 Dec 2026: dashboard
-/// widgets showed headers only; no separate Time Table menu exists).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ErpTimetable {
-    pub semester: Option<String>,
-    pub session: Option<String>,
-    pub slots: Vec<ErpTimetableSlot>,
-    pub fetched_at_unix: u64,
 }
 
 /// Slot minutes a screen may format: a corrupt cache value past the
@@ -438,37 +371,39 @@ fn weekday_label(day: Weekday) -> &'static str {
     }
 }
 
-impl From<&TimetableData> for ErpTimetable {
-    fn from(data: &TimetableData) -> Self {
-        let mut ordered: Vec<&erp_proto::types::TimetableSlot> = data.slots.iter().collect();
-        // Stable sort: equal keys keep ERP order.
-        ordered.sort_by_key(|slot| {
-            (
-                weekday_rank(slot.weekday),
-                sane_slot_minutes(slot.start_min, slot.end_min)
-                    .0
-                    .unwrap_or(u16::MAX),
-            )
-        });
-        Self {
-            semester: data.semester.clone(),
-            session: data.session.clone(),
-            slots: ordered
-                .into_iter()
-                .map(|slot| {
-                    let (start_min, end_min) = sane_slot_minutes(slot.start_min, slot.end_min);
-                    ErpTimetableSlot {
-                        weekday: weekday_label(slot.weekday).to_string(),
-                        slot_label: slot.slot_label.clone(),
-                        start_min,
-                        end_min,
-                        course_code: slot.course_code.clone(),
-                        course_name: present_name(slot.course_name.as_deref()).map(str::to_string),
-                    }
-                })
-                .collect(),
-            fetched_at_unix: data.fetched_at_unix,
-        }
+/// The timetable record for a parsed timetable payload: slots
+/// ordered Mon→Sun then start time, corrupt slot minutes dropped to
+/// `None` (see `sane_slot_minutes`). Course names the ERP did not
+/// print stay `None` until [`fill_timetable_course_names`] joins them.
+pub fn timetable_record(data: &TimetableData) -> ErpTimetable {
+    let mut ordered: Vec<&erp_proto::types::TimetableSlot> = data.slots.iter().collect();
+    // Stable sort: equal keys keep ERP order.
+    ordered.sort_by_key(|slot| {
+        (
+            weekday_rank(slot.weekday),
+            sane_slot_minutes(slot.start_min, slot.end_min)
+                .0
+                .unwrap_or(u16::MAX),
+        )
+    });
+    ErpTimetable {
+        semester: data.semester.clone(),
+        session: data.session.clone(),
+        slots: ordered
+            .into_iter()
+            .map(|slot| {
+                let (start_min, end_min) = sane_slot_minutes(slot.start_min, slot.end_min);
+                ErpTimetableSlot {
+                    weekday: weekday_label(slot.weekday).to_string(),
+                    slot_label: slot.slot_label.clone(),
+                    start_min,
+                    end_min,
+                    course_code: slot.course_code.clone(),
+                    course_name: present_name(slot.course_name.as_deref()).map(str::to_string),
+                }
+            })
+            .collect(),
+        fetched_at_unix: data.fetched_at_unix,
     }
 }
 
@@ -591,50 +526,9 @@ fn date_order_key(date: &str) -> (bool, &str) {
 }
 
 fn is_iso_date(date: &str) -> bool {
-    let bytes = date.as_bytes();
-    if bytes.len() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
-        return false;
-    }
-    if !bytes
-        .iter()
-        .enumerate()
-        .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
-    {
-        return false;
-    }
-    let digit = |index: usize| bytes.get(index).copied().unwrap_or(b'0') - b'0';
-    let year = u32::from(digit(0)) * 1000
-        + u32::from(digit(1)) * 100
-        + u32::from(digit(2)) * 10
-        + u32::from(digit(3));
-    let month = digit(5) * 10 + digit(6);
-    let day = digit(8) * 10 + digit(9);
     // A real calendar date, not merely ISO-shaped: `2027-02-31` and
     // `0000-01-01` sorted as honest chronological dates among real ones.
-    if year == 0 || !(1..=12).contains(&month) || day == 0 {
-        return false;
-    }
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = match month {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    day <= days
-}
-
-/// One Internal Marks component, ready to render. `obtained: None` is
-/// "not yet declared", never 0.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ErpInternalMarkComponent {
-    /// Assessment Type verbatim as the ERP labels it.
-    pub assessment_type: String,
-    pub obtained: Option<f32>,
-    /// Max as printed in the popup; `None` only if the ERP omits it.
-    pub max: Option<f32>,
-    /// Derived: the ERP has posted a mark for this component.
-    pub is_declared: bool,
+    mmate_domain::foundations::dates::iso_day_number(date).is_some()
 }
 
 fn internal_mark_component(component: &InternalMarkComponent) -> ErpInternalMarkComponent {
@@ -701,69 +595,35 @@ fn marks_summary(components: &[InternalMarkComponent]) -> MarksSummary {
     }
 }
 
-/// One course line of Internal Marks, ready to render. `obtained` is
-/// the tab's own printed figure (real check 22 Dec 2026: obtained
-/// only, no maximum printed — `percent_of_declared_max` therefore
-/// stays `None` until a popup prints maxima). Components are present
-/// only once the detail popup has been fetched and joined.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ErpInternalMarksCourse {
-    /// Full code incl. `T`/`L` type suffix; joins key on this verbatim.
-    pub course_code: String,
-    pub course_name: Option<String>,
-    /// Obtained as printed on the tab; `None` = not posted, never 0.
-    pub obtained: Option<f32>,
-    pub components: Vec<ErpInternalMarkComponent>,
-    /// Derived at read: sum of declared components, or the tab's own
-    /// printed figure when no component is declared (the two are the
-    /// same marks, never added); `None` when neither is posted.
-    pub obtained_total: Option<f32>,
-    pub declared_count: u32,
-    pub component_count: u32,
-    /// Derived at read: obtained over the declared components' printed
-    /// maxima; `None` while any declared maximum is unprinted.
-    pub percent_of_declared_max: Option<f32>,
-}
-
-/// The Internal Marks page, ERP course order kept.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ErpInternalMarks {
-    pub semester: Option<String>,
-    pub session: Option<String>,
-    pub courses: Vec<ErpInternalMarksCourse>,
-    pub fetched_at_unix: u64,
-}
-
-impl From<&InternalMarksData> for ErpInternalMarks {
-    fn from(data: &InternalMarksData) -> Self {
-        Self {
-            semester: data.semester.clone(),
-            session: data.session.clone(),
-            courses: data
-                .courses
-                .iter()
-                .map(|course| {
-                    let summary = marks_summary(&course.components);
-                    ErpInternalMarksCourse {
-                        course_code: course.course_code.clone(),
-                        course_name: present_name(course.course_name.as_deref())
-                            .map(str::to_string),
-                        obtained: sane_nonnegative(course.obtained),
-                        components: course
-                            .components
-                            .iter()
-                            .map(internal_mark_component)
-                            .collect(),
-                        // The proto type's own total, same poison rule.
-                        obtained_total: course.obtained_total(),
-                        declared_count: summary.declared_count,
-                        component_count: u32::try_from(course.components.len()).unwrap_or(u32::MAX),
-                        percent_of_declared_max: summary.percent_of_declared_max,
-                    }
-                })
-                .collect(),
-            fetched_at_unix: data.fetched_at_unix,
-        }
+/// The Internal Marks page record from its parsed payload, derived
+/// totals/percents resolved at read (see the record's field docs).
+pub fn internal_marks_record(data: &InternalMarksData) -> ErpInternalMarks {
+    ErpInternalMarks {
+        semester: data.semester.clone(),
+        session: data.session.clone(),
+        courses: data
+            .courses
+            .iter()
+            .map(|course| {
+                let summary = marks_summary(&course.components);
+                ErpInternalMarksCourse {
+                    course_code: course.course_code.clone(),
+                    course_name: present_name(course.course_name.as_deref()).map(str::to_string),
+                    obtained: sane_nonnegative(course.obtained),
+                    components: course
+                        .components
+                        .iter()
+                        .map(internal_mark_component)
+                        .collect(),
+                    // The proto type's own total, same poison rule.
+                    obtained_total: course.obtained_total(),
+                    declared_count: summary.declared_count,
+                    component_count: u32::try_from(course.components.len()).unwrap_or(u32::MAX),
+                    percent_of_declared_max: summary.percent_of_declared_max,
+                }
+            })
+            .collect(),
+        fetched_at_unix: data.fetched_at_unix,
     }
 }
 
@@ -800,235 +660,132 @@ impl From<&InternalMarksDetailData> for ErpInternalMarksDetail {
     }
 }
 
-/// One course line on a semester result (legacy/mock shape: the real
-/// Result Details tab prints per-semester summaries, no per-course
-/// rows). Every figure is `Option`: an absent grade/credit/point
-/// stays absent, never 0.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ErpResultCourse {
-    pub course_code: String,
-    pub course_name: Option<String>,
-    pub credits: Option<f32>,
-    pub grade: Option<String>,
-    pub grade_points: Option<f32>,
-    pub total_marks: Option<f32>,
-}
-
-/// One semester summary row from Result Details, exactly as printed
-/// (real shape verified 22 Dec 2026). SGPA/CGPA are the ERP's printed
-/// figures, never recomputed; registered and earned credits stay
-/// separate. `Option` is "not printed", never zero.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ErpResultSummary {
-    pub session: Option<String>,
-    pub section: Option<String>,
-    pub registered_courses: Option<u32>,
-    pub failed_courses: Option<u32>,
-    pub registered_credits: Option<f32>,
-    pub earned_credits: Option<f32>,
-    pub sgpa: Option<f32>,
-    pub cgpa: Option<f32>,
-    pub result_date: Option<String>,
-}
-
-/// The Result Details page, ready to render. Empty (nothing published)
-/// is a legitimate state: `is_published` false, totals `None`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ErpResults {
-    pub semester: Option<String>,
-    pub session: Option<String>,
-    pub courses: Vec<ErpResultCourse>,
-    /// Real Result Details rows, one per semester, in printed order.
-    #[serde(default)]
-    pub summaries: Vec<ErpResultSummary>,
-    /// Printed SGPA/CGPA of the (last) summary row, mirrored from the
-    /// payload; per-semester figures live in `summaries`.
-    pub sgpa: Option<f32>,
-    pub cgpa: Option<f32>,
-    /// Derived at read: any summary row (the real shape), legacy
-    /// course row, or printed SGPA/CGPA exists.
-    pub is_published: bool,
-    /// Derived at read: sum of the summaries' earned credits when
-    /// every summary printed one; with no summaries (legacy/mock
-    /// shape) the sum of course credits when every course printed
-    /// one. A partial sum is never presented as a total.
-    pub total_credits: Option<f32>,
-    /// The Result Details schema is verified against the real tab
-    /// (22 Dec 2026): summary rows under the exact printed headers.
-    pub schema_verified: bool,
-    pub fetched_at_unix: u64,
-}
-
-impl From<&ResultData> for ErpResults {
-    fn from(data: &ResultData) -> Self {
-        let sgpa = sane_nonnegative(data.sgpa);
-        let cgpa = sane_nonnegative(data.cgpa);
-        Self {
-            semester: data.semester.clone(),
-            session: data.session.clone(),
-            courses: data
-                .courses
-                .iter()
-                .map(|course| ErpResultCourse {
-                    course_code: course.course_code.clone(),
-                    course_name: present_name(course.course_name.as_deref()).map(str::to_string),
-                    credits: sane_nonnegative(course.credits),
-                    grade: course.grade.clone(),
-                    grade_points: sane_nonnegative(course.grade_points),
-                    total_marks: sane_nonnegative(course.total_marks),
-                })
-                .collect(),
-            summaries: data
-                .summaries
-                .iter()
-                .map(|summary| ErpResultSummary {
-                    session: summary.session.clone(),
-                    section: summary.section.clone(),
-                    registered_courses: summary.registered_courses,
-                    failed_courses: summary.failed_courses,
-                    registered_credits: sane_nonnegative(summary.registered_credits),
-                    earned_credits: sane_nonnegative(summary.earned_credits),
-                    sgpa: sane_nonnegative(summary.sgpa),
-                    cgpa: sane_nonnegative(summary.cgpa),
-                    result_date: summary.result_date.clone(),
-                })
-                .collect(),
-            sgpa,
-            cgpa,
-            is_published: !data.summaries.is_empty()
-                || !data.courses.is_empty()
-                || sgpa.is_some()
-                || cgpa.is_some(),
-            total_credits: if data.summaries.is_empty() {
-                credit_total(data.courses.iter().map(|course| course.credits))
-            } else {
-                credit_total(data.summaries.iter().map(|summary| summary.earned_credits))
-            },
-            schema_verified: true,
-            fetched_at_unix: data.fetched_at_unix,
-        }
+/// The Result Details record from its parsed payload: printed
+/// figures verbatim (sanitised only against non-finite/negative
+/// corruption), summaries in printed order. Display-only — no GPA
+/// planner derives from it while MITAOE's grade-point scale and
+/// CGPA rules are unverified.
+pub fn results_record(data: &ResultData) -> ErpResults {
+    let sgpa = sane_nonnegative(data.sgpa);
+    let cgpa = sane_nonnegative(data.cgpa);
+    ErpResults {
+        semester: data.semester.clone(),
+        session: data.session.clone(),
+        courses: data
+            .courses
+            .iter()
+            .map(|course| ErpResultCourse {
+                course_code: course.course_code.clone(),
+                course_name: present_name(course.course_name.as_deref()).map(str::to_string),
+                credits: sane_nonnegative(course.credits),
+                grade: course.grade.clone(),
+                grade_points: sane_nonnegative(course.grade_points),
+                total_marks: sane_nonnegative(course.total_marks),
+            })
+            .collect(),
+        summaries: data
+            .summaries
+            .iter()
+            .map(|summary| ErpResultSummary {
+                session: summary.session.clone(),
+                section: summary.section.clone(),
+                registered_courses: summary.registered_courses,
+                failed_courses: summary.failed_courses,
+                registered_credits: sane_nonnegative(summary.registered_credits),
+                earned_credits: sane_nonnegative(summary.earned_credits),
+                sgpa: sane_nonnegative(summary.sgpa),
+                cgpa: sane_nonnegative(summary.cgpa),
+                result_date: summary.result_date.clone(),
+            })
+            .collect(),
+        sgpa,
+        cgpa,
+        is_published: !data.summaries.is_empty()
+            || !data.courses.is_empty()
+            || sgpa.is_some()
+            || cgpa.is_some(),
+        total_credits: if data.summaries.is_empty() {
+            credit_total(data.courses.iter().map(|course| course.credits))
+        } else {
+            credit_total(data.summaries.iter().map(|summary| summary.earned_credits))
+        },
+        schema_verified: true,
+        fetched_at_unix: data.fetched_at_unix,
     }
 }
 
-/// One exam sitting, ready to render. No venue/seat fields exist here:
-/// seat numbers live on the Admit Card page, never invented.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErpExam {
-    /// ISO date `YYYY-MM-DD` when parseable, else raw ERP text.
-    pub date: String,
-    pub slot_label: String,
-    pub start_min: Option<u16>,
-    pub end_min: Option<u16>,
-    pub course_code: String,
-    pub course_name: Option<String>,
-    pub semester: Option<String>,
-    /// `Regular` / `Backlog` / the ERP's verbatim label.
-    pub registration_kind: String,
-    /// Derived at read from the registration kind.
-    pub is_backlog: bool,
-}
-
-/// The Exam Time Table, sittings ordered by date then start time
-/// (stable: equal keys keep ERP order; unparseable slot labels last
-/// within their day).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErpExamSchedule {
-    pub semester: Option<String>,
-    pub exams: Vec<ErpExam>,
-    /// Derived at read.
-    pub regular_count: u32,
-    pub backlog_count: u32,
-    pub fetched_at_unix: u64,
-}
-
-impl From<&ExamScheduleData> for ErpExamSchedule {
-    fn from(data: &ExamScheduleData) -> Self {
-        let mut exams: Vec<ErpExam> = data
-            .exams
-            .iter()
-            .map(|exam| {
-                let (start_min, end_min) = sane_slot_minutes(exam.start_min, exam.end_min);
-                ErpExam {
-                    date: exam.date.clone(),
-                    slot_label: exam.slot_label.clone(),
-                    start_min,
-                    end_min,
-                    course_code: exam.course_code.clone(),
-                    course_name: present_name(exam.course_name.as_deref()).map(str::to_string),
-                    semester: exam.semester.clone(),
-                    registration_kind: match &exam.registration_kind {
-                        ExamRegistrationKind::Regular => "Regular".to_string(),
-                        ExamRegistrationKind::Backlog => "Backlog".to_string(),
-                        ExamRegistrationKind::Other(label) => label.clone(),
-                    },
-                    is_backlog: exam.registration_kind == ExamRegistrationKind::Backlog,
-                }
+/// The exam-schedule record from its parsed payload: sittings
+/// ordered date→start, regular/backlog counts derived at read.
+pub fn exam_schedule_record(data: &ExamScheduleData) -> ErpExamSchedule {
+    let mut exams: Vec<ErpExam> = data
+        .exams
+        .iter()
+        .map(|exam| {
+            let (start_min, end_min) = sane_slot_minutes(exam.start_min, exam.end_min);
+            ErpExam {
+                date: exam.date.clone(),
+                slot_label: exam.slot_label.clone(),
+                start_min,
+                end_min,
+                course_code: exam.course_code.clone(),
+                course_name: present_name(exam.course_name.as_deref()).map(str::to_string),
+                semester: exam.semester.clone(),
+                registration_kind: match &exam.registration_kind {
+                    ExamRegistrationKind::Regular => "Regular".to_string(),
+                    ExamRegistrationKind::Backlog => "Backlog".to_string(),
+                    ExamRegistrationKind::Other(label) => label.clone(),
+                },
+                is_backlog: exam.registration_kind == ExamRegistrationKind::Backlog,
+            }
+        })
+        .collect();
+    exams.sort_by(|a, b| {
+        date_order_key(&a.date)
+            .cmp(&date_order_key(&b.date))
+            .then_with(|| {
+                a.start_min
+                    .unwrap_or(u16::MAX)
+                    .cmp(&b.start_min.unwrap_or(u16::MAX))
             })
-            .collect();
-        exams.sort_by(|a, b| {
-            date_order_key(&a.date)
-                .cmp(&date_order_key(&b.date))
-                .then_with(|| {
-                    a.start_min
-                        .unwrap_or(u16::MAX)
-                        .cmp(&b.start_min.unwrap_or(u16::MAX))
-                })
-        });
-        let backlog_count =
-            u32::try_from(exams.iter().filter(|exam| exam.is_backlog).count()).unwrap_or(u32::MAX);
-        // Regular only: an `Other` kind ("Improvement") is neither regular
-        // nor backlog, so total-minus-backlog counted it as regular.
-        let regular_count = u32::try_from(
-            data.exams
-                .iter()
-                .filter(|exam| exam.registration_kind == ExamRegistrationKind::Regular)
-                .count(),
-        )
-        .unwrap_or(u32::MAX);
-        Self {
-            semester: data.semester.clone(),
-            exams,
-            regular_count,
-            backlog_count,
-            fetched_at_unix: data.fetched_at_unix,
-        }
+    });
+    let backlog_count =
+        u32::try_from(exams.iter().filter(|exam| exam.is_backlog).count()).unwrap_or(u32::MAX);
+    // Regular only: an `Other` kind ("Improvement") is neither regular
+    // nor backlog, so total-minus-backlog counted it as regular.
+    let regular_count = u32::try_from(
+        data.exams
+            .iter()
+            .filter(|exam| exam.registration_kind == ExamRegistrationKind::Regular)
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
+    ErpExamSchedule {
+        semester: data.semester.clone(),
+        exams,
+        regular_count,
+        backlog_count,
+        fetched_at_unix: data.fetched_at_unix,
     }
 }
 
-/// One holiday, ready to render.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErpHoliday {
-    pub title: String,
-    /// ISO date `YYYY-MM-DD` when parseable, else raw ERP text.
-    pub date: String,
-    /// Weekday label as printed, when present — never recomputed from
-    /// the date, so a raw-text date cannot gain an invented weekday.
-    pub day: Option<String>,
-}
-
-/// The Holiday List, ordered by date (stable for equal dates).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErpHolidays {
-    pub holidays: Vec<ErpHoliday>,
-    pub fetched_at_unix: u64,
-}
-
-impl From<&HolidaysData> for ErpHolidays {
-    fn from(data: &HolidaysData) -> Self {
-        let mut holidays: Vec<ErpHoliday> = data
-            .holidays
-            .iter()
-            .map(|holiday| ErpHoliday {
-                title: holiday.title.clone(),
-                date: holiday.date.clone(),
-                day: holiday.day.clone(),
-            })
-            .collect();
-        holidays.sort_by(|a, b| date_order_key(&a.date).cmp(&date_order_key(&b.date)));
-        Self {
-            holidays,
-            fetched_at_unix: data.fetched_at_unix,
-        }
+/// The holidays record from its parsed payload: ordered by date
+/// (stable for equal dates, raw-text dates last). The record itself
+/// lives in `mmate-domain` with the calendar it feeds; a `From` impl
+/// would be an orphan, as with the exam schedule above.
+pub fn holidays_record(data: &HolidaysData) -> ErpHolidays {
+    let mut holidays: Vec<ErpHoliday> = data
+        .holidays
+        .iter()
+        .map(|holiday| ErpHoliday {
+            title: holiday.title.clone(),
+            date: holiday.date.clone(),
+            day: holiday.day.clone(),
+        })
+        .collect();
+    holidays.sort_by(|a, b| date_order_key(&a.date).cmp(&date_order_key(&b.date)));
+    ErpHolidays {
+        holidays,
+        fetched_at_unix: data.fetched_at_unix,
     }
 }
 
@@ -1114,7 +871,7 @@ pub struct ErpRegisteredCourse {
 
 /// The Course Registered page, ERP order kept. Also the join source
 /// that fills timetable course names (see
-/// [`ErpTimetable::fill_course_names`]).
+/// [`fill_timetable_course_names`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErpCourseRegistered {
     pub session: Option<String>,
@@ -1176,96 +933,78 @@ fn present_name(name: Option<&str>) -> Option<&str> {
     name.map(str::trim).filter(|name| !name.is_empty())
 }
 
-impl ErpTimetable {
-    /// Fills absent slot course names from the Course Registered join,
-    /// by exact course code. A name the ERP already printed is never
-    /// overwritten, and an unmatched code stays `None` — never a
-    /// guessed name. Read-time only; the cached timetable is untouched.
-    pub fn fill_course_names(&mut self, registered: &ErpCourseRegistered) {
-        for slot in &mut self.slots {
-            // A blank printed name is no name: it neither blocks the
-            // join nor fills another slot as an empty string.
-            if present_name(slot.course_name.as_deref()).is_none() {
-                // One code printed with two different names (a theory
-                // and a lab sharing a code) is ambiguous: the slot
-                // carries no type to choose by, so no name is guessed.
-                let mut names = registered
-                    .courses
-                    .iter()
-                    .filter(|course| course.course_code == slot.course_code)
-                    .filter_map(|course| present_name(Some(&course.course_name)));
-                let first = names.next();
-                slot.course_name = match first {
-                    Some(name) if names.all(|other| other == name) => Some(name.to_string()),
-                    _ => None,
-                };
-            }
+/// Fills absent slot course names from the Course Registered join,
+/// by exact course code. A name the ERP already printed is never
+/// overwritten, and an unmatched code stays `None` — never a
+/// guessed name. Read-time only; the cached timetable is untouched.
+/// A free function, not a method: `ErpTimetable` lives in
+/// `mmate-domain` now (see the re-export at the top).
+pub fn fill_timetable_course_names(timetable: &mut ErpTimetable, registered: &ErpCourseRegistered) {
+    for slot in &mut timetable.slots {
+        // A blank printed name is no name: it neither blocks the
+        // join nor fills another slot as an empty string.
+        if present_name(slot.course_name.as_deref()).is_none() {
+            // One code printed with two different names (a theory
+            // and a lab sharing a code) is ambiguous: the slot
+            // carries no type to choose by, so no name is guessed.
+            let mut names = registered
+                .courses
+                .iter()
+                .filter(|course| course.course_code == slot.course_code)
+                .filter_map(|course| present_name(Some(&course.course_name)));
+            let first = names.next();
+            slot.course_name = match first {
+                Some(name) if names.all(|other| other == name) => Some(name.to_string()),
+                _ => None,
+            };
         }
     }
 }
 
-/// The student's profile, redacted subset ready to render: identity and
-/// enrolment fields only. Email, phone and the payload's generic
-/// `extra` fields are deliberately dropped here, and no credential,
-/// password or session field exists in this record. Manual `Debug`
-/// (presence only), mirroring `erp-proto`'s `StudentProfile`, so
-/// formatting one can never leak name/PRN into a log.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErpProfile {
-    pub name: String,
-    /// PRN / enrolment number as printed.
-    pub prn: Option<String>,
-    pub programme: Option<String>,
-    pub branch: Option<String>,
-    pub semester: Option<String>,
-    pub division: Option<String>,
-    pub batch: Option<String>,
-    /// Derived at read: `programme · branch` with whichever parts the
-    /// ERP printed; `None` when it printed neither.
-    pub display_subtitle: Option<String>,
-    /// Photo pattern metadata (never a URL): `Some` only when the
-    /// profile page carried one unambiguous photo candidate. The
-    /// bytes are fetched live through the origin-pinned session and
-    /// cached app-private as the avatar file; absent/ambiguous means
-    /// the initials placeholder. See `erp_proto::types::PhotoPattern`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub photo_pattern: Option<PhotoPattern>,
-    pub fetched_at_unix: u64,
-}
-
-impl fmt::Debug for ErpProfile {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ErpProfile")
-            .field("name", &"<redacted>")
-            .field("prn", &self.prn.is_some())
-            .field("programme", &self.programme.is_some())
-            .field("branch", &self.branch.is_some())
-            .field("semester", &self.semester.is_some())
-            .field("fetched_at_unix", &self.fetched_at_unix)
-            .finish()
+/// The student's profile as the redacted domain record: identity
+/// and enrolment only — email, phone and the payload's generic
+/// `extra` fields are dropped here, and the photo pattern crosses
+/// as metadata only, never a URL. A free function, not a `From`
+/// impl: `ErpProfile` lives in `mmate-domain` now (see the
+/// re-export at the top).
+pub fn profile_record(data: &StudentProfile) -> ErpProfile {
+    let subtitle_parts: Vec<&str> = [data.programme.as_deref(), data.branch.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    ErpProfile {
+        name: data.name.clone(),
+        prn: data.prn.clone(),
+        programme: data.programme.clone(),
+        branch: data.branch.clone(),
+        semester: data.semester.clone(),
+        division: data.division.clone(),
+        batch: data.batch.clone(),
+        display_subtitle: (!subtitle_parts.is_empty()).then(|| subtitle_parts.join(" \u{b7} ")),
+        photo_pattern: data.photo_pattern.as_ref().map(photo_pattern_record),
+        fetched_at_unix: data.fetched_at_unix,
     }
 }
 
-impl From<&StudentProfile> for ErpProfile {
-    fn from(data: &StudentProfile) -> Self {
-        let subtitle_parts: Vec<&str> = [data.programme.as_deref(), data.branch.as_deref()]
-            .into_iter()
-            .flatten()
-            .map(str::trim)
-            .filter(|part| !part.is_empty())
-            .collect();
-        Self {
-            name: data.name.clone(),
-            prn: data.prn.clone(),
-            programme: data.programme.clone(),
-            branch: data.branch.clone(),
-            semester: data.semester.clone(),
-            division: data.division.clone(),
-            batch: data.batch.clone(),
-            display_subtitle: (!subtitle_parts.is_empty()).then(|| subtitle_parts.join(" · ")),
-            photo_pattern: data.photo_pattern.clone(),
-            fetched_at_unix: data.fetched_at_unix,
-        }
+/// `erp-proto` photo-pattern metadata as the domain record, field
+/// for field; the src itself never existed in either shape.
+fn photo_pattern_record(pattern: &PhotoPattern) -> ErpPhotoPattern {
+    ErpPhotoPattern {
+        src_shape: match pattern.src_shape {
+            PhotoSrcShape::Missing => ErpPhotoSrcShape::Missing,
+            PhotoSrcShape::DataUri => ErpPhotoSrcShape::DataUri,
+            PhotoSrcShape::SameOriginPath => ErpPhotoSrcShape::SameOriginPath,
+            PhotoSrcShape::AbsoluteUrl => ErpPhotoSrcShape::AbsoluteUrl,
+            PhotoSrcShape::ProtocolRelative => ErpPhotoSrcShape::ProtocolRelative,
+            PhotoSrcShape::Other => ErpPhotoSrcShape::Other,
+        },
+        src_has_query: pattern.src_has_query,
+        alt_present: pattern.alt_present,
+        title_present: pattern.title_present,
+        width: pattern.width,
+        height: pattern.height,
     }
 }
 
@@ -1273,7 +1012,8 @@ impl From<&StudentProfile> for ErpProfile {
 mod bridge_unit_tests {
     use super::{
         ErpCourseRegistered, ErpRegisteredCourse, ErpTimetable, ErpTimetableSlot,
-        internal_mark_component, is_iso_date, marks_summary, present_name, sane_slot_minutes,
+        fill_timetable_course_names, internal_mark_component, is_iso_date, marks_summary,
+        present_name, sane_slot_minutes,
     };
     use erp_proto::types::InternalMarkComponent;
 
@@ -1368,7 +1108,7 @@ mod bridge_unit_tests {
             backlog_count: 0,
             fetched_at_unix: 0,
         };
-        timetable.fill_course_names(&registered);
+        fill_timetable_course_names(&mut timetable, &registered);
         assert_eq!(timetable.slots[0].course_name, None);
         assert_eq!(
             timetable.slots[1].course_name.as_deref(),

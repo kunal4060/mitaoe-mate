@@ -10,7 +10,6 @@ use mmate_shared::{device_sig, mail_seal};
 
 use crate::host::CookiePort;
 use crate::inspector::LogView;
-use crate::pages::changes::FILE as CHANGES_FILE;
 #[cfg(feature = "remote-server")]
 use crate::remote::consent::FILE as CONSENT_FILE;
 #[cfg(feature = "remote-server")]
@@ -18,14 +17,15 @@ use crate::remote::forwarding::FILE as FORWARDING_FILE;
 #[cfg(feature = "remote-server")]
 use crate::remote::regno::FILE as REGNO_FILE;
 use crate::settings::SettingsStore;
+use crate::store::LEGACY_CHANGES_FILE as CHANGES_FILE;
 use crate::store::account::{Opening, PasswordCipher, Sealing};
 use crate::store::cookies::Shared as SharedCookieSlot;
 use crate::{ACCOUNT, Core, SELECTED, SEMESTERS, SESSION, Shared};
-use erp_analytics::changes_diff::ChangeKind;
 use mmate_domain::account::AccountStatus;
 use mmate_domain::account::RejectedBy;
 use mmate_domain::account::SemesterState;
 use mmate_domain::account::Standing;
+use mmate_domain::erp_pages::ErpInboxKind;
 #[cfg(feature = "remote-server")]
 use mmate_domain::forwarding::ConfirmBy;
 #[cfg(feature = "remote-server")]
@@ -38,10 +38,10 @@ use mmate_domain::foundations::docs::{DocKind, DocSort};
 use mmate_domain::foundations::session_phase::Setup;
 #[cfg(feature = "remote-server")]
 use mmate_domain::policy::consent::RegnoSharing;
+use mmate_domain::policy::settings_rows::LiveUpdateKind;
 use mmate_domain::policy::settings_rows::{
-    DownloadFolder, OtpSource, ThemeMode, TimetableViewMode, TunableKey,
+    DownloadFolder, ThemeMode, TimetableViewMode, TunableKey,
 };
-use mmate_domain::policy::settings_rows::{LiveUpdateKind, MealWindow};
 use mmate_domain::policy::sync_health::{PauseReason, SyncHealth};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -300,7 +300,7 @@ fn settings_json_v324_deserializes_with_all_fields_intact() {
             "sync_paused": "not_set_up",
             "sync_otp_misses": 2,
             "sync_course": "CSE2001",
-            "notify_off": ["Calendar", "Files"],
+            "notify_off": ["Attendance", "Calendar", "Files", "Outing"],
             "tuned": {"dev_page_max_age_h": 12, "dev_fetch_lanes": 8},
             "erp_compact": false,
             "erp_desktop": true,
@@ -318,7 +318,6 @@ fn settings_json_v324_deserializes_with_all_fields_intact() {
     assert!(!s.show_skip_advice);
     assert!(s.calculated_insights);
     assert!(s.storage_note_seen);
-    assert_eq!(s.otp_source, Some(OtpSource::Forwarding));
     assert!(!s.haptics);
     assert!(!s.auto_refresh);
     assert!(s.show_background_errors);
@@ -344,7 +343,6 @@ fn settings_json_v324_deserializes_with_all_fields_intact() {
     assert_eq!(s.wrapped_seen, vec!["AP2024251"]);
     assert_eq!(s.wrapped_hide_grades, vec!["AP2024251"]);
     assert!(s.wrapped_hide_name);
-    assert!(s.wrapped_hide_hostel);
     assert_eq!(s.sync_hours, 6);
     // Paused normalizes otp_misses back to 0 (represented by SyncHealth::Paused).
     assert_eq!(
@@ -353,8 +351,10 @@ fn settings_json_v324_deserializes_with_all_fields_intact() {
             reason: PauseReason::NotSetUp
         }
     );
-    assert_eq!(s.sync_course.as_deref(), Some("CSE2001"));
-    assert_eq!(s.notify_off, vec![ChangeKind::Files, ChangeKind::Calendar]);
+    // "Calendar"/"Files"/"Outing" named legacy change kinds the
+    // clean inbox no longer has: they drop alone, "Attendance"
+    // (a kind the sweep still produces) survives.
+    assert_eq!(s.notify_off, vec![ErpInboxKind::Attendance]);
     // Saved before Live updates had a switch per kind: every kind shows.
     assert!(s.live_updates_off.is_empty());
     for kind in LiveUpdateKind::ALL {
@@ -365,27 +365,14 @@ fn settings_json_v324_deserializes_with_all_fields_intact() {
     assert!(!s.erp_compact);
     assert!(s.erp_desktop);
     assert!(!s.semester_picker);
-    assert_eq!(s.outing_contact.as_deref(), Some("9876543210"));
     assert_eq!(
         s.download_folder,
         DownloadFolder::Chosen {
             uri: "content://com.android.externalstorage/tree/mitaoemate".into(),
         }
     );
-    assert_eq!(
-        s.mess_timings,
-        Some(vec![
-            MealWindow {
-                start: 450,
-                end: 570
-            },
-            MealWindow {
-                start: 750,
-                end: 870
-            },
-        ])
-    );
-    assert_eq!(s.mess_sheet.as_deref(), Some("Veg Menu"));
+    // The legacy `mess_timings`/`mess_sheet` keys in the fixture are
+    // unknown now and ignored; the rest of the file still upgrades.
     // Older v3.2.4 settings.json omits design_config; it upgrades cleanly to None.
     assert_eq!(s.design_config, None);
 }
@@ -608,7 +595,6 @@ fn docs_index_json_v324_including_legacy_blank_uri_opens_cleanly() {
         Some("content://com.android.externalstorage/document/1")
     );
     assert_eq!(docs[0].kind, DocKind::Spreadsheet);
-    assert!(docs[0].as_mess_menu);
     assert_eq!(docs[0].page, 2);
     assert_eq!(docs[0].zoom, 1.25);
 
@@ -617,10 +603,6 @@ fn docs_index_json_v324_including_legacy_blank_uri_opens_cleanly() {
     assert_eq!(docs[1].kind, DocKind::Pdf);
     assert_eq!(docs[1].source, "import");
     assert_eq!(docs[1].zoom, 1.0);
-    assert_eq!(
-        core.docs_active_mess_menu("f".into()).map(|d| d.id),
-        Some("doc-saf".into())
-    );
 }
 
 #[test]
@@ -658,8 +640,13 @@ fn semesters_and_semester_json_v324_open_cleanly() {
 }
 
 #[test]
-fn changes_json_v324_opens_without_data_loss() {
-    // Current format-1 changes.json (with semester "-" sentinel for outings).
+fn legacy_changes_json_is_never_read_by_the_clean_inbox() {
+    // A format-1 legacy changes.json (VIT-era kinds, outing pages):
+    // the clean inbox lives in the ERP cache namespace and never
+    // reads this file, so the core opens with an empty inbox
+    // instead of serving legacy entries under new kinds. The file
+    // itself is forgotten with the student (sign-out list), not
+    // migrated.
     let dir = UpgradeDir::new("changes-v1");
     dir.write_cache(
         CHANGES_FILE,
@@ -674,36 +661,20 @@ fn changes_json_v324_opens_without_data_loss() {
                     "course_key": "CSE4007.theory",
                     "semester": "AP2024255",
                     "urgent": true
-                },
-                {
-                    "id": "1733199000000-0",
-                    "kind": "Outing",
-                    "at_ms": 1733199000000,
-                    "title": "General outing",
-                    "body": "Approved",
-                    "course_key": null,
-                    "semester": "-",
-                    "urgent": false
                 }
             ],
-            "seen_ms": 1733199500000,
-            "seen_kinds": {"Outing": 1733199500000},
-            "notified_ms": 1733199000000,
+            "seen_ms": 0,
+            "seen_kinds": {},
+            "notified_ms": null,
             "semester": "AP2024255",
-            "primed": ["AP2024255/attendance.json", "-/general_outing.json"],
+            "primed": ["AP2024255/attendance.json"],
             "format": 1
         }"#,
     );
 
     let core = dir.open(Shared::default());
-    let changes = core.changes("f".into());
-    assert_eq!(changes.len(), 2);
-    assert_eq!(changes[0].kind, ChangeKind::Attendance);
-    assert_eq!(changes[0].semester.as_deref(), Some("AP2024255"));
-    assert!(changes[0].urgent);
-    assert_eq!(changes[1].kind, ChangeKind::Outing);
-    assert_eq!(changes[1].semester, None);
-    assert_eq!(core.unseen_changes("f".into()), 1);
+    assert!(core.changes("f".into()).is_empty());
+    assert_eq!(core.unseen_changes("f".into()), 0);
 }
 
 #[test]
@@ -718,7 +689,7 @@ fn activity_jsonl_v324_loads_runs_newest_first_and_skips_corrupt_lines() {
     dir.write_cache("activity.jsonl", &(lines + "\n"));
 
     let view = LogView::new(dir.cache.to_string_lossy().into_owned(), 500);
-    let runs = view.runs(1_733_200_100_000, false, true);
+    let runs = view.runs(1_733_200_100_000, true);
     assert_eq!(runs.len(), 2);
 
     // Newest first.
@@ -806,7 +777,6 @@ async fn full_v324_install_opens_all_files_together_without_data_loss() {
         Some("full-upgrade-pw".into())
     );
     assert_eq!(core.settings.get().theme_mode, ThemeMode::Dark);
-    assert_eq!(core.settings.get().otp_source, Some(OtpSource::Gmail));
     assert_eq!(core.device().clock_offset, 5);
     assert_eq!(core.regno_sharing("f".into()).await, RegnoSharing::Shared);
     assert_eq!(core.cookie_consent_remembered("f".into()), Vec::new());
@@ -817,10 +787,11 @@ async fn full_v324_install_opens_all_files_together_without_data_loss() {
     assert_eq!(core.docs("f".into()).len(), 1);
     assert_eq!(core.docs("f".into())[0].uri, None);
     assert_eq!(core.selected_semester().as_deref(), Some("AP2024255"));
-    assert_eq!(core.changes("f".into()).len(), 1);
+    // The legacy changes.json seeded above is never read.
+    assert!(core.changes("f".into()).is_empty());
     assert_eq!(
         LogView::new(dir.cache.to_string_lossy().into_owned(), 100)
-            .runs(1_733_200_100_000, false, true)
+            .runs(1_733_200_100_000, true)
             .len(),
         1
     );

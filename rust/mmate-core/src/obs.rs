@@ -624,7 +624,7 @@ const SECRET_PARTS: [&str; 44] = [
     "aadhar",
     // Compound credential words the part split cannot see inside
     // (`passphrase`, `passcode`), the captcha answer, a request signature,
-    // and the plainly personal fields a profile/outing value rides in.
+    // and the plainly personal fields a profile value rides in.
     "passphrase",
     "passcode",
     "captcha",

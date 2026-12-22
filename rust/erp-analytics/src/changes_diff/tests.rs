@@ -420,66 +420,6 @@ fn embedded_theory_and_lab_sharing_a_course_id_do_not_collapse() {
     assert_eq!(out[0].body, "Grade changed · B → S");
 }
 
-fn general(status: &str) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
-        "student": null, "notice": "", "out_hours": [], "in_hours": [],
-        "place_max_length": 0, "purpose_max_length": 0, "max_days_ahead": 0,
-        "max_days_away": 0, "update_time": 0,
-        "records": [{
-            "serial": "7", "place": "Vijayawada", "purpose": "", "from_date": "2026-11-22",
-            "from_time": "", "to_date": "", "to_time": "", "status": status, "pass_id": "",
-        }],
-    }))
-    .unwrap()
-}
-
-#[test]
-fn outings_decided() {
-    let out = dt(GENERAL, &general("Pending"), &general("Accepted"));
-    assert_eq!(out.len(), 1);
-    assert_eq!(out[0].kind, ChangeKind::Outing);
-    assert_eq!(out[0].title, "General outing");
-    assert_eq!(out[0].body, "Accepted · Vijayawada, Sun 22 Nov");
-    assert!(!out[0].urgent);
-    assert!(dt(GENERAL, &general("Pending"), &general("Rejected"))[0].urgent);
-    assert!(dt(GENERAL, &general("Pending"), &general("pending")).is_empty());
-    let vacation = dt(VACATION, &general("Pending"), &general("Accepted"));
-    assert_eq!(vacation[0].title, "Vacation request");
-}
-
-fn plan(paths: &[&str]) -> Vec<u8> {
-    let lectures: Vec<_> = paths
-        .iter()
-        .map(|p| {
-            serde_json::json!({
-                "serial": "1", "date": "", "day": "", "topic": format!("Topic {p}"),
-                "materials": [{ "label": "Download", "path": p }],
-            })
-        })
-        .collect();
-    serde_json::to_vec(&serde_json::json!({
-        "semester_id": "S", "course_id": "AM_CSE4007", "all_materials_path": "",
-        "general_materials_path": "", "syllabus_path": "", "has_course_plan": true,
-        "update_time": 0, "lectures": lectures,
-        "class": {
-            "class_id": "C1", "erp_id": "", "class_group": "", "course_code": "CSE4007",
-            "course_title": "Digital Image Processing", "course_type": "Embedded Theory",
-            "slot": "", "faculty": "", "faculty_school": "",
-        },
-    }))
-    .unwrap()
-}
-
-#[test]
-fn new_course_files() {
-    let page = format!("{PLANS}/C1.json");
-    let out = dt(&page, &plan(&["a"]), &plan(&["a", "b", "c"]));
-    assert_eq!(out.len(), 1);
-    assert_eq!(out[0].title, "Digital Image Processing");
-    assert_eq!(out[0].body, "2 new files · Topic b, Topic c");
-    assert!(dt(&page, &plan(&["a", "b"]), &plan(&["a"])).is_empty());
-}
-
 fn cal(entries: &[(&str, &str, &str)]) -> Vec<u8> {
     let entries: Vec<_> = entries
         .iter()
@@ -525,8 +465,8 @@ fn store_primes_dedupes_and_trims() {
     assert!(!prime(&mut store, Some("S"), Some("S"), ATTENDANCE));
     assert!(prime(&mut store, Some("S"), Some("S"), ATTENDANCE));
     assert!(!prime(&mut store, Some("T"), Some("T"), ATTENDANCE));
-    assert!(!prime(&mut store, Some("T"), None, GENERAL));
-    assert!(store.primed.contains(&format!("-/{GENERAL}")));
+    assert!(!prime(&mut store, Some("T"), None, MARKS));
+    assert!(store.primed.contains(&format!("-/{MARKS}")));
     let d = |body: &str| draft(ChangeKind::Marks, "Course", body, "", None);
     assert_eq!(add(&mut store, vec![d("a")], Some("S"), 1_000), 1);
     assert_eq!(add(&mut store, vec![d("a"), d("b")], Some("S"), 2_000), 1);
@@ -549,28 +489,28 @@ fn store_primes_dedupes_and_trims() {
 fn change_semester_reads_and_writes_as_older_apps_did() {
     let change = |semester: Option<&str>| Change {
         id: "1-0".into(),
-        kind: ChangeKind::Outing,
+        kind: ChangeKind::Calendar,
         at_ms: 1,
-        title: "General outing".into(),
-        body: "Approved".into(),
+        title: "Academic calendar".into(),
+        body: "Holiday".into(),
         course_key: None,
         semester: semester.map(str::to_string),
         urgent: false,
         delta: None,
     };
-    let outing = r#"{"id":"1-0","kind":"Outing","at_ms":1,"title":"General outing","body":"Approved","course_key":null,"semester":"-","urgent":false}"#;
-    assert_eq!(serde_json::to_string(&change(None)).unwrap(), outing);
+    let stored = r#"{"id":"1-0","kind":"Calendar","at_ms":1,"title":"Academic calendar","body":"Holiday","course_key":null,"semester":"-","urgent":false}"#;
+    assert_eq!(serde_json::to_string(&change(None)).unwrap(), stored);
     assert_eq!(
-        serde_json::from_str::<Change>(outing).unwrap(),
+        serde_json::from_str::<Change>(stored).unwrap(),
         change(None)
     );
-    let picked = outing.replace(r#""semester":"-""#, r#""semester":"S""#);
+    let picked = stored.replace(r#""semester":"-""#, r#""semester":"S""#);
     assert_eq!(serde_json::to_string(&change(Some("S"))).unwrap(), picked);
     assert_eq!(
         serde_json::from_str::<Change>(&picked).unwrap(),
         change(Some("S"))
     );
-    let empty = outing.replace(r#""semester":"-""#, r#""semester":"""#);
+    let empty = stored.replace(r#""semester":"-""#, r#""semester":"""#);
     assert_eq!(
         serde_json::from_str::<Change>(&empty).unwrap(),
         change(None)
@@ -946,32 +886,6 @@ fn grade_deltas() {
 }
 
 #[test]
-fn outing_and_file_deltas() {
-    let accepted = dt(GENERAL, &general("Pending"), &general("Accepted"));
-    assert_eq!(
-        accepted[0].delta,
-        Some(delta(
-            Some("Pending"),
-            "Accepted",
-            None,
-            ChangeTone::Positive
-        ))
-    );
-    let rejected = dt(GENERAL, &general("Pending"), &general("Rejected"));
-    assert_eq!(rejected[0].delta.as_ref().unwrap().tone, ChangeTone::Danger);
-    assert!(dt(GENERAL, &general("Pending"), &general("")).is_empty());
-
-    let page = format!("{PLANS}/C1.json");
-    let two = dt(&page, &plan(&["a"]), &plan(&["a", "b", "c"]));
-    assert_eq!(
-        two[0].delta,
-        Some(delta(None, "+2 files", None, ChangeTone::Positive))
-    );
-    let one = dt(&page, &plan(&["a"]), &plan(&["a", "b"]));
-    assert_eq!(one[0].delta.as_ref().unwrap().after, "+1 file");
-}
-
-#[test]
 fn calendar_deltas_and_blank_copy() {
     let context = Context {
         names: BTreeMap::new(),
@@ -1043,6 +957,23 @@ fn add_skips_spacing_repeats_and_keeps_each_step() {
     assert_eq!(add(&mut store, vec![step("76%", "73%")], None, 3_000), 1);
     assert_eq!(store.changes.len(), 2);
     assert_eq!(store.changes[0].delta.as_ref().unwrap().after, "73%");
+}
+
+#[test]
+fn store_drops_changes_of_a_removed_kind_alone() {
+    // An older changes.json naming a page this build dropped: its
+    // entries (and seen-kind marks) go, the rest of the inbox stays.
+    let store: ChangeStore = serde_json::from_str(
+        r#"{"changes":[
+            {"id":"1","kind":"Outing","at_ms":2,"title":"General outing","body":"Approved"},
+            {"id":"2","kind":"Marks","at_ms":1,"title":"CN","body":"New marks"}
+        ],"seen_kinds":{"Outing":5,"Marks":3}}"#,
+    )
+    .unwrap();
+    assert_eq!(store.changes.len(), 1);
+    assert_eq!(store.changes[0].kind, ChangeKind::Marks);
+    assert_eq!(store.seen_kinds.len(), 1);
+    assert_eq!(store.seen_kinds.get(&ChangeKind::Marks), Some(&3));
 }
 
 #[test]
@@ -1141,109 +1072,6 @@ fn marks_insertions_reorders_and_duplicate_titles_never_cross_match() {
     let out = dt(MARKS, &json(&two_quizzes), &json(&updated_dup));
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].body, "Marks updated · Quiz 9 → 10/10");
-}
-
-#[test]
-fn outings_ignore_row_serial_shifts_when_new_request_prepended() {
-    let old = serde_json::to_vec(&serde_json::json!({
-        "student": null, "notice": "", "out_hours": [], "in_hours": [],
-        "place_max_length": 0, "purpose_max_length": 0, "max_days_ahead": 0,
-        "max_days_away": 0, "update_time": 0,
-        "records": [{
-            "serial": "1", "place": "Home", "purpose": "Break", "from_date": "2026-11-10",
-            "from_time": "09:00 AM", "to_date": "2026-11-12", "to_time": "06:00 PM",
-            "status": "Leave Request Accepted", "pass_id": "L100", "cancel_id": "",
-        }],
-    }))
-    .unwrap();
-    // Student applies for a new outing: ERP prepends it at S.No 1 and shifts Home to S.No 2.
-    let prepended = serde_json::to_vec(&serde_json::json!({
-        "student": null, "notice": "", "out_hours": [], "in_hours": [],
-        "place_max_length": 0, "purpose_max_length": 0, "max_days_ahead": 0,
-        "max_days_away": 0, "update_time": 0,
-        "records": [
-            {
-                "serial": "1", "place": "Guntur", "purpose": "Errand", "from_date": "2026-11-22",
-                "from_time": "10:00 AM", "to_date": "2026-11-22", "to_time": "05:00 PM",
-                "status": "Waiting for Warden's Approval", "pass_id": "", "cancel_id": "L200",
-            },
-            {
-                "serial": "2", "place": "Home", "purpose": "Break", "from_date": "2026-11-10",
-                "from_time": "09:00 AM", "to_date": "2026-11-12", "to_time": "06:00 PM",
-                "status": "Leave Request Accepted", "pass_id": "L100", "cancel_id": "",
-            },
-        ],
-    }))
-    .unwrap();
-    assert!(
-        dt(GENERAL, &old, &prepended).is_empty(),
-        "prepending a new outing must not cross-match statuses by S.No"
-    );
-
-    // Later the Guntur request is approved (cancel_id moves to pass_id) and another is prepended.
-    let approved = serde_json::to_vec(&serde_json::json!({
-        "student": null, "notice": "", "out_hours": [], "in_hours": [],
-        "place_max_length": 0, "purpose_max_length": 0, "max_days_ahead": 0,
-        "max_days_away": 0, "update_time": 0,
-        "records": [
-            {
-                "serial": "1", "place": "Vijayawada", "purpose": "Visit", "from_date": "2026-11-28",
-                "from_time": "10:00 AM", "to_date": "2026-11-28", "to_time": "05:00 PM",
-                "status": "Waiting for Warden's Approval", "pass_id": "", "cancel_id": "L300",
-            },
-            {
-                "serial": "2", "place": "Guntur", "purpose": "Errand", "from_date": "2026-11-22",
-                "from_time": "10:00 AM", "to_date": "2026-11-22", "to_time": "05:00 PM",
-                "status": "Leave Request Accepted", "pass_id": "L200", "cancel_id": "",
-            },
-            {
-                "serial": "3", "place": "Home", "purpose": "Break", "from_date": "2026-11-10",
-                "from_time": "09:00 AM", "to_date": "2026-11-12", "to_time": "06:00 PM",
-                "status": "Leave Request Accepted", "pass_id": "L100", "cancel_id": "",
-            },
-        ],
-    }))
-    .unwrap();
-    let out = dt(GENERAL, &prepended, &approved);
-    assert_eq!(out.len(), 1);
-    assert_eq!(out[0].body, "Leave Request Accepted · Guntur, Sun 22 Nov");
-}
-
-#[test]
-fn outing_mentor_to_warden_transition_is_neutral_and_declined_is_danger() {
-    let warden = dt(
-        GENERAL,
-        &general("Waiting for Mentor's Approval"),
-        &general("Waiting for Warden's Approval"),
-    );
-    assert_eq!(warden.len(), 1);
-    assert_eq!(
-        warden[0].delta.as_ref().unwrap().tone,
-        ChangeTone::Neutral,
-        "Waiting for Warden's Approval is still pending, not approved"
-    );
-    assert!(!warden[0].urgent);
-
-    let declined = dt(
-        GENERAL,
-        &general("Waiting for Warden's Approval"),
-        &general("Leave Request Declined"),
-    );
-    assert_eq!(declined.len(), 1);
-    assert_eq!(declined[0].delta.as_ref().unwrap().tone, ChangeTone::Danger);
-    assert!(declined[0].urgent);
-
-    let approved = dt(
-        GENERAL,
-        &general("Waiting for Warden's Approval"),
-        &general("Approved by Warden"),
-    );
-    assert_eq!(approved.len(), 1);
-    assert_eq!(
-        approved[0].delta.as_ref().unwrap().tone,
-        ChangeTone::Positive
-    );
-    assert!(!approved[0].urgent);
 }
 
 #[test]
@@ -1426,9 +1254,6 @@ fn round2_corrupt_scores_blank_names_and_cleared_fields() {
         &json(&exam("16-Nov-2026", "-")),
     );
     assert_eq!(out[0].body, "FAT updated · venue removed");
-    // Blank place/date leave no dangling comma.
-    assert_eq!(outing_about("", "2026-11-22"), "Sun 22 Nov");
-    assert_eq!(outing_about("Home", ""), "Home");
     // A dotted code keeps its kind: lab, named by the full code.
     let data = |status: &str| FullAttendanceData {
         records: vec![FullAttendanceRecord {

@@ -6,7 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
-import mitaoemate.core.AttendanceCourse
+import mitaoemate.core.ErpAttendanceCourse
 import mitaoemate.core.Core
 import mitaoemate.core.TimetableDay
 import mitaoemate.observability.Log
@@ -16,7 +16,7 @@ import mitaoemate.platform.nowMs
 
 data class TimetableExtraData(
     val days: List<TimetableDay>,
-    val attendance: List<AttendanceCourse>,
+    val attendance: List<ErpAttendanceCourse>,
 )
 
 /**

@@ -6,24 +6,18 @@ import mitaoemate.core.AccountStatus
 import mitaoemate.core.ActivityEntry
 import mitaoemate.core.ActivityRun
 import mitaoemate.core.AppPhase
-import mitaoemate.core.ChangeKind
+import mitaoemate.core.ErpInboxKind
 import mitaoemate.core.ClientNotice
 import mitaoemate.core.ClientUpdateInfo
 import mitaoemate.core.Doc
 import mitaoemate.core.DocKind
 import mitaoemate.core.DownloadFolder
 import mitaoemate.core.Forwarding
-import mitaoemate.core.ForwardingAutofill
 import mitaoemate.core.ForwardingReadiness
 import mitaoemate.core.ForwardingUses
-import mitaoemate.core.GmailAccount
-import mitaoemate.core.GmailAutofill
-import mitaoemate.core.GmailClient
 import mitaoemate.core.InstallChannel
 import mitaoemate.core.LiveUpdateKind
 import mitaoemate.core.NoticeSeverity
-import mitaoemate.core.OtpChallenge
-import mitaoemate.core.OtpSource
 import mitaoemate.core.PausedScope
 import mitaoemate.core.RoutePause
 import mitaoemate.core.SemesterState
@@ -46,7 +40,7 @@ class AppStoreBootFailedTest {
         // A possibly non-demo first push, as create()'s watch may have delivered
         // before boot() failed: every field bootFailed used to retain by copying
         // the current view and clearing only a named subset. That includes the
-        // nested ones (activity, the OTP prompt, the Gmail account, forwarding
+        // nested ones (activity, forwarding
         // readiness, Backup status, and every client-config subfield): leaving
         // any at its initial value would let a copy-and-clear regression leak
         // exactly that field past this test.
@@ -78,15 +72,12 @@ class AppStoreBootFailedTest {
                 designConfig = """{"preset":"x"}""",
                 backgroundSync = true,
                 developerEnabled = true,
-                outingContact = "9999999999",
-                syncCourse = "CSE1005",
                 wrappedSeen = listOf("2026"),
                 // Every other settings field, so a copy-and-clear-subset
                 // regression cannot leak one this taint forgot to move.
                 showSkipAdvice = true,
                 calculatedInsights = true,
                 storageNoteSeen = true,
-                otpSource = OtpSource.entries.first(),
                 haptics = false,
                 autoRefresh = true,
                 showBackgroundErrors = true,
@@ -101,18 +92,15 @@ class AppStoreBootFailedTest {
                 setup = Setup.entries.first { it != Setup.NOT_YET },
                 wrappedHideGrades = listOf("2026"),
                 wrappedHideName = true,
-                wrappedHideHostel = true,
                 syncHours = 99,
                 syncHealth = SyncHealth.Active(99u),
-                notifyOff = listOf(ChangeKind.ATTENDANCE),
+                notifyOff = listOf(ErpInboxKind.ATTENDANCE),
                 liveUpdatesOff = listOf(LiveUpdateKind.TIMETABLE),
                 tuned = mapOf(TunableKey.PAGE_MAX_AGE to 99),
                 erpCompact = false,
                 erpDesktop = true,
                 semesterPicker = false,
                 downloadFolder = DownloadFolder.Default,
-                messTimings = emptyList(),
-                messSheet = "Special",
             ),
             account = AccountStatus.SignedIn("STUDENT1", Standing.Demo),
             semesters = SemesterState.Loading,
@@ -125,7 +113,7 @@ class AppStoreBootFailedTest {
                     // library loaded (UnsatisfiedLinkError). The kind's exact
                     // value is irrelevant — the whole doc must be dropped.
                     DocKind.PDF, 1L, "erp", 1L,
-                    lastOpenedAt = null, asMessMenu = false, page = 0, zoom = 1.0,
+                    lastOpenedAt = null, page = 0, zoom = 1.0,
                 ),
             ),
             activity = listOf(
@@ -134,22 +122,10 @@ class AppStoreBootFailedTest {
                     startedAt = 99L, run = ActivityRun.Running,
                 ),
             ),
-            otp = OtpChallenge(id = 99u, message = "tainted", issuedAt = 99u),
-            gmail = GmailAccount(
-                email = "tainted@example.com",
-                client = GmailClient(id = "tainted", secret = "tainted", project = "tainted"),
-                refreshToken = "tainted", deleteAfterReading = true,
-                grantEndsAtMs = 99L, ended = true, needsReconnect = true, daysLeft = 99L,
-            ),
             forwarding = (initial.forwarding as Forwarding.Off).copy(
                 sender = "tainted@example.com",
                 readiness = ForwardingReadiness.READY,
                 uses = ForwardingUses(usableForAutofill = true, readyForSync = true),
-            ),
-            autofill = initial.autofill.copy(
-                picked = OtpSource.entries.first(),
-                forwarding = ForwardingAutofill.entries.first { it != ForwardingAutofill.OFF },
-                gmail = GmailAutofill.entries.first { it != GmailAutofill.DISCONNECTED },
             ),
             syncPaused = "Paused: account",
             fetchAllRunning = true,

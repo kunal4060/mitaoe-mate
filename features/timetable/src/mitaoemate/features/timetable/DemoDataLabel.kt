@@ -18,6 +18,7 @@ import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
 import mitaoemate.data.AppStore
 import mitaoemate.data.demo
+import mitaoemate.data.username
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Space
 
@@ -29,7 +30,10 @@ import mitaoemate.ui.Space
  */
 @Composable
 internal fun DemoDataLabel(modifier: Modifier = Modifier) {
-    if (!AppStore.view.account.demo) return
+    val account = AppStore.view.account
+    // Standing or identity: DEMO2026 named before its standing flips
+    // is still fictional data and must be labelled as such.
+    if (!account.demo && !account.username?.trim().equals("DEMO2026", ignoreCase = true)) return
     val tone = AppTheme.tones.warning
     Row(
         modifier.fillMaxWidth().background(tone.subtle, MaterialTheme.shapes.medium)
@@ -39,7 +43,7 @@ internal fun DemoDataLabel(modifier: Modifier = Modifier) {
     ) {
         Icon(Lucide.Info, null, Modifier.size(18.dp), tint = tone.onSubtle)
         Text(
-            "Demo data — not your ERP data. ERP sync isn't wired yet, so these classes are fictional.",
+            "Demo data — not your ERP data. These classes are fictional.",
             // Weighted so the long label wraps in the space left by the
             // icon instead of measuring at full row width and clipping
             // its ending (the "fictional" part) off the card.

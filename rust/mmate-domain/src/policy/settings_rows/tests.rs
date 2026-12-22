@@ -8,7 +8,6 @@ fn defaults_match_kotlin() {
     assert!(!s.show_skip_advice);
     assert!(!s.calculated_insights);
     assert!(!s.storage_note_seen);
-    assert_eq!(s.otp_source, None);
     assert!(s.haptics);
     assert!(!s.auto_refresh);
     assert!(!s.show_background_errors);
@@ -34,10 +33,8 @@ fn defaults_match_kotlin() {
     assert!(s.wrapped_seen.is_empty());
     assert!(s.wrapped_hide_grades.is_empty());
     assert!(!s.wrapped_hide_name);
-    assert!(!s.wrapped_hide_hostel);
     assert_eq!(s.sync_hours, 3);
     assert_eq!(s.sync_health, SyncHealth::OK);
-    assert_eq!(s.sync_course, None);
     assert!(s.notify_off.is_empty());
     assert!(s.live_updates_off.is_empty());
     assert!(s.tuned.is_empty());
@@ -204,36 +201,6 @@ fn defaults_match_kotlin() {
             "How long the sign-in approval prompt waits before automatically cancelling",
         ),
         (
-            TunableKey::SyncBiometricDays,
-            "dev_sync_bio_days",
-            "Biometric days per sync",
-            "days",
-            3,
-            0,
-            7,
-            "Recent days not final in the cache, newest first; 0 turns it off",
-        ),
-        (
-            TunableKey::CampusFetchGap,
-            "dev_campus_gap_s",
-            "Campus fetch gap",
-            "s",
-            3,
-            0,
-            30,
-            "Pause between biometric days in the Wrapped fetch",
-        ),
-        (
-            TunableKey::CampusFetchAtOnce,
-            "dev_campus_at_once",
-            "Campus fetch at once",
-            "days",
-            2,
-            1,
-            3,
-            "Biometric days the Wrapped fetch asks ERP for at the same time",
-        ),
-        (
             TunableKey::WrappedRefetch,
             "dev_wrapped_refetch_h",
             "Wrapped refetch age",
@@ -387,7 +354,6 @@ fn stored_roundtrip() {
         show_skip_advice: true,
         calculated_insights: true,
         storage_note_seen: true,
-        otp_source: Some(OtpSource::Forwarding),
         haptics: false,
         auto_refresh: true,
         show_background_errors: true,
@@ -412,23 +378,19 @@ fn stored_roundtrip() {
         wrapped_seen: vec!["AP1".into()],
         wrapped_hide_grades: vec!["AP2".into()],
         wrapped_hide_name: true,
-        wrapped_hide_hostel: true,
         sync_hours: 24,
         sync_paused: Some("gmail_reconnect".into()),
         sync_otp_misses: 0,
-        sync_course: Some("MAT1001".into()),
-        notify_off: vec![ChangeKind::Calendar],
+        notify_off: vec![ErpInboxKind::Notices],
         live_updates_off: vec![LiveUpdateKind::Exams],
         tuned: BTreeMap::from([("dev_fetch_lanes".into(), 3)]),
         erp_compact: false,
         erp_desktop: true,
         semester_picker: false,
-        outing_contact: Some("9876543210".into()),
         download_folder: DownloadFolder::Chosen {
             uri: "content://tree/1".into(),
         },
         design_config: Some(r#"{"v":1,"preset":"liquid_glass"}"#.into()),
-        ..StoredSettings::default()
     };
     let json = serde_json::to_string(&stored).unwrap();
     let parsed: StoredSettings = serde_json::from_str(&json).unwrap();
@@ -451,7 +413,7 @@ fn live_update_kinds_switch_on_their_own_under_live_updates() {
         assert!(s.live_update_enabled(kind), "{kind:?}");
     }
     s.apply(SettingChange::LiveUpdate {
-        kind: LiveUpdateKind::Outings,
+        kind: LiveUpdateKind::Exams,
         on: false,
     });
     s.apply(SettingChange::LiveUpdate {
@@ -460,21 +422,21 @@ fn live_update_kinds_switch_on_their_own_under_live_updates() {
     });
     // Twice off stays one entry, sorted.
     s.apply(SettingChange::LiveUpdate {
-        kind: LiveUpdateKind::Outings,
+        kind: LiveUpdateKind::Exams,
         on: false,
     });
     assert_eq!(
         s.live_updates_off,
-        [LiveUpdateKind::Timetable, LiveUpdateKind::Outings]
+        [LiveUpdateKind::Timetable, LiveUpdateKind::Exams]
     );
-    assert!(s.live_update_enabled(LiveUpdateKind::Exams));
+    assert!(!s.live_update_enabled(LiveUpdateKind::Exams));
     assert!(!s.live_update_enabled(LiveUpdateKind::Timetable));
     // Live updates off and on again keeps the kinds' choices.
     s.apply(SettingChange::LiveUpdates { value: false });
     s.apply(SettingChange::LiveUpdates { value: true });
-    assert!(!s.live_update_enabled(LiveUpdateKind::Outings));
+    assert!(!s.live_update_enabled(LiveUpdateKind::Exams));
     s.apply(SettingChange::LiveUpdate {
-        kind: LiveUpdateKind::Outings,
+        kind: LiveUpdateKind::Exams,
         on: true,
     });
     assert_eq!(s.live_updates_off, [LiveUpdateKind::Timetable]);
@@ -485,26 +447,29 @@ fn live_updates_off_saves_deduped_and_older_settings_read_all_on() {
     let s = Settings {
         live_updates: true,
         live_updates_off: vec![
-            LiveUpdateKind::Outings,
             LiveUpdateKind::Exams,
-            LiveUpdateKind::Outings,
+            LiveUpdateKind::Timetable,
+            LiveUpdateKind::Exams,
         ],
         ..Settings::default()
     };
     let json = serde_json::to_value(StoredSettings::from(&s)).unwrap();
     assert_eq!(
         json["live_updates_off"],
-        serde_json::json!(["Exams", "Outings"])
+        serde_json::json!(["Timetable", "Exams"])
     );
     let back = Settings::from(serde_json::from_value::<StoredSettings>(json).unwrap());
     assert_eq!(
         back.live_updates_off,
-        [LiveUpdateKind::Exams, LiveUpdateKind::Outings]
+        [LiveUpdateKind::Timetable, LiveUpdateKind::Exams]
     );
     // Saved before the kinds had switches: every kind shows.
     let old: StoredSettings =
         serde_json::from_str(r#"{"live_updates": true, "notify_off": ["Marks"]}"#).unwrap();
     let old = Settings::from(old);
+    // "Marks" named a legacy change kind the clean inbox no longer
+    // has: it drops alone, muting nothing.
+    assert!(old.notify_off.is_empty());
     assert!(old.live_updates_off.is_empty());
     for kind in LiveUpdateKind::ALL {
         assert!(old.live_update_enabled(kind));
@@ -596,7 +561,7 @@ fn one_unreadable_stored_field_never_loses_the_rest() {
             "haptics": "yes",
             "pure_black": true,
             "student": "22BCE1234",
-            "notify_off": ["Marks", "Teleportation", 3],
+            "notify_off": ["Notices", "Marks", "Teleportation", 3],
             "live_updates_off": ["Exams", "Naps"],
             "nav_tabs": ["marks", 9, "more"],
             "wrapped_seen": ["AP1", null],
@@ -609,19 +574,19 @@ fn one_unreadable_stored_field_never_loses_the_rest() {
     let s = Settings::from(stored);
     assert_eq!(s.theme_mode, ThemeMode::System);
     assert_eq!(s.timetable_view, TimetableViewMode::Agenda);
-    assert_eq!(s.otp_source, None);
+    // The legacy `otp_source` key above is unknown now and ignored.
     assert_eq!(s.display_size, 100);
     assert!(s.haptics);
     assert!(s.pure_black);
     assert_eq!(s.student.as_deref(), Some("22BCE1234"));
-    assert_eq!(s.notify_off, [ChangeKind::Marks]);
+    assert_eq!(s.notify_off, [ErpInboxKind::Notices]);
     assert_eq!(s.live_updates_off, [LiveUpdateKind::Exams]);
     assert_eq!(s.nav_tabs, ["marks", "more"]);
     assert_eq!(s.wrapped_seen, ["AP1"]);
     assert_eq!(s.tunable(TunableKey::FetchLanes), 3);
     assert_eq!(s.tunable(TunableKey::SlowPage), 5);
     assert_eq!(s.download_folder, DownloadFolder::Unasked);
-    assert_eq!(s.mess_timings, None);
+    // The legacy `mess_timings` key above is unknown now and ignored.
 
     // Not even an object: defaults, not an error the store would overwrite.
     let stored: StoredSettings = serde_json::from_str(r#"["theme_mode"]"#).unwrap();
@@ -635,7 +600,6 @@ fn restored_fields_are_normalized_like_set_ones() {
             "color_choice": "  ",
             "student": "",
             "sync_course": " ",
-            "outing_contact": "",
             "mess_sheet": "",
             "design_config": " ",
             "wrapped_seen": [" AP1 ", "", "AP1"],
@@ -648,30 +612,14 @@ fn restored_fields_are_normalized_like_set_ones() {
     let s = Settings::from(stored);
     assert_eq!(s.color_choice, None);
     assert_eq!(s.student, None);
-    assert_eq!(s.sync_course, None);
-    assert_eq!(s.outing_contact, None);
-    assert_eq!(s.mess_sheet, None);
     assert_eq!(s.design_config, None);
     assert_eq!(s.wrapped_seen, ["AP1"]);
     assert_eq!(s.sync_health, SyncHealth::Active { otp_misses: 1 });
     assert_eq!(s.download_folder, DownloadFolder::Unasked);
-    assert_eq!(s.mess_timings, None);
 
-    // The same values set through SettingChange, and a legacy two-window
-    // mess file / a real SAF tree URI, survive untouched.
+    // The same values set through SettingChange, and a real SAF tree URI,
+    // survive untouched.
     let mut s = Settings::default();
-    s.apply(SettingChange::MessTimings {
-        windows: Some(vec![
-            MealWindow {
-                start: 450,
-                end: 570,
-            },
-            MealWindow {
-                start: 750,
-                end: 870,
-            },
-        ]),
-    });
     s.apply(SettingChange::DownloadFolder {
         value: DownloadFolder::Chosen {
             uri: "content://com.android.externalstorage.documents/tree/primary%3ADownload".into(),
@@ -680,28 +628,8 @@ fn restored_fields_are_normalized_like_set_ones() {
     s.apply(SettingChange::Student {
         value: Some("  ".into()),
     });
-    assert_eq!(s.mess_timings.as_ref().map(Vec::len), Some(2));
     assert!(matches!(s.download_folder, DownloadFolder::Chosen { .. }));
     assert_eq!(s.student, None);
-    for bad in [
-        Some(Vec::new()),
-        Some(vec![MealWindow {
-            start: 540,
-            end: 540,
-        }]),
-        Some(vec![MealWindow {
-            start: -1,
-            end: 540,
-        }]),
-        Some(vec![MealWindow {
-            start: 0,
-            end: 1441,
-        }]),
-        Some(vec![MealWindow { start: 0, end: 60 }; 5]),
-    ] {
-        s.apply(SettingChange::MessTimings { windows: bad });
-        assert_eq!(s.mess_timings, None);
-    }
     // An avatar name no saver minted: an unbounded digit run.
     assert!(!is_avatar_name(&format!("avatar-{}.webp", "1".repeat(64))));
 }
@@ -767,7 +695,7 @@ fn a_restored_file_cannot_bloat_the_stored_collections() {
         json.push_str(&format!(r#","tab{i}""#));
     }
     json.push_str(r#"],"notify_off":["#);
-    json.push_str(&vec![r#""Marks""#; 100_000].join(","));
+    json.push_str(&vec![r#""Notices""#; 100_000].join(","));
     json.push_str(r#"],"live_updates_off":["#);
     json.push_str(&vec![r#""Exams""#; 100_000].join(","));
     json.push_str(r#"],"tuned":{"dev_fetch_lanes":3"#);
@@ -777,7 +705,7 @@ fn a_restored_file_cannot_bloat_the_stored_collections() {
     json.push_str("}}");
     let stored: StoredSettings = serde_json::from_str(&json).unwrap();
     assert_eq!(stored.nav_tabs, ["a", "b", "c", "d", "e"]);
-    assert_eq!(stored.notify_off, [ChangeKind::Marks]);
+    assert_eq!(stored.notify_off, [ErpInboxKind::Notices]);
     assert_eq!(stored.live_updates_off, [LiveUpdateKind::Exams]);
     assert_eq!(stored.tuned.len(), 1);
     let s = Settings::from(stored);
@@ -786,64 +714,8 @@ fn a_restored_file_cannot_bloat_the_stored_collections() {
 }
 
 #[test]
-fn out_of_order_mess_timings_and_a_non_tree_download_folder_read_as_unset() {
+fn a_non_tree_download_folder_reads_as_unset() {
     let mut s = Settings::default();
-    // Breakfast timed at dinner: the meal lookup would pin to it all day.
-    s.apply(SettingChange::MessTimings {
-        windows: Some(vec![
-            MealWindow {
-                start: 1080,
-                end: 1140,
-            },
-            MealWindow {
-                start: 750,
-                end: 840,
-            },
-        ]),
-    });
-    assert_eq!(s.mess_timings, None);
-    // Starts in order but ends not: lunch outlasts dinner.
-    s.apply(SettingChange::MessTimings {
-        windows: Some(vec![
-            MealWindow {
-                start: 450,
-                end: 570,
-            },
-            MealWindow {
-                start: 750,
-                end: 1300,
-            },
-            MealWindow {
-                start: 990,
-                end: 1095,
-            },
-        ]),
-    });
-    assert_eq!(s.mess_timings, None);
-    // Overlapping but in meal order is the student's own timings, kept.
-    s.apply(SettingChange::MessTimings {
-        windows: Some(vec![
-            MealWindow {
-                start: 450,
-                end: 780,
-            },
-            MealWindow {
-                start: 750,
-                end: 840,
-            },
-        ]),
-    });
-    assert_eq!(s.mess_timings.as_ref().map(Vec::len), Some(2));
-
-    // An invalid list already in memory (public FFI fields) reads as the
-    // default windows, never as an empty/out-of-order set.
-    let invalid = Settings {
-        mess_timings: Some(Vec::new()),
-        ..Settings::default()
-    };
-    assert_eq!(invalid.mess_windows(), Settings::default().mess_windows());
-    assert!(!invalid.mess_windows().is_empty());
-
     // A content: URI that names no SAF tree is not a chosen folder: the
     // ask-where prompt must come back instead of downloads failing.
     for bad in [
@@ -883,7 +755,7 @@ fn overlong_text_and_wrapped_ids_read_as_unset_not_retained() {
         json.push_str(&format!(r#","SEM{i}""#));
     }
     json.push_str(&format!(
-        r#"],"student":"{huge}","design_config":"{huge}","outing_contact":"9876543210"}}"#
+        r#"],"student":"{huge}","design_config":"{huge}","outing_contact":"9876543210","wrapped_hide_hostel":true,"live_updates_off":["Outings","Exams"]}}"#
     ));
     let stored: StoredSettings = serde_json::from_str(&json).unwrap();
     // Bounded as read, not just in the conversion.
@@ -895,7 +767,8 @@ fn overlong_text_and_wrapped_ids_read_as_unset_not_retained() {
     // 100k is inside the design bound (Kotlin discards past 512k); a
     // megabyte is not.
     assert_eq!(s.design_config.as_ref().map(String::len), Some(100_000));
-    assert_eq!(s.outing_contact.as_deref(), Some("9876543210"));
+    // A legacy outing kind in the off list drops alone; Exams stays off.
+    assert_eq!(s.live_updates_off, [LiveUpdateKind::Exams]);
 
     let mut s = Settings::default();
     s.apply(SettingChange::Student {
@@ -1027,7 +900,6 @@ fn control_characters_drop_text_fields_but_not_design_json_whitespace() {
             .unwrap();
     let s = Settings::from(stored);
     assert_eq!(s.student, None);
-    assert_eq!(s.outing_contact.as_deref(), Some("9876543210"));
 }
 
 #[test]
@@ -1045,11 +917,11 @@ fn bidi_format_characters_drop_text_and_ids_but_zwj_names_survive() {
         });
         assert_eq!(s.student, None, "{bad:?}");
     }
-    // A zero-width joiner is legitimate in an Indic sheet name.
-    s.apply(SettingChange::MessSheet {
-        value: Some("विशेष\u{200d}मेनू".into()),
+    // A zero-width joiner is legitimate in an Indic name.
+    s.apply(SettingChange::ColorChoice {
+        value: Some("विशेष\u{200d}रंग".into()),
     });
-    assert!(s.mess_sheet.is_some());
+    assert!(s.color_choice.is_some());
     // Nav-tab and Wrapped ids carrying one are no route/semester either.
     assert_eq!(
         normalize_nav_tabs(vec!["marks\u{202e}".into(), "grades".into()]),

@@ -16,7 +16,7 @@ use std::time::SystemTime;
 
 use mmate_domain::policy::inspector_runs::{
     FlowDetail, FlowFilter, FlowList, LineSource, LogLevel, LogLine, Run, StepState, flow_detail,
-    group_flows, list_flows, runs_of, settle_otp,
+    group_flows, list_flows, runs_of,
 };
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -220,8 +220,8 @@ impl LogView {
 
     /// The runs, newest first. `since` is when this process started: older flows without an end
     /// were cut off, and only runs from then on show unless `older`, which adds the saved
-    /// history too. An OTP step still waits only while `otp_pending` (the prompt is up).
-    pub fn runs(&self, since: i64, otp_pending: bool, older: bool) -> Vec<Run> {
+    /// history too.
+    pub fn runs(&self, since: i64, older: bool) -> Vec<Run> {
         let mut runs = self.finished_runs(since);
         if !older {
             runs.retain(|run| run.start_t >= since);
@@ -243,24 +243,27 @@ impl LogView {
             // below older log runs in Activity.
             runs.sort_by_key(|run| std::cmp::Reverse(run.start_t));
         }
-        // After the merge: a saved (legacy) OTP step the prompt no longer
-        // holds settles exactly like a log one, instead of waiting forever.
-        settle_otp(&mut runs, otp_pending, since);
         runs
     }
 }
 
 /// A saved run is finished by construction (`activity_save` only archives
-/// settled runs), so a step still reading Running in the file is legacy
-/// history from a process that closed under it: interrupted, not live
+/// settled runs), so a step still reading Running or WaitingOtp in the file
+/// is legacy history from a process that closed under it: interrupted (or,
+/// for an OTP wait no prompt can answer any more, not entered), not live
 /// forever (a spinner, an ever-growing duration, a sheet slot it never
-/// leaves). WaitingOtp steps settle in [`LogView::runs`] with the log runs.
+/// leaves).
 fn settle_saved(mut run: Run) -> Run {
     let mut changed = false;
     for step in &mut run.steps {
-        if step.state == StepState::Running {
+        let reason = match step.state {
+            StepState::Running => Some("Interrupted"),
+            StepState::WaitingOtp => Some("Not entered"),
+            _ => None,
+        };
+        if let Some(reason) = reason {
             step.state = StepState::Skipped;
-            step.reason = Some("Interrupted".into());
+            step.reason = Some(reason.into());
             step.end_t.get_or_insert(step.start_t);
             changed = true;
         }

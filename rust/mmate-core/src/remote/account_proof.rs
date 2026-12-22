@@ -91,17 +91,6 @@ pub trait ProofNetwork: Send + Sync {
         headers: Vec<Header>,
         timeout_ms: u32,
     ) -> Result<ProofSocketOpened, TransportError>;
-
-    /// The phone's trusted CA certificates (DER), which the OS keeps current: the proof checks
-    /// ERP's certificate against them, so the app ships no root list of its own.
-    #[cfg_attr(
-        not(feature = "proof"),
-        expect(
-            dead_code,
-            reason = "only called by BurnProver when feature \"proof\" is on"
-        )
-    )]
-    fn trust_roots(&self) -> Vec<Vec<u8>>;
 }
 
 /// One WebSocket. `send` carries raw TLS bytes as [`ProofFrame::Binary`] and the final scalar
@@ -716,6 +705,3 @@ async fn recv_verdict(socket: &Arc<dyn ProofSocket>, counters: &RelayCounters) -
         }
     }
 }
-
-#[cfg(all(test, feature = "proof"))]
-pub(crate) mod tests;

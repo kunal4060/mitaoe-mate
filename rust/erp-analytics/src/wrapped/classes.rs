@@ -15,8 +15,6 @@ pub(super) const CLOSE_CALL_SPARE: i32 = 1;
 pub(super) const STREAK_MIN: i32 = 5;
 /// The trap slide needs this many absences ERP put down to a missing punch.
 pub(super) const TRAPS_MIN: i32 = 3;
-/// A class punch from this many minutes before a class to its end was "punched in".
-pub(super) const PUNCH_EARLY: i32 = 15;
 /// The guess's ranges: four of this many points, the last open-ended.
 pub(super) const GUESS_WIDTH: i32 = 5;
 /// "8 AM" classes start before this minute.
@@ -329,9 +327,8 @@ pub(super) fn close_call(classes: &[Taken]) -> Option<WrappedCloseCall> {
         .filter(|call| call.spare.is_none_or(|spare| spare <= CLOSE_CALL_SPARE))
 }
 
-/// None under [`TRAPS_MIN`] absences with ERP's missing-punch remark. `days` are the cached
-/// complete biometric copies, to see whether a class punch came in time after all.
-pub(super) fn traps(classes: &[Taken], days: &[BiometricDay]) -> Option<WrappedTraps> {
+/// None under [`TRAPS_MIN`] absences with ERP's missing-punch remark.
+pub(super) fn traps(classes: &[Taken]) -> Option<WrappedTraps> {
     let absent = || {
         classes
             .iter()
@@ -346,29 +343,11 @@ pub(super) fn traps(classes: &[Taken], days: &[BiometricDay]) -> Option<WrappedT
     if (trapped.len() as i32) < TRAPS_MIN {
         return None;
     }
-    let (mut checked, mut punched) = (0, 0);
-    for (_, class) in &trapped {
-        let Some(day) = days.iter().find(|day| day.day == class.day) else {
-            continue;
-        };
-        checked += 1;
-        let (Some(start), Some(end)) = (class.start, class.end) else {
-            continue;
-        };
-        punched += i32::from(day.punches.iter().any(|punch| {
-            punch
-                .minute
-                .is_some_and(|minute| (start.saturating_sub(PUNCH_EARLY)..=end).contains(&minute))
-                && class_punch(&punch.venue).is_some()
-        }));
-    }
     let mut by_course = sums(trapped.iter().map(|(course, _)| (course.name.clone(), 1)));
     by_course.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
     Some(WrappedTraps {
         trapped: trapped.len() as i32,
         absences: absent().count() as i32,
-        checked,
-        punched,
         by_course: by_course
             .into_iter()
             .take(3)

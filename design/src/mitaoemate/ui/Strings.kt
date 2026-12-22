@@ -44,7 +44,6 @@ data class AppStrings(
     val exams: String,
     val grades: String,
     val calendar: String,
-    val coursePage: String,
     val docs: String,
     val profile: String,
     val erp: String,
@@ -149,7 +148,6 @@ data class AppStrings(
         "exams" -> exams
         "grades" -> grades
         "calendar" -> calendar
-        "coursepage" -> coursePage
         "docs" -> docs
         "profile" -> profile
         "erp" -> erp
@@ -210,7 +208,6 @@ private val EnglishStrings = AppStrings(
     exams = "Exams",
     grades = "Grades",
     calendar = "Calendar",
-    coursePage = "Course page",
     docs = "Docs",
     profile = "Profile",
     erp = "ERP",
@@ -313,7 +310,6 @@ private val HindiStrings = AppStrings(
     exams = "परीक्षाएँ",
     grades = "ग्रेड",
     calendar = "कैलेंडर",
-    coursePage = "कोर्स पेज",
     docs = "दस्तावेज़",
     profile = "प्रोफ़ाइल",
     erp = "ERP",
@@ -416,7 +412,6 @@ private val MarathiStrings = AppStrings(
     exams = "परीक्षा",
     grades = "ग्रेड",
     calendar = "कॅलेंडर",
-    coursePage = "कोर्स पेज",
     docs = "कागदपत्रे",
     profile = "प्रोफाइल",
     erp = "ERP",
