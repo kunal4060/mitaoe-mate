@@ -46,7 +46,8 @@ impl CourseCols {
         let serial = find_header(
             headers,
             &[
-                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "sr.no", "sr. no", "sr no", "serial", "#",
+                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "sr.no", "sr. no", "sr no",
+                "serial", "#",
             ],
             &["sl.no", "sl no", "serial"],
         );
@@ -172,7 +173,8 @@ impl MarkCols {
         let serial = find_header(
             headers,
             &[
-                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "sr.no", "sr. no", "sr no", "serial", "#",
+                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "sr.no", "sr. no", "sr no",
+                "serial", "#",
             ],
             &["sl.no", "sl no", "serial"],
         );
@@ -735,7 +737,13 @@ mod tests {
 
     #[test]
     fn total_title_wordings_are_not_assessments() {
-        for title in ["Total", "Grand Total", "Total Marks", "total marks:", "GRAND TOTAL MARKS"] {
+        for title in [
+            "Total",
+            "Grand Total",
+            "Total Marks",
+            "total marks:",
+            "GRAND TOTAL MARKS",
+        ] {
             assert!(is_total_title(title), "{title}");
         }
         for title in ["CAT-1", "Total Quality Quiz", "Totals"] {

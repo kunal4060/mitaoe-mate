@@ -530,9 +530,9 @@ impl Core {
         let Some(username) = self.student() else {
             return (None, None);
         };
-        let stored = self.read_stored().filter(|stored| {
-            named(stored) && stored.username.eq_ignore_ascii_case(&username)
-        });
+        let stored = self
+            .read_stored()
+            .filter(|stored| named(stored) && stored.username.eq_ignore_ascii_case(&username));
         (Some(username), stored)
     }
 

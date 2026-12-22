@@ -1035,7 +1035,11 @@ fn bidi_format_characters_drop_text_and_ids_but_zwj_names_survive() {
     // Bidi overrides/isolates are format characters, not controls, so the
     // control check alone let a restored value reorder how a row renders.
     let mut s = Settings::default();
-    for bad in ["22BCE\u{202e}4321", "\u{2066}22BCE1234\u{2069}", "blue\u{feff}"] {
+    for bad in [
+        "22BCE\u{202e}4321",
+        "\u{2066}22BCE1234\u{2069}",
+        "blue\u{feff}",
+    ] {
         s.apply(SettingChange::Student {
             value: Some(bad.into()),
         });

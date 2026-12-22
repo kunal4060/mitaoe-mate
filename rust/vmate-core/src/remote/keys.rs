@@ -800,10 +800,9 @@ impl Core {
         // sending an empty list would report `Sent` for a handover the
         // connected app cannot use.
         let (body, failed) = match session.map(|cookies| cookie_list(&cookies)) {
-            Ok(cookies) if !cookies.is_empty() => (
-                json!({ "requestId": request_id, "cookies": cookies }),
-                None,
-            ),
+            Ok(cookies) if !cookies.is_empty() => {
+                (json!({ "requestId": request_id, "cookies": cookies }), None)
+            }
             Ok(_) => {
                 let error = CoreError::NotSignedIn;
                 (

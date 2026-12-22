@@ -151,7 +151,19 @@ fn is_write_column(norm: &str) -> bool {
     ]
     .iter()
     .any(|marker| norm.contains(marker))
-        || matches!(norm, "otp" | "totp" | "pwd" | "cvv" | "token" | "secret" | "auth" | "cookie" | "csrf" | "bearer")
+        || matches!(
+            norm,
+            "otp"
+                | "totp"
+                | "pwd"
+                | "cvv"
+                | "token"
+                | "secret"
+                | "auth"
+                | "cookie"
+                | "csrf"
+                | "bearer"
+        )
     {
         return true;
     }

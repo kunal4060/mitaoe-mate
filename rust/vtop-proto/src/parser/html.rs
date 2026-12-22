@@ -279,11 +279,14 @@ impl<'a> Cursor<'a> {
                     Some(rest) => (true, rest),
                     None => (false, after),
                 };
-                let boundary = name
-                    .as_bytes()
-                    .get(8)
-                    .is_none_or(|b| matches!(*b, b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | 0x0C));
-                if boundary && name.get(..8).is_some_and(|n| n.eq_ignore_ascii_case("template")) {
+                let boundary = name.as_bytes().get(8).is_none_or(|b| {
+                    matches!(*b, b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | 0x0C)
+                });
+                if boundary
+                    && name
+                        .get(..8)
+                        .is_some_and(|n| n.eq_ignore_ascii_case("template"))
+                {
                     if closing {
                         depth -= 1;
                         if depth == 0 {
@@ -2058,14 +2061,7 @@ mod tests {
     #[test]
     fn raw_text_and_template_content_never_invents_markup() {
         for element in [
-            "textarea",
-            "title",
-            "template",
-            "noscript",
-            "xmp",
-            "iframe",
-            "noembed",
-            "noframes",
+            "textarea", "title", "template", "noscript", "xmp", "iframe", "noembed", "noframes",
         ] {
             let html = format!(
                 "<{element}><option value=\"9\">9</option></{element}>\

@@ -934,13 +934,18 @@ fn collect_forms(events: &[Event]) -> Vec<RawForm> {
                 }
             }
             Event::Text(text) => {
-                if let Some((_, _, _, option_text)) = open_option.as_mut() {
-                    if option_text.len() < 2_048 {
-                        option_text.push_str(text);
+                match open_option.as_mut() {
+                    Some((_, _, _, option_text)) => {
+                        if option_text.len() < 2_048 {
+                            option_text.push_str(text);
+                        }
                     }
-                } else if let Some(area) = open_textarea.as_mut() {
-                    if area.text.len() < HARD_MAX_TEXT_CHARS + 1 {
-                        area.text.push_str(text);
+                    None => {
+                        if let Some(area) = open_textarea.as_mut()
+                            && area.text.len() < HARD_MAX_TEXT_CHARS + 1
+                        {
+                            area.text.push_str(text);
+                        }
                     }
                 }
                 if let Some((_, label_text, _)) = open_label.as_mut()

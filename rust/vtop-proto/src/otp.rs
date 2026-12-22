@@ -249,8 +249,7 @@ impl SubmitOtp {
                 }
                 // The redirect target need not carry the session fields
                 // itself; the content check right after is authoritative.
-                let (csrf, _registration_number) =
-                    page::extract_session_fields(&response.text());
+                let (csrf, _registration_number) = page::extract_session_fields(&response.text());
                 if let Some(csrf) = csrf {
                     self.csrf = csrf;
                 }
@@ -272,12 +271,10 @@ impl SubmitOtp {
                     csrf,
                     registration_number,
                 }))),
-                Ok(None) if self.answer.declares_success() => {
-                    Err(VtopError::AuthenticationFailed(
-                        "VTOP accepted the code, but sign-in didn't finish. Please try again."
-                            .to_string(),
-                    ))
-                }
+                Ok(None) if self.answer.declares_success() => Err(VtopError::AuthenticationFailed(
+                    "VTOP accepted the code, but sign-in didn't finish. Please try again."
+                        .to_string(),
+                )),
                 Ok(None) => Err(VtopError::AuthenticationFailed(
                     "We could not verify that OTP. Please try again.".to_string(),
                 )),
@@ -642,7 +639,11 @@ mod tests {
         assert_eq!(url(&step), "https://vtop.example/vtop/content");
         // The redirect target carries no session fields; the content
         // check after it is what confirms the session.
-        let step = machine.feed(answer(200, "https://vtop.example/vtop/content", "<html>shell</html>"));
+        let step = machine.feed(answer(
+            200,
+            "https://vtop.example/vtop/content",
+            "<html>shell</html>",
+        ));
         assert_eq!(url(&step), "https://vtop.example/vtop/content");
         let done = machine.feed(answer(200, "https://vtop.example/vtop/content", CONTENT));
         assert!(matches!(done, Step::Done(Ok(SignIn::SignedIn { .. }))));

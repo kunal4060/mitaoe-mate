@@ -572,7 +572,10 @@ fn a_duplicate_start_drops_the_new_ticket_and_keeps_the_live_run() {
         !effects.contains(&QueueEffect::Drop(live)),
         "replay dropped the live run: {effects:?}"
     );
-    assert!(q.0.active(&ap1(PageId::Marks)).is_some_and(|t| t.id == live));
+    assert!(
+        q.0.active(&ap1(PageId::Marks))
+            .is_some_and(|t| t.id == live)
+    );
 }
 
 #[test]

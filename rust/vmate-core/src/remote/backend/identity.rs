@@ -146,12 +146,7 @@ impl Drop for RestoreSocketAuth<'_> {
                 .backend
                 .as_ref()
                 .is_some_and(|held| Arc::ptr_eq(held, &self.backend))
-                .then(|| {
-                    state
-                        .auth
-                        .socket_jwt()
-                        .map(|t| t.expose().to_owned())
-                })
+                .then(|| state.auth.socket_jwt().map(|t| t.expose().to_owned()))
         };
         if let Some(restore) = restore {
             self.backend.set_auth(restore);

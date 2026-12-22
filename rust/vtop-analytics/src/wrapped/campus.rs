@@ -97,7 +97,11 @@ pub(super) fn outings(
         merged
             .iter()
             .copied()
-            .chain(weekends.iter().map(|&(day, _)| (i64::from(day), i64::from(day))))
+            .chain(
+                weekends
+                    .iter()
+                    .map(|&(day, _)| (i64::from(day), i64::from(day))),
+            )
             .collect(),
     );
     let mut longest_stay: i64 = 0;

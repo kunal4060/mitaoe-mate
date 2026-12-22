@@ -72,10 +72,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // the pair never disagrees.
                     match previous {
                         Some(old) => {
-                            let _ = write_atomic(&image_path, &old);
+                            drop(write_atomic(&image_path, &old));
                         }
                         None => {
-                            let _ = std::fs::remove_file(&image_path);
+                            drop(std::fs::remove_file(&image_path));
                         }
                     }
                     return Err(error.into());
@@ -115,7 +115,7 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
         std::fs::rename(&temp, path)
     };
     if let Err(error) = write() {
-        let _ = std::fs::remove_file(&temp);
+        drop(std::fs::remove_file(&temp));
         return Err(error);
     }
     Ok(())

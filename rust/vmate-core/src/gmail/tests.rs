@@ -22,14 +22,14 @@ use crate::transport::{Header, HttpRequest, HttpResponse, NetTransport, Transpor
 pub(crate) struct MemorySecrets(
     Mutex<HashMap<String, Vec<u8>>>,
     /// When set, `seal` fails (keystore unavailable).
-    pub(crate) std::sync::atomic::AtomicBool,
+    pub(crate) AtomicBool,
     /// When set, `open` fails (keystore not yet unlocked).
-    pub(crate) std::sync::atomic::AtomicBool,
+    pub(crate) AtomicBool,
 );
 
 impl SecretBox for MemorySecrets {
     fn seal(&self, name: String, bytes: Vec<u8>) -> Result<(), SecretError> {
-        if self.1.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.1.load(Ordering::Relaxed) {
             return Err(SecretError::Unavailable {
                 reason: "keystore unavailable".into(),
             });
@@ -39,7 +39,7 @@ impl SecretBox for MemorySecrets {
     }
 
     fn open(&self, name: String) -> Result<Option<Vec<u8>>, SecretError> {
-        if self.2.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.2.load(Ordering::Relaxed) {
             return Err(SecretError::Unavailable {
                 reason: "keystore locked".into(),
             });
@@ -676,9 +676,7 @@ fn unreachable_exchange_retries_until_reachable() {
 #[tokio::test]
 async fn connect_that_cannot_be_sealed_fails_and_revokes() {
     let (core, _clock, secrets, http, urls) = setup("seal-fails");
-    secrets
-        .1
-        .store(true, std::sync::atomic::Ordering::Relaxed);
+    secrets.1.store(true, Ordering::Relaxed);
     *urls.on_open.lock().unwrap() = Some(Box::new(|url: &str| {
         let query = url.split_once('?').unwrap().1;
         let redirect = query
@@ -765,9 +763,9 @@ fn a_transient_secret_open_failure_is_not_cached_as_disconnected() {
         .unwrap();
     // Keystore not yet unlocked at first load: no account shown,
     // but the failure must not be cached for the whole session.
-    secrets.2.store(true, std::sync::atomic::Ordering::Relaxed);
+    secrets.2.store(true, Ordering::Relaxed);
     assert!(core.gmail_account("f".into()).is_none());
-    secrets.2.store(false, std::sync::atomic::Ordering::Relaxed);
+    secrets.2.store(false, Ordering::Relaxed);
     assert!(
         core.gmail_account("f".into()).is_some(),
         "the next load retries the secret box instead of staying disconnected"
@@ -776,7 +774,7 @@ fn a_transient_secret_open_failure_is_not_cached_as_disconnected() {
 
 #[test]
 fn an_empty_auth_code_is_not_a_finished_sign_in() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let client = std::thread::spawn(move || {
         let mut stream = TcpStream::connect(addr).unwrap();
@@ -786,7 +784,7 @@ fn an_empty_auth_code_is_not_a_finished_sign_in() {
         let mut buf = String::new();
         let _ = stream.read_to_string(&mut buf);
     });
-    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    let cancelled = AtomicBool::new(false);
     let result = accept_redirect(listener, "expected", &cancelled);
     client.join().unwrap();
     assert!(

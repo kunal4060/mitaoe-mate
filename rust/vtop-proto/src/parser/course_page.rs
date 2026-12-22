@@ -40,10 +40,7 @@ pub fn parse_courses(html: &str, semester_id: &str, now_unix: u64) -> CoursePage
                     _ => (String::new(), label, String::new()),
                 };
                 // The same option listed twice is one course.
-                if courses
-                    .iter()
-                    .any(|seen: &CoursePageCourse| seen.id == id)
-                {
+                if courses.iter().any(|seen: &CoursePageCourse| seen.id == id) {
                     return;
                 }
                 courses.push(CoursePageCourse {
@@ -700,7 +697,9 @@ mod tests {
 
     #[test]
     fn lectures_accept_serial_header_aliases() {
-        for serial in ["Sl.No.", "Sl.No", "S.No", "S.No.", "SL.NO:", "Sr.No.", "Sr. No."] {
+        for serial in [
+            "Sl.No.", "Sl.No", "S.No", "S.No.", "SL.NO:", "Sr.No.", "Sr. No.",
+        ] {
             let html = format!(
                 "<table><tr><td>{serial}</td><td>Lecture Date</td><td>Lecture Topic.</td></tr>\
                  <tr><td>1</td><td>17-07-2026</td><td>Intro</td></tr></table>"

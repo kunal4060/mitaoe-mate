@@ -1099,21 +1099,19 @@ fn is_hidden_attrs(attrs: &str) -> bool {
         }
     }
     attr_value(attrs, "class").is_some_and(|class| {
-        decode_cell_entities(class)
-            .split_whitespace()
-            .any(|token| {
-                matches!(
-                    token.to_ascii_lowercase().as_str(),
-                    "d-none" | "sr-only" | "visually-hidden" | "hidden"
-                )
-            })
+        decode_cell_entities(class).split_whitespace().any(|token| {
+            matches!(
+                token.to_ascii_lowercase().as_str(),
+                "d-none" | "sr-only" | "visually-hidden" | "hidden"
+            )
+        })
     })
 }
 
 fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
     const RAW_TEXT: [&str; 11] = [
-        "script", "style", "textarea", "title", "template", "noscript", "select", "xmp",
-        "iframe", "noembed", "noframes",
+        "script", "style", "textarea", "title", "template", "noscript", "select", "xmp", "iframe",
+        "noembed", "noframes",
     ];
     const VOID: [&str; 10] = [
         "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
@@ -1264,30 +1262,29 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
         // no table, row, link or ListView anchor is read from it.
         let self_hidden = is_hidden_attrs(attrs);
         if hidden_depth > 0 || self_hidden {
-            if !self_closing
-                && !VOID.contains(&name.as_str())
-                && !RAW_TEXT.contains(&name.as_str())
-            {
+            // Raw-text content still has to be skipped whole, or
+            // its text would be read once the hidden element ends.
+            // Raw-text tags are never pushed, so handle them before
+            // `name` is moved onto the stack below.
+            if RAW_TEXT.contains(&name.as_str()) {
+                if !self_closing {
+                    let needle = format!("</{name}");
+                    match find_ascii_ci(html, &needle, index) {
+                        Some(end) => {
+                            index = tag_close(html, end).map_or(bytes.len(), |close| close + 1);
+                        }
+                        None => break,
+                    }
+                }
+                continue;
+            }
+            if !self_closing && !VOID.contains(&name.as_str()) {
                 if stack.len() >= 512 {
-                    return Err(ErpError::layout(
-                        PAGE,
-                        "element nesting exceeds parser cap",
-                    ));
+                    return Err(ErpError::layout(PAGE, "element nesting exceeds parser cap"));
                 }
                 stack.push((name, false, self_hidden));
                 if self_hidden {
                     hidden_depth += 1;
-                }
-            }
-            // Raw-text content still has to be skipped whole, or
-            // its text would be read once the hidden element ends.
-            if RAW_TEXT.contains(&name.as_str()) && !self_closing {
-                let needle = format!("</{name}");
-                match find_ascii_ci(html, &needle, index) {
-                    Some(end) => {
-                        index = tag_close(html, end).map_or(bytes.len(), |close| close + 1);
-                    }
-                    None => break,
                 }
             }
             continue;
@@ -1382,10 +1379,7 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
         }
         if !self_closing && !VOID.contains(&name.as_str()) {
             if stack.len() >= 512 {
-                return Err(ErpError::layout(
-                    PAGE,
-                    "element nesting exceeds parser cap",
-                ));
+                return Err(ErpError::layout(PAGE, "element nesting exceeds parser cap"));
             }
             stack.push((name, carries_list_view, false));
         }

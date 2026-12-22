@@ -449,14 +449,14 @@ fn shard82_round3_regressions() {
         ],
     ));
     assert!(text.contains("Sample Street"), "{text}");
-    assert!(!text.contains("123412341234") && !text.contains("2000"), "{text}");
+    assert!(
+        !text.contains("123412341234") && !text.contains("2000"),
+        "{text}"
+    );
     let m = Mentor::of(MentorData {
         details: vec![field("Faculty Name", "Dr. A B")],
         messages: vec![vtop_proto::types::MentorMessage {
-            fields: vec![
-                field("Message", "Meet me"),
-                field("PAN Card", "ABCDE1234F"),
-            ],
+            fields: vec![field("Message", "Meet me"), field("PAN Card", "ABCDE1234F")],
         }],
         update_time: 3,
     });

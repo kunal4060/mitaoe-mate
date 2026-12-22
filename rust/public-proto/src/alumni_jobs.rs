@@ -17,9 +17,9 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    SourceStamp, check_row_width, duplicate_key, duplicate_url_key, is_iso_date,
-    is_safe_https_url, opt_cell, parse_flexible_date, parse_rupees_to_paise, require_cell,
-    source_stamp, split_feed, valid_comma_grouping,
+    SourceStamp, check_row_width, duplicate_key, duplicate_url_key, is_iso_date, is_safe_https_url,
+    opt_cell, parse_flexible_date, parse_rupees_to_paise, require_cell, source_stamp, split_feed,
+    valid_comma_grouping,
 };
 use crate::error::{PublicError, PublicResult};
 

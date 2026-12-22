@@ -321,7 +321,7 @@ impl CacheCore {
             {
                 return Err(unavailable(
                     spec.name,
-                     "the cached envelope path crosses a symbolic link and \
+                    "the cached envelope path crosses a symbolic link and \
                      cannot be trusted; sync again in MITAOE Mate",
                 ));
             }
@@ -751,8 +751,7 @@ fn history_entry_order(a: &Value, b: &Value) -> std::cmp::Ordering {
         (Some(a_date), Some(b_date)) => b_date
             .cmp(a_date)
             .then_with(|| {
-                slot_start_minutes(b["slot"].as_str())
-                    .cmp(&slot_start_minutes(a["slot"].as_str()))
+                slot_start_minutes(b["slot"].as_str()).cmp(&slot_start_minutes(a["slot"].as_str()))
             })
             .then_with(|| b["slot"].as_str().cmp(&a["slot"].as_str())),
         (Some(_), None) => std::cmp::Ordering::Less,
@@ -856,16 +855,14 @@ fn extra_json(extra: &[LabelValue]) -> Value {
     ];
     // Short words matched whole-word only, so `Shipping`/`Author`
     // are not dropped for containing `pin`/`auth`.
-    const BANNED_LABEL_WORDS: [&str; 8] = [
-        "otp", "pin", "cvv", "auth", "session", "url", "pay", "key",
-    ];
+    const BANNED_LABEL_WORDS: [&str; 8] =
+        ["otp", "pin", "cvv", "auth", "session", "url", "pay", "key"];
     Value::Array(
         extra
             .iter()
             .filter(|field| {
                 let label = field.label.to_lowercase();
-                let normalised: String =
-                    label.chars().filter(|c| c.is_alphanumeric()).collect();
+                let normalised: String = label.chars().filter(|c| c.is_alphanumeric()).collect();
                 let words: Vec<&str> = label
                     .split(|c: char| !c.is_alphanumeric())
                     .filter(|word| !word.is_empty())
@@ -881,8 +878,7 @@ fn extra_json(extra: &[LabelValue]) -> Value {
                     || (!value.chars().any(char::is_whitespace)
                         && value.contains('.')
                         && value.contains('/'));
-                let credential_shaped =
-                    value == "bearer" || value.starts_with("bearer ");
+                let credential_shaped = value == "bearer" || value.starts_with("bearer ");
                 // An email address, a JWT, or a bare host name
                 // under an innocent label is personal/credential/
                 // payment-shaped whatever the label claims. (A
@@ -898,8 +894,16 @@ fn extra_json(extra: &[LabelValue]) -> Value {
                     && value.rsplit('.').next().is_some_and(|tld| {
                         matches!(
                             tld,
-                            "com" | "in" | "org" | "net" | "io" | "co" | "app" | "site"
-                                | "online" | "invalid"
+                            "com"
+                                | "in"
+                                | "org"
+                                | "net"
+                                | "io"
+                                | "co"
+                                | "app"
+                                | "site"
+                                | "online"
+                                | "invalid"
                         )
                     })
                     && value.contains('.');
@@ -908,8 +912,10 @@ fn extra_json(extra: &[LabelValue]) -> Value {
                 // normalised past every substring above); ERP
                 // extra-column labels are English, so a non-ASCII
                 // alphabetic label drops the entry.
-                let label_spoof_shaped =
-                    field.label.chars().any(|c| c.is_alphabetic() && !c.is_ascii());
+                let label_spoof_shaped = field
+                    .label
+                    .chars()
+                    .any(|c| c.is_alphabetic() && !c.is_ascii());
                 !url_shaped
                     && !credential_shaped
                     && !email_shaped
@@ -1154,7 +1160,7 @@ impl CoreData for CacheCore {
         if total_entries > MAX_HISTORY_ENTRIES {
             return Err(unavailable(
                 ATTENDANCE_HISTORY.name,
-                 "the cached attendance history holds implausibly many \
+                "the cached attendance history holds implausibly many \
                  entries and cannot be trusted; sync again in MITAOE Mate",
             ));
         }
@@ -1209,14 +1215,12 @@ impl CoreData for CacheCore {
         });
         // A joined name is merged data: its envelope's stamp folds
         // into freshness (see `course_names`).
-        let joined_name = slots.iter().any(|slot| {
-            slot.course_name.is_none() && names.contains_key(&slot.course_code)
-        });
+        let joined_name = slots
+            .iter()
+            .any(|slot| slot.course_name.is_none() && names.contains_key(&slot.course_code));
         let mut parts: Vec<(&PageStamp, u64)> =
             vec![(&envelope.stamp, TIMETABLE.freshness_ttl_secs)];
-        if joined_name
-            && let Some(names_stamp) = &names_stamp
-        {
+        if joined_name && let Some(names_stamp) = &names_stamp {
             parts.push((names_stamp, COURSE_REGISTERED.freshness_ttl_secs));
         }
         Ok(self.snapshot(data, &parts))
@@ -1253,9 +1257,7 @@ impl CoreData for CacheCore {
                 .any(|entry| names.contains_key(&entry.course_code));
             let mut parts: Vec<(&PageStamp, u64)> =
                 vec![(&dashboard.stamp, DASHBOARD.freshness_ttl_secs)];
-            if joined_name
-                && let Some(names_stamp) = &names_stamp
-            {
+            if joined_name && let Some(names_stamp) = &names_stamp {
                 parts.push((names_stamp, COURSE_REGISTERED.freshness_ttl_secs));
             }
             return Ok(self.snapshot(data, &parts));
@@ -1284,14 +1286,12 @@ impl CoreData for CacheCore {
                     .or_else(|| names.get(&slot.course_code).cloned()),
             })).collect::<Vec<_>>(),
         });
-        let joined_name = slots.iter().any(|slot| {
-            slot.course_name.is_none() && names.contains_key(&slot.course_code)
-        });
+        let joined_name = slots
+            .iter()
+            .any(|slot| slot.course_name.is_none() && names.contains_key(&slot.course_code));
         let mut parts: Vec<(&PageStamp, u64)> =
             vec![(&envelope.stamp, TIMETABLE.freshness_ttl_secs)];
-        if joined_name
-            && let Some(names_stamp) = &names_stamp
-        {
+        if joined_name && let Some(names_stamp) = &names_stamp {
             parts.push((names_stamp, COURSE_REGISTERED.freshness_ttl_secs));
         }
         Ok(self.snapshot(data, &parts))
@@ -1326,22 +1326,20 @@ impl CoreData for CacheCore {
             if detail_reads > MAX_POPUP_FILES {
                 return Err(unavailable(
                     INTERNAL_MARKS_DETAIL.name,
-                     "the cached internal marks hold implausibly many \
+                    "the cached internal marks hold implausibly many \
                      courses and cannot be trusted; sync again in MITAOE Mate",
                 ));
             }
             let detail = match self.path_for(&INTERNAL_MARKS_DETAIL, &query) {
-                Ok(path) => match self.read_at_capped(
-                    &INTERNAL_MARKS_DETAIL,
-                    &path,
-                    detail_budget,
-                )? {
-                    Some((detail, consumed)) => {
-                        detail_budget = detail_budget.saturating_sub(consumed);
-                        Some(detail)
+                Ok(path) => {
+                    match self.read_at_capped(&INTERNAL_MARKS_DETAIL, &path, detail_budget)? {
+                        Some((detail, consumed)) => {
+                            detail_budget = detail_budget.saturating_sub(consumed);
+                            Some(detail)
+                        }
+                        None => None,
                     }
-                    None => None,
-                },
+                }
                 Err(_) => None,
             };
             // `detail_used`: only a popup whose components actually
@@ -1719,9 +1717,9 @@ mod tests {
             ),
             envelope_json("attendance", ATTENDANCE.schema_version, Value::Null),
         ] {
-            let error = core
-                .decode(&ATTENDANCE, &text)
-                .expect_err("refused envelope");
+            let Err(error) = core.decode(&ATTENDANCE, &text) else {
+                panic!("refused envelope: {text}");
+            };
             assert_eq!(error.kind(), "cache_unavailable", "{text}");
         }
     }

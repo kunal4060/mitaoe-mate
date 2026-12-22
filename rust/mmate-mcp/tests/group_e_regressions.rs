@@ -726,9 +726,9 @@ fn homoglyph_and_decomposed_client_ids_fold_to_one_id() {
     let mut gate = ConsentGate::deny_all();
     gate.grant("claude", Scope::Read);
     for variant in [
-        "cl\u{430}ude",        // Cyrillic а
-        "\u{ff43}laude",       // fullwidth ｃ
-        "\u{1d41c}laude",      // mathematical bold small c
+        "cl\u{430}ude",   // Cyrillic а
+        "\u{ff43}laude",  // fullwidth ｃ
+        "\u{1d41c}laude", // mathematical bold small c
         "claude",
     ] {
         assert!(gate.check(variant, Scope::Read).is_ok(), "{variant:?}");

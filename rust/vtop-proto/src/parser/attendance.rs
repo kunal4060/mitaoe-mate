@@ -53,7 +53,9 @@ type SummaryColumns = Columns<10>;
 /// "Course Detail" (name) and "Class Detail" (code).
 const SUMMARY_LABELS: [Labels; 10] = [
     (
-        &["sl.no", "sl. no", "sl no", "s.no", "s. no", "sr.no", "sr. no", "sr no", "#"],
+        &[
+            "sl.no", "sl. no", "sl no", "s.no", "s. no", "sr.no", "sr. no", "sr no", "#",
+        ],
         &["serial"],
     ),
     (&["category", "class group"], &["category", "class group"]),
@@ -301,7 +303,9 @@ type DetailColumns = Columns<6>;
 /// In the order of [`DETAIL_USUAL`].
 const DETAIL_LABELS: [Labels; 6] = [
     (
-        &["sl.no", "sl. no", "sl no", "s.no", "s. no", "sr.no", "sr. no", "sr no", "#"],
+        &[
+            "sl.no", "sl. no", "sl no", "s.no", "s. no", "sr.no", "sr. no", "sr no", "#",
+        ],
         &["serial"],
     ),
     (&["date", "attendance date", "class date"], &["date"]),

@@ -59,7 +59,8 @@ impl GradeViewCols {
         let serial = find_header(
             headers,
             &[
-                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "sr.no", "sr. no", "sr no", "serial", "#",
+                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "sr.no", "sr. no", "sr no",
+                "serial", "#",
             ],
             &["sl.no", "sl no", "serial"],
         );
@@ -186,7 +187,8 @@ impl DetailMarkCols {
         let serial = find_header(
             headers,
             &[
-                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "sr.no", "sr. no", "sr no", "serial", "#",
+                "sl.no", "sl. no", "sl no", "s.no", "s no", "sno", "sr.no", "sr. no", "sr no",
+                "serial", "#",
             ],
             &["sl.no", "sl no", "serial"],
         );
@@ -402,7 +404,10 @@ fn extract_td_total(tds: &[&str]) -> Option<String> {
     let (last, prefix) = tds.split_last()?;
     let has_total = prefix.iter().any(|td| {
         let norm = normalize_header(td);
-        norm == "total" || norm == "grand total" || norm == "total marks" || norm == "grand total marks"
+        norm == "total"
+            || norm == "grand total"
+            || norm == "total marks"
+            || norm == "grand total marks"
     });
     if !has_total {
         return None;
@@ -774,8 +779,7 @@ pub fn parse_grade_view_details(
     let mut per_class_marks = Vec::<(String, Vec<GradeDetailMark>)>::new();
     // (class number, course type, grand total, marks) of each class
     // table kept, so a duplicated table does not double its marks.
-    let mut seen_class_tables =
-        Vec::<(String, String, String, Vec<GradeDetailMark>)>::new();
+    let mut seen_class_tables = Vec::<(String, String, String, Vec<GradeDetailMark>)>::new();
 
     for_each_element(
         html,
@@ -859,21 +863,23 @@ pub fn parse_grade_view_details(
             else {
                 return;
             };
-            let header_line = word_text_cow(scan.ths[class_at]);
+            let header_line = scan
+                .ths
+                .get(class_at)
+                .map_or_else(String::new, |th| word_text_cow(th).into_owned());
             let parsed_class_number = header_line
                 .split_once("Class Number")
                 .map_or_else(String::new, |(_, tail)| strip_colon_trimmed(tail));
-            let parsed_class_course_type = scan
-                .ths
-                .get(class_at + 1)
-                .map_or_else(String::new, |th1| {
+            let parsed_class_course_type =
+                scan.ths.get(class_at + 1).map_or_else(String::new, |th1| {
                     word_text_cow(th1)
                         .split_once("Course Type")
                         .map_or_else(String::new, |(_, tail)| strip_colon_trimmed(tail))
                 });
 
-            let duplicate = seen_class_tables.iter().any(
-                |(number, kind, total, seen_marks)| {
+            let duplicate = seen_class_tables
+                .iter()
+                .any(|(number, kind, total, seen_marks)| {
                     *number == parsed_class_number
                         && *kind == parsed_class_course_type
                         && *total == scan.parsed_grand_total
@@ -887,8 +893,7 @@ pub fn parse_grade_view_details(
                                 && a.scored_mark == b.scored_mark
                                 && a.weightage_mark == b.weightage_mark
                         })
-                },
-            );
+                });
             if duplicate {
                 return;
             }

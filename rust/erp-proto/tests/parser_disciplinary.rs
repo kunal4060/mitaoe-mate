@@ -6,7 +6,7 @@
 //! spec stays disabled/out of the registry (pinned below) and this
 //! retained parser must never be wired to a guessed route. Its
 //! generic label/value table shape is an uncaptured assumption,
-! not a verified layout; an empty list is legitimate only for
+//! not a verified layout; an empty list is legitimate only for
 //! that retained-parser contract. These tests pin
 //! the distinction that matters for the cache guard: a recognised
 //! layout with no rows is `Ok(empty)`, while an unrecognised or

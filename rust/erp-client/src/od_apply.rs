@@ -1395,7 +1395,9 @@ fn finalise_form(
         };
 
         for (idx, option) in options.iter().enumerate() {
-            if options[..idx]
+            if options
+                .get(..idx)
+                .unwrap_or_default()
                 .iter()
                 .any(|earlier| earlier.value == option.value)
             {
@@ -1430,9 +1432,13 @@ fn finalise_form(
     // A hidden token or the submit button sharing an editable
     // field's name makes the POST body ambiguous.
     if hidden_fields.iter().any(|(name, _, _)| {
-        fields.iter().any(|discovered| &discovered.field.name == name)
+        fields
+            .iter()
+            .any(|discovered| &discovered.field.name == name)
     }) || submit_field.as_ref().is_some_and(|(name, _, _)| {
-        fields.iter().any(|discovered| &discovered.field.name == name)
+        fields
+            .iter()
+            .any(|discovered| &discovered.field.name == name)
             || hidden_fields.iter().any(|(hidden, _, _)| hidden == name)
     }) {
         return Err(ErpError::layout(
@@ -3196,7 +3202,6 @@ mod tests {
         }
     }
 
-    #[test]
     #[test]
     fn rerendered_form_furniture_is_unknown_not_rejected() {
         // "Please Select" placeholder + required-fields boilerplate

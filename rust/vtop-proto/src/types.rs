@@ -761,7 +761,13 @@ mod tests {
             update_time: 0,
         };
         let shown = format!("{profile:?} {:?}", profile.sections[0].groups[0].fields[0]);
-        for secret in ["Jane Doe", "24ABC0001", "jane@example.test", "base64-face", "1234"] {
+        for secret in [
+            "Jane Doe",
+            "24ABC0001",
+            "jane@example.test",
+            "base64-face",
+            "1234",
+        ] {
             assert!(!shown.contains(secret), "{shown}");
         }
         let outing = OutingStudent {

@@ -585,17 +585,15 @@ fn parse_day_cell(trimmed: &str) -> Option<(i32, Vec<i32>)> {
                 break;
             }
         }
-        rest = rest.trim_start_matches(|c: char| {
-            c.is_whitespace() || matches!(c, ',' | '&' | '/' | ';')
-        });
+        rest = rest
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '&' | '/' | ';'));
         // The joining word is "and" whole: trimming the letters a/n/d one by
         // one also ate words made of them ("Thu 1 anda 15" is a dish cell,
         // not a Thursday block).
         if let Some(after) = rest.strip_prefix("and")
             && (after.is_empty()
-                || after.starts_with(|c: char| {
-                    c.is_whitespace() || matches!(c, ',' | '&' | '/' | ';')
-                }))
+                || after
+                    .starts_with(|c: char| c.is_whitespace() || matches!(c, ',' | '&' | '/' | ';')))
         {
             rest = after.trim_start_matches(|c: char| {
                 c.is_whitespace() || matches!(c, ',' | '&' | '/' | ';')

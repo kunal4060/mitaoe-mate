@@ -650,7 +650,9 @@ pub(crate) fn next_after(ids: &[String], last: Option<&str>) -> Option<String> {
     let Some(at) = last.and_then(|last| distinct.iter().position(|id| id.as_str() == last)) else {
         return Some((*first).clone());
     };
-    Some(distinct[(at + 1) % distinct.len()].clone())
+    distinct
+        .get((at + 1) % distinct.len())
+        .map(|id| (*id).clone())
 }
 
 /// Why a run stopped before its end.
@@ -1289,19 +1291,21 @@ pub(crate) async fn histories_refresh_on(
             let fetcher_run = fetcher.clone();
             let flow_run = flow.clone();
             let key_run = key.clone();
-            let run = schedule.flight.start(flight_key.clone(), &flow, opts, async move {
-                fetcher_run
-                    .schedule()
-                    .activity
-                    .track("Refreshing class history", &flow_run, async {
-                        fetcher_run
-                            .clone()
-                            .fetch_page(PageId::AttendanceDetail, &key_run, flow_run.clone())
-                            .await
-                            .map(drop)
-                    })
-                    .await
-            });
+            let run = schedule
+                .flight
+                .start(flight_key.clone(), &flow, opts, async move {
+                    fetcher_run
+                        .schedule()
+                        .activity
+                        .track("Refreshing class history", &flow_run, async {
+                            fetcher_run
+                                .clone()
+                                .fetch_page(PageId::AttendanceDetail, &key_run, flow_run.clone())
+                                .await
+                                .map(drop)
+                        })
+                        .await
+                });
             let joined = run.joined;
             match run.result.await {
                 Ok(()) => {

@@ -576,8 +576,7 @@ impl Core {
             let active_id = active
                 .mailbox()
                 .filter(|mailbox| {
-                    auth::normalize_server(&mailbox.server)
-                        == auth::normalize_server(&leave.server)
+                    auth::normalize_server(&mailbox.server) == auth::normalize_server(&leave.server)
                 })
                 .map(|mailbox| mailbox.id.as_str());
             let normalized = LeaveEntry {

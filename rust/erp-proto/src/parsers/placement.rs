@@ -285,7 +285,7 @@ impl PlacementTable<'_> {
             Some(map) if cells.iter().any(|cell| cell.oversized) => {
                 // A header cell whose text was cut at the cap may be
                 // naming a different column than it appears to.
-                let _ = map;
+                drop(map);
                 return Err(ErpError::layout(
                     self.page,
                     "placement table header cell exceeds parser size cap",

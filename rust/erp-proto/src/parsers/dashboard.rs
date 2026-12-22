@@ -474,9 +474,9 @@ fn is_hidden_inner(inner: &str) -> bool {
         index += 1;
     }
     // Class tokens are quoted, so check them as tokens.
-    lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|token| {
-        matches!(token, "d-none" | "sr-only" | "visually-hidden")
-    })
+    lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .any(|token| matches!(token, "d-none" | "sr-only" | "visually-hidden"))
 }
 
 fn scan_real(html: &str) -> ErpResult<RealPage> {
@@ -616,8 +616,17 @@ fn scan_real(html: &str) -> ErpResult<RealPage> {
         ];
         let raw_text = matches!(
             name.as_str(),
-            "script" | "style" | "noscript" | "template" | "textarea" | "title" | "select"
-                | "xmp" | "iframe" | "noembed" | "noframes"
+            "script"
+                | "style"
+                | "noscript"
+                | "template"
+                | "textarea"
+                | "title"
+                | "select"
+                | "xmp"
+                | "iframe"
+                | "noembed"
+                | "noframes"
         );
         if closing {
             let was_hidden = hidden_depth > 0;
@@ -637,10 +646,7 @@ fn scan_real(html: &str) -> ErpResult<RealPage> {
             let self_hidden = is_hidden_inner(tag_inner);
             if !VOID.contains(&name.as_str()) {
                 if element_stack.len() >= 512 {
-                    return Err(ErpError::layout(
-                        PAGE,
-                        "element nesting exceeds parser cap",
-                    ));
+                    return Err(ErpError::layout(PAGE, "element nesting exceeds parser cap"));
                 }
                 element_stack.push((name.clone(), self_hidden));
                 if self_hidden {

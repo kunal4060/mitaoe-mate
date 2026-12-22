@@ -23,7 +23,9 @@ type Columns = [Option<usize>; FIELDS];
 /// order of [`USUAL`].
 const LABELS: [(&[&str], &[&str]); FIELDS] = [
     (
-        &["s.no", "s. no", "sl.no", "sl. no", "sl no", "sr.no", "sr. no", "sr no", "#"],
+        &[
+            "s.no", "s. no", "sl.no", "sl. no", "sl no", "sr.no", "sr. no", "sr no", "#",
+        ],
         &["serial"],
     ),
     (&["course code"], &["course code"]),

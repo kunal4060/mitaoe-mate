@@ -655,8 +655,13 @@ fn blank_doc_id_and_blank_download_name_are_refused() {
     assert_eq!(ids(core.docs("f".into())), ["a"]);
     // A blank download name tracks a file no folder move can place.
     assert!(
-        core.downloads_saved("f".into(), "  ".into(), "content://tree/1".into(), "application/pdf".into())
-            .is_err()
+        core.downloads_saved(
+            "f".into(),
+            "  ".into(),
+            "content://tree/1".into(),
+            "application/pdf".into()
+        )
+        .is_err()
     );
     assert!(core.downloads_saved_list("f".into()).is_empty());
     let _ = fs::remove_dir_all(&dir);

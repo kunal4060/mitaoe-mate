@@ -324,9 +324,7 @@ fn is_plausible_email(email: &str) -> bool {
             // reachable published channels.
             tld.len() >= 2
                 && tld.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-                && tld
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && tld.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
                 && !tld.chars().all(|c| c.is_ascii_digit())
         })
 }

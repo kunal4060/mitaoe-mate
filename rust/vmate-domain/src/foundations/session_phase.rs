@@ -546,10 +546,7 @@ mod tests {
         );
         assert_eq!(
             AppPhase::Ready { user: "u".into() },
-            next(
-                AppPhase::Ready { user: "u".into() },
-                account("  U  ")
-            )
+            next(AppPhase::Ready { user: "u".into() }, account("  U  "))
         );
         // SignedOut ignores AccessGate.
         assert_eq!(

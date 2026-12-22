@@ -603,15 +603,20 @@ fn parse_colspan(inner: &str) -> usize {
     // would otherwise shift every column after this cell.
     let bytes = lower.as_bytes();
     let mut quote: Option<u8> = None;
-    for index in 0..bytes.len() {
+    for (index, &byte) in bytes.iter().enumerate() {
         match quote {
-            Some(open) if bytes[index] == open => quote = None,
+            Some(open) if byte == open => quote = None,
             Some(_) => {}
-            None if matches!(bytes[index], b'"' | b'\'') => quote = Some(bytes[index]),
-            None if lower[index..].starts_with("colspan")
+            None if matches!(byte, b'"' | b'\'') => quote = Some(byte),
+            None if lower
+                .get(index..)
+                .unwrap_or_default()
+                .starts_with("colspan")
                 && (index == 0
-                    || bytes[index - 1].is_ascii_whitespace()
-                    || bytes[index - 1] == b'/') =>
+                    || bytes
+                        .get(index - 1)
+                        .is_some_and(|b| b.is_ascii_whitespace())
+                    || bytes.get(index - 1) == Some(&b'/')) =>
             {
                 let rest = lower.get(index + "colspan".len()..).unwrap_or_default();
                 let Some(rest) = rest.trim_start().strip_prefix('=') else {

@@ -70,7 +70,8 @@ fn render(answer: &str) -> GrayImage {
     let glyph_w = 5 * scale;
     let glyph_h = 7 * scale;
     let spacing = 3u32;
-    let width = pad * 2 + glyph_w * chars.len() as u32 + spacing * (chars.len() as u32).saturating_sub(1);
+    let width =
+        pad * 2 + glyph_w * chars.len() as u32 + spacing * (chars.len() as u32).saturating_sub(1);
     let height = pad * 2 + glyph_h;
     let mut pixels = vec![240u8; (width * height) as usize];
     for (i, c) in chars.iter().enumerate() {

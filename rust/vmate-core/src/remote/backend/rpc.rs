@@ -122,10 +122,7 @@ impl Core {
     /// the old client, so a switch either landed first (refused here) or
     /// lands after (and closes the captured old client) — the call never
     /// goes to a client created for the new server.
-    fn backend_for_server(
-        &self,
-        expected: Option<&str>,
-    ) -> Result<Arc<dyn Backend>, EdgeError> {
+    fn backend_for_server(&self, expected: Option<&str>) -> Result<Arc<dyn Backend>, EdgeError> {
         let mut state = self.shared.backend_state();
         if let Some(backend) = &state.backend {
             // A client created for another server (a switch wrote the new

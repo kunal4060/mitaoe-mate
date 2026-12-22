@@ -680,13 +680,19 @@ fn looks_like_login_html(html: &str) -> bool {
     let bounded = |marker: &str| {
         lower.match_indices(marker).any(|(at, _)| {
             matches!(
-                lower[at + marker.len()..].chars().next(),
+                lower
+                    .get(at + marker.len()..)
+                    .unwrap_or_default()
+                    .chars()
+                    .next(),
                 None | Some('"' | '\'' | '?' | '#' | '/' | '>' | ' ' | '\t' | '\r' | '\n')
             )
         })
     };
     let form_id = lower.match_indices("vtoploginform").any(|(at, _)| {
-        let before_ok = lower[..at]
+        let before_ok = lower
+            .get(..at)
+            .unwrap_or_default()
             .chars()
             .next_back()
             .is_none_or(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')));

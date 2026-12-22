@@ -1320,7 +1320,10 @@ fn symlinked_envelope_is_refused_not_served_as_real() {
         .join("attendance.json");
     std::os::unix::fs::symlink(&demo_file, &real_file).expect("symlink envelope");
     assert_eq!(
-        core(&dir).attendance().expect_err("symlinked envelope").kind(),
+        core(&dir)
+            .attendance()
+            .expect_err("symlinked envelope")
+            .kind(),
         "cache_unavailable"
     );
 
@@ -1340,7 +1343,10 @@ fn symlinked_envelope_is_refused_not_served_as_real() {
     std::os::unix::fs::symlink(dir.join("erp-pages/demo"), dir.join("erp-pages/real"))
         .expect("symlink namespace dir");
     assert_eq!(
-        core(&dir).attendance().expect_err("symlinked namespace").kind(),
+        core(&dir)
+            .attendance()
+            .expect_err("symlinked namespace")
+            .kind(),
         "cache_unavailable"
     );
 }

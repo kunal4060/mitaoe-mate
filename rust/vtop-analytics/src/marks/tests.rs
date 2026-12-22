@@ -229,10 +229,12 @@ fn duplicate_course_rows_get_unique_keys_and_their_own_posted_times() {
         ]
     );
     // Each deduped course reads back the time note_posted recorded for it.
-    assert!(marks
-        .courses
-        .iter()
-        .all(|c| c.assessments[0].posted_at == Some(1_000)));
+    assert!(
+        marks
+            .courses
+            .iter()
+            .all(|c| c.assessments[0].posted_at == Some(1_000))
+    );
 }
 
 #[test]

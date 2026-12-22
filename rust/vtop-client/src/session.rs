@@ -811,9 +811,7 @@ mod tests {
     fn signing_out_or_importing_cookies_drops_the_previous_student() {
         let mut session = SessionManager::new();
         session.set_csrf_token("csrf-a".to_string());
-        session.set_registration_number(
-            crate::inputs::RegistrationNumber::parse("22BCE0001").unwrap(),
-        );
+        session.set_registration_number(RegistrationNumber::parse("22BCE0001").unwrap());
         session.set_authenticated(true);
         assert!(session.registration_number().is_some());
         // Sign-out / an OTP challenge for whoever signs in next must not
@@ -821,9 +819,7 @@ mod tests {
         session.set_authenticated(false);
         assert!(session.registration_number().is_none());
 
-        session.set_registration_number(
-            crate::inputs::RegistrationNumber::parse("22BCE0001").unwrap(),
-        );
+        session.set_registration_number(RegistrationNumber::parse("22BCE0001").unwrap());
         session.set_authenticated(true);
         // Unchecked external cookies may be another student's: neither
         // the old number nor the old CSRF token pairs with them.

@@ -451,10 +451,7 @@ where
     let label_ok = !source.source_label.trim().is_empty()
         && source.source_label.chars().count() <= 256
         && clean_cached_text(&source.source_label);
-    let published_ok = source
-        .published_on
-        .as_deref()
-        .is_none_or(|date| is_iso_date(date));
+    let published_ok = source.published_on.as_deref().is_none_or(is_iso_date);
     let url_ok = source
         .source_url
         .as_deref()

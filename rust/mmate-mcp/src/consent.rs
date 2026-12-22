@@ -145,21 +145,21 @@ fn push_folded(out: &mut String, c: char) {
     }
     let code = c as u32;
     // Fullwidth ASCII variants (Ｃｌａｕｄｅ).
-    if (0xff01..=0xff5e).contains(&code) {
-        if let Some(ascii) = char::from_u32(code - 0xfee0) {
-            out.push(ascii);
-            return;
-        }
+    if (0xff01..=0xff5e).contains(&code)
+        && let Some(ascii) = char::from_u32(code - 0xfee0)
+    {
+        out.push(ascii);
+        return;
     }
     // Mathematical alphanumeric blocks (𝐜𝐥𝐚𝐮𝐝𝐞 and kin): each
     // block is 26 capitals, 26 smalls or 10 digits in order.
     const MATH_CAPS: [u32; 12] = [
-        0x1d400, 0x1d434, 0x1d468, 0x1d49c, 0x1d504, 0x1d538, 0x1d56c, 0x1d5a0, 0x1d5d4,
-        0x1d608, 0x1d63c, 0x1d670,
+        0x1d400, 0x1d434, 0x1d468, 0x1d49c, 0x1d504, 0x1d538, 0x1d56c, 0x1d5a0, 0x1d5d4, 0x1d608,
+        0x1d63c, 0x1d670,
     ];
     const MATH_SMALLS: [u32; 12] = [
-        0x1d41a, 0x1d44e, 0x1d482, 0x1d4b6, 0x1d51e, 0x1d552, 0x1d586, 0x1d5ba, 0x1d5ee,
-        0x1d622, 0x1d656, 0x1d68a,
+        0x1d41a, 0x1d44e, 0x1d482, 0x1d4b6, 0x1d51e, 0x1d552, 0x1d586, 0x1d5ba, 0x1d5ee, 0x1d622,
+        0x1d656, 0x1d68a,
     ];
     const MATH_DIGITS: [u32; 5] = [0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6];
     for (starts, base, span) in [

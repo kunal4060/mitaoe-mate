@@ -3,12 +3,12 @@
 
 use std::borrow::Cow;
 
-use super::{compact_text, is_hidden_element, without_templates};
 use super::html::{
     Tag, Tags, compact_text_cow, find_first, find_header, first_text_node, for_each_element,
     is_table, is_table_section_tag, is_td, is_th, is_tr, last_word, normalize_header,
     small_uint_string,
 };
+use super::{compact_text, is_hidden_element, without_templates};
 use crate::types::{
     ClassKind, SemesterData, SemesterInfo, TimetableCourse, TimetableData, TimetableSlot,
 };
@@ -803,7 +803,7 @@ pub fn parse_semid_timetable(html: &str, now_unix: u64) -> SemesterData {
                 // An option with a value but no label is still a
                 // semester the picker offers; dropping it would make
                 // that semester unreachable.
-                let name = first_text_node(option.inner).unwrap_or("");
+                let name = first_text_node(option.inner).unwrap_or_default();
                 // A repeated option for the same semester is one
                 // semester, not two picker entries.
                 if semesters.iter().any(|known: &SemesterInfo| known.id == id) {

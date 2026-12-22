@@ -124,7 +124,7 @@ fun AppearanceGroup() {
                 Settings.apply(change) && landed()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 false
             }
             if (!ok && isLatestWrite(key, generation)) rollback()
@@ -286,7 +286,7 @@ fun AppearanceGroup() {
                                                 AppStore.flow.value.settings.themeMode == mode
                                         } catch (e: CancellationException) {
                                             throw e
-                                        } catch (e: Exception) {
+                                        } catch (_: Exception) {
                                             false
                                         }
                                         // Generation, not value (A-B-A taps), and a
@@ -340,7 +340,7 @@ fun AppearanceGroup() {
                         AppStore.flow.value.settings.pureBlack == next
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     false
                 }
                 if (isLatestWrite("pureBlack", generation)) {
@@ -488,7 +488,7 @@ fun AppearanceGroup() {
                                         applyIcon(i)
                                     } catch (e: CancellationException) {
                                         throw e
-                                    } catch (e: Exception) {
+                                    } catch (_: Exception) {
                                         false
                                     }
                                     // Record a verified apply even if a newer tap

@@ -441,7 +441,13 @@ fn late_anchor_fills_the_earlier_fortnight_and_only_a_menu_sheet_names_the_month
             "Snacks".into(),
             "Dinner".into(),
         ],
-        vec!["Thu 29".into(), "Dosa".into(), "".into(), "".into(), "".into()],
+        vec![
+            "Thu 29".into(),
+            "Dosa".into(),
+            "".into(),
+            "".into(),
+            "".into(),
+        ],
     ];
     let sheet = parse_mess_menu(vec![table("M", rows)], Some(2026))
         .unwrap()
@@ -481,7 +487,10 @@ fn late_anchor_fills_the_earlier_fortnight_and_only_a_menu_sheet_names_the_month
         start: 18 * 60,
         end: 19 * 60,
     }];
-    assert_eq!(current_or_next_meal(10 * 60, partial.clone()), Some(Meal::Lunch));
+    assert_eq!(
+        current_or_next_meal(10 * 60, partial.clone()),
+        Some(Meal::Lunch)
+    );
     assert_eq!(
         current_or_next_meal(18 * 60 + 30, partial),
         Some(Meal::Breakfast)

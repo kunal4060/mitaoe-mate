@@ -209,10 +209,7 @@ fn parse_real_course_registered(
                     continue;
                 }
                 if has_rowspan {
-                    return Err(ErpError::layout(
-                        PAGE,
-                        "course row carries a rowspan cell",
-                    ));
+                    return Err(ErpError::layout(PAGE, "course row carries a rowspan cell"));
                 }
                 if courses.len() >= MAX_ROWS {
                     return Err(ErpError::layout(
@@ -486,8 +483,16 @@ fn visible_html(html: &str) -> String {
         if !closing
             && matches!(
                 name,
-                "script" | "style" | "template" | "noscript" | "textarea" | "title" | "xmp"
-                | "iframe" | "noembed" | "noframes"
+                "script"
+                    | "style"
+                    | "template"
+                    | "noscript"
+                    | "textarea"
+                    | "title"
+                    | "xmp"
+                    | "iframe"
+                    | "noembed"
+                    | "noframes"
             )
         {
             let close = format!("</{name}");
@@ -823,16 +828,12 @@ fn table_events(page: &str, html: &str) -> ErpResult<Vec<TableEvent>> {
             }
             ("table", false) => {
                 let end = tag_end(html, start).map_or(bytes.len(), |end| end + 1);
-                let self_hidden =
-                    is_hidden_tag(lower.get(start..end).unwrap_or_default());
+                let self_hidden = is_hidden_tag(lower.get(start..end).unwrap_or_default());
                 if !hidden_now && !self_hidden {
                     events.push(TableEvent::TableStart);
                 }
                 if stack.len() >= 512 {
-                    return Err(ErpError::layout(
-                        page,
-                        "element nesting exceeds parser cap",
-                    ));
+                    return Err(ErpError::layout(page, "element nesting exceeds parser cap"));
                 }
                 stack.push((name.to_string(), self_hidden));
                 i = end;
@@ -841,8 +842,7 @@ fn table_events(page: &str, html: &str) -> ErpResult<Vec<TableEvent>> {
                 let Some(open_end) = tag_end(html, start) else {
                     break;
                 };
-                let self_hidden =
-                    is_hidden_tag(lower.get(start..open_end).unwrap_or_default());
+                let self_hidden = is_hidden_tag(lower.get(start..open_end).unwrap_or_default());
                 let body_start = open_end + 1;
                 let body_end = lower
                     .get(body_start..)
@@ -884,13 +884,9 @@ fn table_events(page: &str, html: &str) -> ErpResult<Vec<TableEvent>> {
                 ];
                 if !VOID.contains(&name) {
                     if stack.len() >= 512 {
-                        return Err(ErpError::layout(
-                            page,
-                            "element nesting exceeds parser cap",
-                        ));
+                        return Err(ErpError::layout(page, "element nesting exceeds parser cap"));
                     }
-                    let self_hidden =
-                        is_hidden_tag(lower.get(start..end).unwrap_or_default());
+                    let self_hidden = is_hidden_tag(lower.get(start..end).unwrap_or_default());
                     stack.push((name.to_string(), self_hidden));
                 }
                 i = end;
@@ -903,10 +899,7 @@ fn table_events(page: &str, html: &str) -> ErpResult<Vec<TableEvent>> {
 /// A tag carrying the `hidden` attribute or an inline
 /// `display:none` / `visibility:hidden` style (lowercased tag text).
 fn is_hidden_tag(tag_lower: &str) -> bool {
-    let squashed: String = tag_lower
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
+    let squashed: String = tag_lower.chars().filter(|c| !c.is_whitespace()).collect();
     if squashed.contains("display:none") || squashed.contains("visibility:hidden") {
         return true;
     }
@@ -927,7 +920,7 @@ fn is_hidden_tag(tag_lower: &str) -> bool {
                 match quote {
                     Some(open) if *byte == open => quote = None,
                     Some(_) => {}
-                    None if matches!(byte, b'"' | b''') => quote = Some(*byte),
+                    None if matches!(byte, b'"' | b'\'') => quote = Some(*byte),
                     None => {}
                 }
             }
@@ -1044,9 +1037,9 @@ fn span_attr(tag_lower: &str, attr_name: &str) -> Option<usize> {
     let bytes = tag_lower.as_bytes();
     let mut from = 0;
     let rest = loop {
-        let Some(rel) = tag_lower.get(from..).and_then(|tail| tail.find(attr_name)) else {
-            return None;
-        };
+        let rel = tag_lower
+            .get(from..)
+            .and_then(|tail| tail.find(attr_name))?;
         let pos = from + rel;
         let before_ok = pos == 0
             || bytes
@@ -1118,13 +1111,13 @@ fn cell_text(html: &str) -> String {
                     // not printed cell text: a scripted/hidden
                     // figure must not join the visible amount/name.
                     let close = format!("</{name}");
-                    i = lower
-                        .get(end..)
-                        .and_then(|tail| tail.find(&close))
-                        .map_or(html.len(), |pos| {
+                    i = lower.get(end..).and_then(|tail| tail.find(&close)).map_or(
+                        html.len(),
+                        |pos| {
                             let close_at = end + pos;
                             tag_end(html, close_at).map_or(html.len(), |e| e + 1)
-                        });
+                        },
+                    );
                 } else {
                     i = end;
                 }

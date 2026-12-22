@@ -917,7 +917,7 @@ impl<T: Transport> ErpClient<T> {
                     "post-submit redirect would repeat the POST; not followed",
                 )));
             }
-            if !matches!(response.status, 301 | 302 | 303) {
+            if !matches!(response.status, 301..=303) {
                 return Ok((response, current));
             }
             let Some(location) = response.header("location").map(str::to_string) else {

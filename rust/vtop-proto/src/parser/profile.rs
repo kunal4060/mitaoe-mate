@@ -122,8 +122,7 @@ fn header_name(html: &str) -> String {
                     continue;
                 }
                 if name.eq_ignore_ascii_case("p") {
-                    let hidden =
-                        is_hidden_element(attrs) || open.iter().any(|(_, hidden)| *hidden);
+                    let hidden = is_hidden_element(attrs) || open.iter().any(|(_, hidden)| *hidden);
                     let (inner_end, elem_end) = find_element_end(html, name, after);
                     let inner = html.get(after..inner_end).unwrap_or("");
                     tags.set_pos(elem_end);

@@ -445,7 +445,9 @@ fn notice(html: &str, booking_range: Option<(usize, usize)>) -> String {
             // (`;`, `!important` or the end of the style).
             let is_red = ["color:red", ";color:red"].iter().any(|needle| {
                 style.match_indices(needle).any(|(at, _)| {
-                    !style[at + needle.len()..]
+                    !style
+                        .get(at + needle.len()..)
+                        .unwrap_or_default()
                         .chars()
                         .next()
                         .is_some_and(|next| next.is_ascii_alphanumeric() || next == '-')

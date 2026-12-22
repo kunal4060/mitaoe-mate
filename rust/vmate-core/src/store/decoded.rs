@@ -181,9 +181,8 @@ impl Decoded {
         // it: forgetting it (a stat failure on `""`) must drop only a copy
         // kept under that exact path, not the whole cache and every read
         // in flight. Dropping everything is [`Decoded::clear`]'s job.
-        let under = |at: &Path| {
-            at == path || (!path.as_os_str().is_empty() && at.starts_with(path))
-        };
+        let under =
+            |at: &Path| at == path || (!path.as_os_str().is_empty() && at.starts_with(path));
         let mut cache = self.cache();
         let mut freed = 0_u64;
         cache.entries.retain(|(at, _), entry| {

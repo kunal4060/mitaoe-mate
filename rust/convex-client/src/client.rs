@@ -1210,9 +1210,8 @@ impl ConvexClient {
         // could still overflow the queue past the cap.
         let mut newest_close = None;
         for entry in state.io.drain(..) {
-            match entry {
-                Io::Close(_) => newest_close = Some(entry),
-                _ => {}
+            if let Io::Close(_) = entry {
+                newest_close = Some(entry);
             }
         }
         if let Some(close) = newest_close {

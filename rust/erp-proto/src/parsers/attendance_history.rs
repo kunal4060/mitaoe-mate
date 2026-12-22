@@ -460,10 +460,7 @@ fn scan_html(html: &str, scan: &mut Scan) -> ErpResult<()> {
             if scan.hidden_depth > 0 || self_hidden {
                 if !tag.self_closing && !VOID.contains(&tag.name.as_str()) {
                     if scan.elem_stack.len() >= 512 {
-                        return Err(ErpError::layout(
-                            PAGE,
-                            "element nesting exceeds parser cap",
-                        ));
+                        return Err(ErpError::layout(PAGE, "element nesting exceeds parser cap"));
                     }
                     scan.elem_stack.push((tag.name.clone(), self_hidden));
                     if self_hidden {
@@ -474,10 +471,7 @@ fn scan_html(html: &str, scan: &mut Scan) -> ErpResult<()> {
             }
             if !tag.self_closing && !VOID.contains(&tag.name.as_str()) {
                 if scan.elem_stack.len() >= 512 {
-                    return Err(ErpError::layout(
-                        PAGE,
-                        "element nesting exceeds parser cap",
-                    ));
+                    return Err(ErpError::layout(PAGE, "element nesting exceeds parser cap"));
                 }
                 scan.elem_stack.push((tag.name.clone(), false));
             }
@@ -858,9 +852,9 @@ fn collect_attr_codes(scan: &mut Scan, tag: &Tag) {
     ];
     let attrs = parse_attrs(&tag.attrs);
     if tag.name == "input"
-        && attrs.iter().any(|(name, value)| {
-            name == "type" && value.trim().eq_ignore_ascii_case("password")
-        })
+        && attrs
+            .iter()
+            .any(|(name, value)| name == "type" && value.trim().eq_ignore_ascii_case("password"))
     {
         return;
     }

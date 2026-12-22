@@ -606,10 +606,7 @@ fn tag_is_hidden(inner: &str) -> bool {
                 }
                 Some(_) => {
                     let start = index;
-                    while bytes
-                        .get(index)
-                        .is_some_and(|b| !b.is_ascii_whitespace())
-                    {
+                    while bytes.get(index).is_some_and(|b| !b.is_ascii_whitespace()) {
                         index += 1;
                     }
                     value = inner.get(start..index).unwrap_or_default();
@@ -620,9 +617,7 @@ fn tag_is_hidden(inner: &str) -> bool {
         if name.eq_ignore_ascii_case("hidden") {
             return true;
         }
-        if name.eq_ignore_ascii_case("aria-hidden")
-            && value.trim().eq_ignore_ascii_case("true")
-        {
+        if name.eq_ignore_ascii_case("aria-hidden") && value.trim().eq_ignore_ascii_case("true") {
             return true;
         }
         if name.eq_ignore_ascii_case("style") {

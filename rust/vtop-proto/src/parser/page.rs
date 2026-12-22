@@ -89,8 +89,7 @@ fn script_blocks(page: &str) -> Vec<&str> {
                     .get(at - 1)
                     .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'/');
             let after = attrs.get(at + 3..).unwrap_or("").trim_start();
-            if before_ok && (after.starts_with('=') || after.is_empty() || after.starts_with('>'))
-            {
+            if before_ok && (after.starts_with('=') || after.is_empty() || after.starts_with('>')) {
                 return true;
             }
             from = at + 3;
@@ -469,8 +468,7 @@ pub fn login_alert_message(page: &str) -> Option<String> {
                 if start < skip_until {
                     continue;
                 }
-                let hidden =
-                    is_hidden_element(attrs) || open.iter().any(|(_, hidden)| *hidden);
+                let hidden = is_hidden_element(attrs) || open.iter().any(|(_, hidden)| *hidden);
                 let is_exact = name.eq_ignore_ascii_case("span")
                     && attrs.has_all_classes(&ALERT_CLASSES)
                     && attrs.eq_attr("role", "alert");
@@ -954,7 +952,10 @@ mod tests {
             Invalid Username/Password</span></div>
             <template><span class="text-danger text-center" role="alert">Stale</span></template>
             <div class="alert alert-danger" role="alert">Invalid Captcha</div>"#;
-        assert_eq!(login_alert_message(page).as_deref(), Some("Invalid Captcha"));
+        assert_eq!(
+            login_alert_message(page).as_deref(),
+            Some("Invalid Captcha")
+        );
         assert!(!is_invalid_credentials_response(page));
 
         assert!(!is_security_otp_required_response(

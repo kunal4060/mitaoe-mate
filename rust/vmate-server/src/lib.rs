@@ -433,7 +433,7 @@ mod tests {
         let non_ascii_token = "é".repeat(32);
         let zero_width_token = format!("{}\u{200b}", "a".repeat(32));
         let long_label_url = format!("https://{}.test/", "a".repeat(64));
-        let long_host_url = format!("https://{}/", ["a".repeat(63); 4].join("."));
+        let long_host_url = format!("https://{}/", vec!["a".repeat(63); 4].join("."));
         let env = EnvConfig::from_lookup(|name| match name {
             "LONG_LABEL_URL" => Some(long_label_url.clone()),
             "LONG_HOST_URL" => Some(long_host_url.clone()),

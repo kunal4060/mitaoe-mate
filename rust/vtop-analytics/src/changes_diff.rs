@@ -1022,7 +1022,12 @@ fn marks(old: &MarksData, new: &MarksData, context: &Context) -> Vec<Draft> {
                                 &format!("{title} Absent"),
                                 key.clone(),
                             )
-                            .delta(None, "Absent", Some(title), ChangeTone::Danger),
+                            .delta(
+                                None,
+                                "Absent",
+                                Some(title),
+                                ChangeTone::Danger,
+                            ),
                         );
                     }
                 }

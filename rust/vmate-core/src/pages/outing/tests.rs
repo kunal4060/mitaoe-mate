@@ -101,33 +101,25 @@ impl MockVtop {
                             return;
                         }
                         pending.extend_from_slice(&buffer[..read]);
-                        loop {
-                            let Some(header_end) = pending
-                                .windows(4)
-                                .position(|window| window == b"\r\n\r\n")
-                            else {
-                                break;
-                            };
-                            let content_length =
-                                String::from_utf8_lossy(&pending[..header_end])
-                                    .lines()
-                                    .find_map(|line| {
-                                        let (name, value) = line.split_once(':')?;
-                                        name.eq_ignore_ascii_case("content-length")
-                                            .then(|| value.trim().parse::<usize>().ok())
-                                            .flatten()
-                                    })
-                                    .unwrap_or(0);
+                        while let Some(header_end) =
+                            pending.windows(4).position(|window| window == b"\r\n\r\n")
+                        {
+                            let content_length = String::from_utf8_lossy(&pending[..header_end])
+                                .lines()
+                                .find_map(|line| {
+                                    let (name, value) = line.split_once(':')?;
+                                    name.eq_ignore_ascii_case("content-length")
+                                        .then(|| value.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
                             let request_len = header_end + 4 + content_length;
                             if pending.len() < request_len {
                                 break;
                             }
-                            let request_bytes: Vec<u8> =
-                                pending.drain(..request_len).collect();
-                            let request =
-                                String::from_utf8_lossy(&request_bytes).to_string();
-                            let path =
-                                request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                            let request_bytes: Vec<u8> = pending.drain(..request_len).collect();
+                            let request = String::from_utf8_lossy(&request_bytes).to_string();
+                            let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
                             *mock.hits.lock().unwrap().entry(path.clone()).or_default() += 1;
                             let body = request.split_once("\r\n\r\n").map_or("", |(_, b)| b);
                             mock.sent

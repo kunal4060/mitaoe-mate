@@ -744,8 +744,15 @@ fn extract_cells(segment: &str, segment_lower: &str) -> ErpResult<(Vec<String>, 
         let Some(tag_end) = tag_close(segment_lower, start) else {
             return Err(ErpError::layout(PAGE, "table cell tag is unterminated"));
         };
-        let colspan = span_of(segment_lower.get(start..=tag_end).unwrap_or_default(), "colspan");
-        if span_of(segment_lower.get(start..=tag_end).unwrap_or_default(), "rowspan") > 1 {
+        let colspan = span_of(
+            segment_lower.get(start..=tag_end).unwrap_or_default(),
+            "colspan",
+        );
+        if span_of(
+            segment_lower.get(start..=tag_end).unwrap_or_default(),
+            "rowspan",
+        ) > 1
+        {
             has_rowspan = true;
         }
         let content_start = tag_end + 1;

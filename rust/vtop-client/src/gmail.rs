@@ -1331,7 +1331,12 @@ mod tests {
             expires_at: Some(1_800_000_120),
         };
         let found = client
-            .wait_for_otp(&access, 1_800_000_000, Duration::from_secs(10), &HashSet::new())
+            .wait_for_otp(
+                &access,
+                1_800_000_000,
+                Duration::from_secs(10),
+                &HashSet::new(),
+            )
             .await
             .unwrap();
         assert_eq!(found.code, "112233");
@@ -1362,7 +1367,10 @@ mod tests {
                 .checked_token_url()
                 .is_ok()
         );
-        let shown = format!("{:?}", client("https://user:secret@evil.example/token?t=secret"));
+        let shown = format!(
+            "{:?}",
+            client("https://user:secret@evil.example/token?t=secret")
+        );
         assert!(!shown.contains("secret"), "{shown}");
         for bad in [
             "https://evil.example/token",

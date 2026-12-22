@@ -916,8 +916,17 @@ fn handle_tag(
     let self_closing = inner.ends_with('/');
     let skip_tag = matches!(
         name.as_str(),
-        "script" | "style" | "textarea" | "select" | "template" | "noscript" | "title"
-        | "xmp" | "iframe" | "noembed" | "noframes"
+        "script"
+            | "style"
+            | "textarea"
+            | "select"
+            | "template"
+            | "noscript"
+            | "title"
+            | "xmp"
+            | "iframe"
+            | "noembed"
+            | "noframes"
     );
     if *skip_depth > 0 {
         if skip_tag && closing {
@@ -978,10 +987,7 @@ fn handle_tag(
         let ancestor_hidden = element_stack.iter().any(|(_, hidden)| *hidden);
         if !VOID.contains(&name.as_str()) {
             if element_stack.len() >= 512 {
-                return Err(ErpError::layout(
-                    PAGE,
-                    "element nesting exceeds parser cap",
-                ));
+                return Err(ErpError::layout(PAGE, "element nesting exceeds parser cap"));
             }
             element_stack.push((name.clone(), self_hidden));
         }

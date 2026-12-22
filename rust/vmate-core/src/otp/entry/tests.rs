@@ -87,7 +87,9 @@ fn a_typed_code_accepted_while_forwarding_is_noted_but_not_a_filled_one() {
             Event::Submit {
                 code: "123456".into(),
             },
-            Event::Accepted { forwarding_in_use: false },
+            Event::Accepted {
+                forwarding_in_use: false,
+            },
         ],
     );
     assert_eq!(gmail.1[1], Effect::None);
@@ -284,7 +286,9 @@ async fn autofill_ending_after_the_code_was_accepted_does_not_reopen() {
     autofill(&lab, &entry);
     assert_eq!(steps.recv().await, Ok(AutofillStep::Watching));
     lab.clock.wait_for_sleepers(1);
-    entry.apply(Event::Accepted { forwarding_in_use: false });
+    entry.apply(Event::Accepted {
+        forwarding_in_use: false,
+    });
     lab.clock.advance(every);
     assert_eq!(steps.recv().await, Ok(AutofillStep::Ended { open: false }));
     entry.stop();
@@ -341,7 +345,9 @@ fn concurrent_and_reentrant_apply_delivers_views_in_strict_transition_order() {
             if view.remaining == LIFETIME_S - 1
                 && let Some(entry) = self.entry.lock().unwrap().as_ref().cloned()
             {
-                entry.apply(Event::Accepted { forwarding_in_use: false });
+                entry.apply(Event::Accepted {
+                    forwarding_in_use: false,
+                });
             }
         }
         fn on_autofill(&self, _step: AutofillStep) {}
@@ -440,7 +446,9 @@ fn late_answers_never_resurrect_or_reset_an_entry() {
             Event::Submit {
                 code: "123456".into(),
             },
-            Event::Accepted { forwarding_in_use: false },
+            Event::Accepted {
+                forwarding_in_use: false,
+            },
             Event::Rejected {
                 reason: "late".into(),
                 expired: true,

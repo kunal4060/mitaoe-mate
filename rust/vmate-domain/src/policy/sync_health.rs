@@ -239,9 +239,7 @@ impl SyncHealth {
             // Clamped as `parse` clamps: an active count at/over the pause
             // threshold is unreachable, and writing it raw would read back
             // as a different (clamped) health than the one saved.
-            Self::Active { otp_misses } => {
-                (None, i32::try_from(otp_misses).unwrap_or(i32::MAX))
-            }
+            Self::Active { otp_misses } => (None, i32::try_from(otp_misses).unwrap_or(i32::MAX)),
             Self::Paused { reason } => (Some(reason.id()), 0),
         }
     }

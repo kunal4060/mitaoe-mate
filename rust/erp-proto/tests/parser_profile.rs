@@ -10,8 +10,8 @@
 //! `extra`, columns beyond identity unverified. Payment and
 //! credential fields never reach the cache.
 
-use erp_proto::parsers::profile::{parse_profile, PAGE};
 use erp_proto::ErpError;
+use erp_proto::parsers::profile::{PAGE, parse_profile};
 
 const NOW: u64 = 1_767_225_600;
 
@@ -772,10 +772,12 @@ fn photo_absent_and_mock_pages_have_no_pattern() {
         parse_profile(&mock, NOW).expect("parses").photo_pattern,
         None
     );
-    assert!(photo_pattern_report(&mock)
-        .expect("report")
-        .candidates
-        .is_empty());
+    assert!(
+        photo_pattern_report(&mock)
+            .expect("report")
+            .candidates
+            .is_empty()
+    );
     // A labelled img on a page that is not a recognised profile is
     // never a live photo source.
     let stray = "<html><body><img alt=\"Student Photo\" src=\"/x.jpg\"></body></html>";

@@ -348,10 +348,8 @@ impl Core {
         // sheet for a document menu) is not saved as the choice either.
         let sheet = match &tables {
             Some(tables) => {
-                let menu = parse_mess_menu(tables.clone(), year).map_err(|_| {
-                    CoreError::Other {
-                        reason: "This spreadsheet doesn't look like a mess menu.".into(),
-                    }
+                let menu = parse_mess_menu(tables.clone(), year).map_err(|_| CoreError::Other {
+                    reason: "This spreadsheet doesn't look like a mess menu.".into(),
                 })?;
                 sheet.filter(|name| menu.sheets.iter().any(|s| &s.name == name))
             }

@@ -746,10 +746,13 @@ fn collect_forms(html: &str) -> Vec<RawForm> {
                     } else if let Some(idx) = pending_following
                         && let Some(control) = form.controls.get_mut(idx)
                     {
+                        if control.following_text.len() < 4_096
+                            && !control.following_text.is_empty()
+                            && !collapsed.is_empty()
+                        {
+                            control.following_text.push(' ');
+                        }
                         if control.following_text.len() < 4_096 {
-                            if !control.following_text.is_empty() && !collapsed.is_empty() {
-                                control.following_text.push(' ');
-                            }
                             control.following_text.push_str(&collapsed);
                         }
                     }

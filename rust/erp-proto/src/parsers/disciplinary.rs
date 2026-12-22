@@ -656,11 +656,7 @@ fn scan_page(html: &str) -> Result<ScannedPage, RealFail> {
         ];
         if closing {
             let was_hidden = scanner.hidden_depth > 0;
-            if let Some(position) = scanner
-                .elem_stack
-                .iter()
-                .rposition(|(tag, _)| *tag == name)
-            {
+            if let Some(position) = scanner.elem_stack.iter().rposition(|(tag, _)| *tag == name) {
                 scanner.hidden_depth -= scanner
                     .elem_stack
                     .get(position..)
@@ -681,8 +677,17 @@ fn scan_page(html: &str) -> Result<ScannedPage, RealFail> {
         // gated by `text` below, so they need no stack entry.
         let rawish = matches!(
             name.as_str(),
-            "script" | "style" | "title" | "xmp" | "iframe" | "noembed" | "noframes" | "template"
-                | "noscript" | "textarea" | "select"
+            "script"
+                | "style"
+                | "title"
+                | "xmp"
+                | "iframe"
+                | "noembed"
+                | "noframes"
+                | "template"
+                | "noscript"
+                | "textarea"
+                | "select"
         );
         if !rawish {
             let self_hidden = is_hidden_attrs(&attrs);

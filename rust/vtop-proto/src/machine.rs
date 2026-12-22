@@ -274,7 +274,10 @@ mod tests {
             csrf: "c".into(),
             registration_number: "22BCE0001".into(),
         };
-        assert_eq!(signed.url("/vtop/content"), "https://vtop.example/vtop/content");
+        assert_eq!(
+            signed.url("/vtop/content"),
+            "https://vtop.example/vtop/content"
+        );
     }
 
     #[test]

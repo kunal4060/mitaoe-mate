@@ -567,8 +567,7 @@ pub fn discover_registration_form(
                     }
                     open_select = Some((
                         event.attr("name").map(str::to_string),
-                        event.attr("disabled").is_some()
-                            || fieldset_disabled.iter().any(|d| *d),
+                        event.attr("disabled").is_some() || fieldset_disabled.iter().any(|d| *d),
                         event.attr("id").map(str::to_string),
                     ));
                 }
@@ -608,8 +607,7 @@ pub fn discover_registration_form(
                     }
                     open_option = Some((
                         event.attr("value").map(str::to_string),
-                        event.attr("disabled").is_some()
-                            || optgroup_disabled.iter().any(|d| *d),
+                        event.attr("disabled").is_some() || optgroup_disabled.iter().any(|d| *d),
                         event.attr("selected").is_some(),
                         String::new(),
                     ));
@@ -636,8 +634,8 @@ pub fn discover_registration_form(
                     if event.attr("onclick").is_some() && input_type != "reset" {
                         form.script_driven = Some("input onclick handler");
                     }
-                    let control_disabled = event.attr("disabled").is_some()
-                        || fieldset_disabled.iter().any(|d| *d);
+                    let control_disabled =
+                        event.attr("disabled").is_some() || fieldset_disabled.iter().any(|d| *d);
                     if matches!(input_type.as_str(), "submit" | "image")
                         && ["formaction", "formmethod", "formenctype"]
                             .iter()
@@ -721,10 +719,7 @@ pub fn discover_registration_form(
                     if event.attr("onclick").is_some() {
                         form.script_driven = Some("button onclick handler");
                     }
-                    if event
-                        .attr("value")
-                        .is_some_and(|value| has_payment_signal(value))
-                    {
+                    if event.attr("value").is_some_and(has_payment_signal) {
                         form.identity_text.push_str(" payment");
                     }
                     if ["formaction", "formmethod", "formenctype"]
@@ -842,7 +837,9 @@ pub fn discover_registration_form(
             .label
             .or_else(|| {
                 option.element_id.as_ref().and_then(|element_id| {
-                    labels_map.get(element_id.as_str()).map(|label| label.to_string())
+                    labels_map
+                        .get(element_id.as_str())
+                        .map(|label| label.to_string())
                 })
             })
             .or_else(|| {
@@ -1623,11 +1620,11 @@ mod tests {
     #[test]
     fn select_choice_must_be_explicit_and_fragment_action_is_page() {
         let form = discover(
-            r#"<form method="post" action="#top">
+            r##"<form method="post" action="#top">
                  <select name="slot"><option value="">Choose</option>
                  <option value="A">Slot A</option></select>
                  <label><input type="checkbox" name="c" value="1"> Invented A</label>
-                 <input type="submit" value="Register"></form>"#,
+                 <input type="submit" value="Register"></form>"##,
         )
         .expect("form");
         assert_eq!(form.action, PAGE);

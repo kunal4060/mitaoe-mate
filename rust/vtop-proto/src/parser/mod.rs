@@ -53,9 +53,7 @@ pub(crate) fn without_templates(page: &str) -> std::borrow::Cow<'_, str> {
     let mut kept: Option<String> = None;
     for tok in html::Tags::new(page) {
         match tok {
-            html::Tag::Start { name, start, .. }
-                if name.eq_ignore_ascii_case("template") =>
-            {
+            html::Tag::Start { name, start, .. } if name.eq_ignore_ascii_case("template") => {
                 if depth == 0 {
                     let out = kept.get_or_insert_with(|| String::with_capacity(page.len()));
                     out.push_str(page.get(kept_end..start).unwrap_or(""));

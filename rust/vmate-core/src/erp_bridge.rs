@@ -411,10 +411,7 @@ pub struct ErpTimetable {
 /// Slot minutes a screen may format: a corrupt cache value past the
 /// day (or an end before its start) is no time, never "25:00". An end
 /// of exactly 1440 (midnight) stands; a start there does not.
-fn sane_slot_minutes(
-    start_min: Option<u16>,
-    end_min: Option<u16>,
-) -> (Option<u16>, Option<u16>) {
+fn sane_slot_minutes(start_min: Option<u16>, end_min: Option<u16>) -> (Option<u16>, Option<u16>) {
     let start = start_min.filter(|start| *start < 1440);
     let end = end_min
         .filter(|end| *end <= 1440)
@@ -464,8 +461,7 @@ impl From<&TimetableData> for ErpTimetable {
             slots: ordered
                 .into_iter()
                 .map(|slot| {
-                    let (start_min, end_min) =
-                        sane_slot_minutes(slot.start_min, slot.end_min);
+                    let (start_min, end_min) = sane_slot_minutes(slot.start_min, slot.end_min);
                     ErpTimetableSlot {
                         weekday: weekday_label(slot.weekday).to_string(),
                         slot_label: slot.slot_label.clone(),
@@ -543,7 +539,10 @@ pub fn notices_record(data: &NoticesData) -> ErpNotices {
                 // An attachment object with neither label nor URL
                 // (corrupt cache) is no affordance to offer.
                 has_attachment: notice.attachment.as_ref().is_some_and(|attachment| {
-                    attachment.label.as_deref().is_some_and(|label| !label.trim().is_empty())
+                    attachment
+                        .label
+                        .as_deref()
+                        .is_some_and(|label| !label.trim().is_empty())
                         || attachment.url.is_some()
                 }),
                 attachment_label: notice
@@ -598,7 +597,7 @@ fn date_order_key(date: &str) -> (bool, &str) {
 
 fn is_iso_date(date: &str) -> bool {
     let bytes = date.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if bytes.len() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
         return false;
     }
     if !bytes
@@ -608,12 +607,13 @@ fn is_iso_date(date: &str) -> bool {
     {
         return false;
     }
-    let year = u32::from(bytes[0] - b'0') * 1000
-        + u32::from(bytes[1] - b'0') * 100
-        + u32::from(bytes[2] - b'0') * 10
-        + u32::from(bytes[3] - b'0');
-    let month = (bytes[5] - b'0') * 10 + (bytes[6] - b'0');
-    let day = (bytes[8] - b'0') * 10 + (bytes[9] - b'0');
+    let digit = |index: usize| bytes.get(index).copied().unwrap_or(b'0') - b'0';
+    let year = u32::from(digit(0)) * 1000
+        + u32::from(digit(1)) * 100
+        + u32::from(digit(2)) * 10
+        + u32::from(digit(3));
+    let month = digit(5) * 10 + digit(6);
+    let day = digit(8) * 10 + digit(9);
     // A real calendar date, not merely ISO-shaped: `2027-02-31` and
     // `0000-01-01` sorted as honest chronological dates among real ones.
     if year == 0 || !(1..=12).contains(&month) || day == 0 {
@@ -751,7 +751,8 @@ impl From<&InternalMarksData> for ErpInternalMarks {
                     let summary = marks_summary(&course.components);
                     ErpInternalMarksCourse {
                         course_code: course.course_code.clone(),
-                        course_name: present_name(course.course_name.as_deref()).map(str::to_string),
+                        course_name: present_name(course.course_name.as_deref())
+                            .map(str::to_string),
                         obtained: sane_nonnegative(course.obtained),
                         components: course
                             .components
@@ -1200,9 +1201,7 @@ impl ErpTimetable {
                     .filter_map(|course| present_name(Some(&course.course_name)));
                 let first = names.next();
                 slot.course_name = match first {
-                    Some(name) if names.all(|other| other == name) => {
-                        Some(name.to_string())
-                    }
+                    Some(name) if names.all(|other| other == name) => Some(name.to_string()),
                     _ => None,
                 };
             }
@@ -1296,11 +1295,20 @@ mod bridge_unit_tests {
 
     #[test]
     fn slot_minutes_past_the_day_are_no_time() {
-        assert_eq!(sane_slot_minutes(Some(540), Some(600)), (Some(540), Some(600)));
+        assert_eq!(
+            sane_slot_minutes(Some(540), Some(600)),
+            (Some(540), Some(600))
+        );
         assert_eq!(sane_slot_minutes(Some(1500), Some(1560)), (None, None));
         assert_eq!(sane_slot_minutes(Some(600), Some(540)), (Some(600), None));
-        assert_eq!(sane_slot_minutes(Some(1380), Some(1440)), (Some(1380), Some(1440)));
-        assert_eq!(sane_slot_minutes(Some(1440), Some(1440)), (None, Some(1440)));
+        assert_eq!(
+            sane_slot_minutes(Some(1380), Some(1440)),
+            (Some(1380), Some(1440))
+        );
+        assert_eq!(
+            sane_slot_minutes(Some(1440), Some(1440)),
+            (None, Some(1440))
+        );
     }
 
     #[test]

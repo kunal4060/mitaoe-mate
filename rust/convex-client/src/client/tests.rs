@@ -789,9 +789,7 @@ fn cap_reason_strips_invisible_format_characters() {
     // The other invisible format characters: combining grapheme joiner,
     // Hangul/Khmer fillers, shorthand and musical format controls.
     assert_eq!(
-        cap_reason(
-            "a\u{034f}b\u{115f}c\u{17b4}d\u{3164}e\u{ffa0}f\u{1bca0}g\u{1d173}h".into()
-        ),
+        cap_reason("a\u{034f}b\u{115f}c\u{17b4}d\u{3164}e\u{ffa0}f\u{1bca0}g\u{1d173}h".into()),
         "a b c d e f g h"
     );
 }
@@ -828,9 +826,13 @@ fn close_on_a_full_queue_sheds_no_subscribe_error() {
     client.tick();
     let closed = Arc::new(AtomicUsize::new(0));
     let closed_cb = closed.clone();
-    client.subscribe("messages:list", Value::Object(Default::default()), move |_| {
-        closed_cb.fetch_add(1, Ordering::SeqCst);
-    });
+    client.subscribe(
+        "messages:list",
+        Value::Object(Default::default()),
+        move |_| {
+            closed_cb.fetch_add(1, Ordering::SeqCst);
+        },
+    );
     // A drainer stuck elsewhere and a queue full of subscribe errors:
     // queueing the socket's `Close` must not shed one of them, or that
     // caller hangs with no terminal answer.
@@ -857,7 +859,11 @@ fn close_on_a_full_queue_sheds_no_subscribe_error() {
         MAX_IO_QUEUE,
         "every queued subscribe error was delivered"
     );
-    assert_eq!(closed.load(Ordering::SeqCst), 1, "the subscriber heard Closed");
+    assert_eq!(
+        closed.load(Ordering::SeqCst),
+        1,
+        "the subscriber heard Closed"
+    );
 }
 
 #[test]

@@ -72,9 +72,9 @@ impl SourcePlan {
         // as live would skip VTOP-first until that future time, however far
         // off, and nothing would ever retry VTOP to clear it. Like
         // `route_plan`, a backwards jump ends the skip.
-        !self.vtop_outage_until.is_some_and(|until| {
-            now < until && until.saturating_sub(now) <= VTOP_OUTAGE_SKIP_S
-        })
+        !self
+            .vtop_outage_until
+            .is_some_and(|until| now < until && until.saturating_sub(now) <= VTOP_OUTAGE_SKIP_S)
     }
 
     /// Records a successful VTOP read: clears outage/session-expired state and updates last source.

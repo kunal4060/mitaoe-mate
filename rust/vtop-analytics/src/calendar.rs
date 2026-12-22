@@ -1407,7 +1407,10 @@ pub(crate) mod tests {
             let holiday = view.next_holiday.unwrap();
             assert_eq!(holiday.title, "Deepavali");
             assert!(holiday.named);
-            assert_eq!(calendar.kind_on(day("2026-11-07")), Some((CalendarKind::Holiday, true)));
+            assert_eq!(
+                calendar.kind_on(day("2026-11-07")),
+                Some((CalendarKind::Holiday, true))
+            );
             let november = &view.months[0];
             // Each distinct label once, in VTOP's listing order.
             assert!(matches!(
@@ -1430,7 +1433,11 @@ pub(crate) mod tests {
         };
         let calendar = SemesterCalendar::of(&data);
         assert_eq!(
-            calendar.view(&data, day("2026-11-01")).next_holiday.unwrap().title,
+            calendar
+                .view(&data, day("2026-11-01"))
+                .next_holiday
+                .unwrap()
+                .title,
             "Deepavali"
         );
         assert_eq!(

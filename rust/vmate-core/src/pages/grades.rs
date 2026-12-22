@@ -187,7 +187,10 @@ impl Core {
                 reason: "Grade breakdown isn't available for this course.".into(),
             });
         }
-        let path = format!("{PAGES}/{semester}/{DETAILS}/{}.json", details_file(course_id));
+        let path = format!(
+            "{PAGES}/{semester}/{DETAILS}/{}.json",
+            details_file(course_id)
+        );
         Ok((semester, path))
     }
 }

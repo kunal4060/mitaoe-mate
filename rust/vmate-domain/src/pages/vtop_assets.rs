@@ -83,9 +83,12 @@ pub fn vtop_asset_plan(path: String, checked_ms: Option<i64>, now_ms: i64) -> Vt
 fn has_encoded_control(lower: &str) -> bool {
     let bytes = lower.as_bytes();
     bytes.windows(3).any(|w| {
-        w[0] == b'%'
-            && u8::from_str_radix(std::str::from_utf8(&w[1..]).unwrap_or(""), 16)
-                .is_ok_and(|byte| byte <= 0x20 || byte == 0x7f)
+        w.first() == Some(&b'%')
+            && u8::from_str_radix(
+                std::str::from_utf8(w.get(1..).unwrap_or_default()).unwrap_or(""),
+                16,
+            )
+            .is_ok_and(|byte| byte <= 0x20 || byte == 0x7f)
     })
 }
 

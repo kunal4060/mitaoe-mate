@@ -76,10 +76,7 @@ impl std::fmt::Debug for GmailConfirmation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GmailConfirmation")
             .field("confirm_by", &self.confirm_by)
-            .field(
-                "requester",
-                &self.requester.as_ref().map(|_| "[REDACTED]"),
-            )
+            .field("requester", &self.requester.as_ref().map(|_| "[REDACTED]"))
             .field("sent_at", &self.sent_at)
             .field("from", &self.from)
             .finish()
@@ -956,9 +953,7 @@ impl MailboxState {
         // A stored stamp at/below the last OTP (or non-positive) is not a
         // newer confirmation: hydrating it would resurrect a prompt the
         // forwarded OTP already answered.
-        let newer = newer
-            .filter(|c| c.sent_at > 0)
-            .map(GmailConfirmation::from);
+        let newer = newer.filter(|c| c.sent_at > 0).map(GmailConfirmation::from);
         match self {
             Self::NeedsRejoin {
                 mailbox,
@@ -1382,9 +1377,9 @@ pub fn view_with(state: &MailboxState, progress: &Progress) -> Forwarding {
                 .filter(|at| {
                     *at > 0
                         && Some(*at)
-                        > last_otp_at
-                            .map(|otp| otp.saturating_add(VTOP_SLACK_SECS))
-                            .max(progress.dismissed_at)
+                            > last_otp_at
+                                .map(|otp| otp.saturating_add(VTOP_SLACK_SECS))
+                                .max(progress.dismissed_at)
                 })
                 .map(|at| ForwardingHint::TypedOtp { at }),
             confirmation: confirmation.clone().filter(|c| {

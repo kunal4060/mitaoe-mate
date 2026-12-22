@@ -984,7 +984,7 @@ fn rowspan_of(attrs: &str) -> usize {
     match attr_lookup(attrs, "rowspan") {
         None => 1,
         Some(raw) => raw
-            .map(|value| decode_cell_entities(value))
+            .map(decode_cell_entities)
             .and_then(|value| {
                 let text = value.trim();
                 (!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))

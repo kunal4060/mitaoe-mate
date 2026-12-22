@@ -335,9 +335,7 @@ fn tokens(text: &str) -> Vec<String> {
         // Fold lookalikes to ASCII first: fullwidth or accented
         // "payment" is still payment; combining marks drop.
         let ch = match ch {
-            '\u{ff01}'..='\u{ff5e}' => {
-                char::from_u32(u32::from(ch) - 0xfee0).unwrap_or(ch)
-            }
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(ch) - 0xfee0).unwrap_or(ch),
             '\u{0300}'..='\u{036f}' => continue,
             'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
             'À'..='Å' | 'Ā' | 'Ă' | 'Ą' => 'A',
@@ -402,12 +400,10 @@ pub fn payment_signal(text: &str) -> Option<String> {
     }
     let toks = tokens(text);
     for phrase in PAYMENT_PHRASES {
-        if toks.windows(phrase.len()).any(|window| {
-            window
-                .iter()
-                .map(String::as_str)
-                .eq(phrase.iter().copied())
-        }) {
+        if toks
+            .windows(phrase.len())
+            .any(|window| window.iter().map(String::as_str).eq(phrase.iter().copied()))
+        {
             return Some(phrase.join(" "));
         }
     }
@@ -960,8 +956,7 @@ pub(crate) fn discover(
             )));
         }
     };
-    if !form.enctype.trim().is_empty()
-        && form.enctype.trim() != "application/x-www-form-urlencoded"
+    if !form.enctype.trim().is_empty() && form.enctype.trim() != "application/x-www-form-urlencoded"
     {
         return Err(layout(
             "registration form enctype is not modelled; unsupported until captured",
@@ -1075,14 +1070,10 @@ pub(crate) fn discover(
                 match fields.iter_mut().find(|f| f.name == name) {
                     Some(existing) => {
                         if existing.kind != kind {
-                            return Err(layout(
-                                "a field mixes checkbox and radio inputs",
-                            ));
+                            return Err(layout("a field mixes checkbox and radio inputs"));
                         }
                         if existing.options.iter().any(|o| o.value == option.value) {
-                            return Err(layout(
-                                "a field serves a duplicate option value",
-                            ));
+                            return Err(layout("a field serves a duplicate option value"));
                         }
                         existing.required |= control.required;
                         existing.options.push(option);
@@ -1106,7 +1097,10 @@ pub(crate) fn discover(
                     return Err(layout(format!("select field {name} serves no options")));
                 }
                 for (idx, option) in control.options.iter().enumerate() {
-                    if control.options[..idx]
+                    if control
+                        .options
+                        .get(..idx)
+                        .unwrap_or_default()
                         .iter()
                         .any(|earlier| earlier.value == option.value)
                     {
@@ -1467,9 +1461,7 @@ pub(crate) fn validate_and_build(
                         selection.values.len()
                     )));
                 }
-                if field.required
-                    && selection.values.iter().all(|value| value.is_empty())
-                {
+                if field.required && selection.values.iter().all(|value| value.is_empty()) {
                     return Err(invalid(format!(
                         "field {} ({}) is required by the ERP form",
                         field.name, field.label
@@ -1767,9 +1759,7 @@ mod tests {
         assert!(validate_and_build(&form, &placeholder).is_err());
         // A re-rendered form's placeholder option is not a rejection.
         assert!(matches!(
-            classify_response(
-                "<form><select><option>Please Select</option></select></form>"
-            ),
+            classify_response("<form><select><option>Please Select</option></select></form>"),
             ResponseClass::Unknown
         ));
     }

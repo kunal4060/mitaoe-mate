@@ -348,7 +348,8 @@ private fun Story(report: WrappedReport, semester: String, name: String?, accoun
                     // Settle either way: close() can be a no-op (no hosting
                     // activity) or be intercepted, and the story otherwise
                     // stayed translated/scaled at the drag offset.
-                    onDragEnd = { if (drag.floatValue > limit) close(); settleBack() },
+                    onDragEnd = { if (drag.floatValue > limit) close()
+                        settleBack() },
                     onDragCancel = { settleBack() },
                 ) { change, dy ->
                     change.consume()

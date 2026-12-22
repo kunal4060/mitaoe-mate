@@ -738,10 +738,7 @@ impl OtpEntry {
                 // stored mail for a different (filled but not used) code
                 // stays recorded instead of being dropped untidied.
                 let filled = {
-                    let mut gmail = self
-                        .gmail
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
+                    let mut gmail = self.gmail.lock().unwrap_or_else(PoisonError::into_inner);
                     if gmail.as_ref().is_some_and(|otp| otp.code == code) {
                         gmail.take()
                     } else {

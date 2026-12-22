@@ -2384,7 +2384,7 @@ async fn classify_submit_response<T: Transport>(
                 reason: "the ERP redirected in a way that would repeat the application".to_string(),
             });
         }
-        if !matches!(response.status, 301 | 302 | 303) {
+        if !matches!(response.status, 301..=303) {
             break;
         }
         let Some(location) = response.header("location").map(str::to_string) else {

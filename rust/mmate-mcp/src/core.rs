@@ -333,8 +333,7 @@ impl CoreData for MockCore {
         // orders them: date-only sorting left the 09:00 entry ahead
         // of the 10:00 one on the same day.
         entries.sort_by(|a, b| {
-            (b["date"].as_str(), b["slot"].as_str())
-                .cmp(&(a["date"].as_str(), a["slot"].as_str()))
+            (b["date"].as_str(), b["slot"].as_str()).cmp(&(a["date"].as_str(), a["slot"].as_str()))
         });
         if let Some(limit) = args.limit {
             entries.truncate(limit as usize);

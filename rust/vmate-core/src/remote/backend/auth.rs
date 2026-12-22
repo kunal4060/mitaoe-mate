@@ -697,13 +697,7 @@ impl AuthMachine {
             // loop `auth:token` until the driver's attempts ran out, then
             // report a generic failure instead of this refusal. Clear the
             // identity it named and stop here.
-            self.clear_identity(
-                "token_refused",
-                code.as_str(),
-                removed,
-                false,
-                &mut effects,
-            );
+            self.clear_identity("token_refused", code.as_str(), removed, false, &mut effects);
             if removed {
                 self.removed = Some((self.generation, error.message().to_string()));
             }

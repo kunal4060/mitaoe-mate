@@ -462,10 +462,7 @@ fn parse_real_table(html: &str) -> ErpResult<Vec<RecordRow>> {
             if hidden_depth > 0 || self_hidden {
                 if !VOID.contains(&name.as_str()) {
                     if elem_stack.len() >= 512 {
-                        return Err(ErpError::layout(
-                            PAGE,
-                            "element nesting exceeds parser cap",
-                        ));
+                        return Err(ErpError::layout(PAGE, "element nesting exceeds parser cap"));
                     }
                     elem_stack.push((name.clone(), self_hidden));
                     if self_hidden {
@@ -477,10 +474,7 @@ fn parse_real_table(html: &str) -> ErpResult<Vec<RecordRow>> {
             }
             if !VOID.contains(&name.as_str()) {
                 if elem_stack.len() >= 512 {
-                    return Err(ErpError::layout(
-                        PAGE,
-                        "element nesting exceeds parser cap",
-                    ));
+                    return Err(ErpError::layout(PAGE, "element nesting exceeds parser cap"));
                 }
                 elem_stack.push((name.clone(), false));
             }
@@ -656,9 +650,7 @@ fn parse_span(inner: &str, attr_name: &str) -> Option<usize> {
     let bytes = lower.as_bytes();
     let mut from = 0;
     let rest = loop {
-        let Some(rel) = lower.get(from..).and_then(|tail| tail.find(attr_name)) else {
-            return None;
-        };
+        let rel = lower.get(from..).and_then(|tail| tail.find(attr_name))?;
         let pos = from + rel;
         let before_ok = pos == 0
             || bytes
@@ -713,13 +705,14 @@ fn parse_rowspan(inner: &str) -> usize {
     parse_span(inner, "rowspan").unwrap_or(1)
 }
 
-/// `hidden` attribute / inline hiding style / hiding class.
-fn is_hidden_inner(inner: &str) -> bool {
+/// True when `name` appears as an attribute name in a tag's inner
+/// text, not inside another name or a quoted value's spelling
+/// (`class="unselected"` does not select an option, and
+/// `data-selected` is not `selected`). Case-insensitive, as HTML
+/// attribute names are.
+fn has_attribute(inner: &str, name: &str) -> bool {
     let lower = inner.to_ascii_lowercase();
-    let squashed: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
-    if squashed.contains("display:none") || squashed.contains("visibility:hidden") {
-        return true;
-    }
+    let name = name.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut quote: Option<u8> = None;
     let mut index = 0;
@@ -731,20 +724,35 @@ fn is_hidden_inner(inner: &str) -> bool {
                 quote = bytes.get(index).copied();
             }
             None => {
-                if lower.get(index..index + 6) == Some("hidden")
-                    && (index == 0
-                        || bytes
-                            .get(index - 1)
-                            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/'))
-                    && bytes.get(index + 6).is_none_or(|b| {
-                        b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>')
-                    })
-                {
+                let at_name = lower
+                    .get(index..index + name.len())
+                    .is_some_and(|word| word == name);
+                let before_ok = index == 0
+                    || bytes
+                        .get(index - 1)
+                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+                let after_ok = bytes
+                    .get(index + name.len())
+                    .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>'));
+                if at_name && before_ok && after_ok {
                     return true;
                 }
             }
         }
         index += 1;
+    }
+    false
+}
+
+/// `hidden` attribute / inline hiding style / hiding class.
+fn is_hidden_inner(inner: &str) -> bool {
+    let lower = inner.to_ascii_lowercase();
+    let squashed: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    if squashed.contains("display:none") || squashed.contains("visibility:hidden") {
+        return true;
+    }
+    if has_attribute(&lower, "hidden") {
+        return true;
     }
     lower
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))

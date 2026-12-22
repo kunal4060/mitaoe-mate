@@ -621,9 +621,7 @@ fn an_endless_paper_stays_ahead_while_it_sits_and_same_day_marks_both_show() {
     let titles: Vec<&str> = events.iter().map(|e| e.title.as_str()).collect();
     assert_eq!(titles, ["CAT-I", "Fest"]);
     assert!(
-        events
-            .iter()
-            .all(|e| (e.end - e.start) / DAY_MS == 2),
+        events.iter().all(|e| (e.end - e.start) / DAY_MS == 2),
         "each run covers both days"
     );
 }

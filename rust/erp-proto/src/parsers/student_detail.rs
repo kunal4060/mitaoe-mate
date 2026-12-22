@@ -611,7 +611,10 @@ impl RealParser {
             // included): dropped unread.
             return Ok(());
         }
-        if cells.iter().any(|cell| cell.colspan > 1 || cell.rowspan > 1) {
+        if cells
+            .iter()
+            .any(|cell| cell.colspan > 1 || cell.rowspan > 1)
+        {
             // A merged label/value/grid cell repeats into pair
             // positions and misaligns every following field; this
             // parser does not carry merged cells, so fail loud

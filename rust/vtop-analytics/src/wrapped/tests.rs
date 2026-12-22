@@ -3468,8 +3468,7 @@ fn shard83_regressions() {
     let slot = (
         "MON", "A1", "CSE1001", "Theory", "08:00", "08:50", "101", "AB1", "X",
     );
-    let data: vtop_proto::types::TimetableData =
-        serde_json::from_value(timetable(&[slot, slot])).unwrap();
+    let data: TimetableData = serde_json::from_value(timetable(&[slot, slot])).unwrap();
     assert_eq!(Timetable::from(data).slots.len(), 1);
 
     // Drift-scale facts do not overflow the title/mixtape/ffcs maths.
@@ -3532,8 +3531,8 @@ fn shard83_round3_regressions() {
         serde_json::from_value(calendar(d..d + 60, &[(d + 70, "Final Assessment Test")])).unwrap();
     let attendance_data: AttendanceData =
         serde_json::from_value(attendance("AP2", vec![course("CSE1001", "ETH", 20, 20)])).unwrap();
-    let history_course = |code: &str, grade: &str, credits: f64| {
-        crate::grades_plan::HistoryCourse {
+    let history_course =
+        |code: &str, grade: &str, credits: f64| crate::grades_plan::HistoryCourse {
             key: code.into(),
             code: code.into(),
             title: code.into(),
@@ -3541,8 +3540,7 @@ fn shard83_round3_regressions() {
             credits: Some(credits),
             grade: grade.into(),
             components: Vec::new(),
-        }
-    };
+        };
     let session = |month: &str, courses: Vec<crate::grades_plan::HistoryCourse>| GradeSession {
         month: month.into(),
         label: String::new(),
@@ -3561,7 +3559,10 @@ fn shard83_round3_regressions() {
         mix: Vec::new(),
         filters: Vec::new(),
         course_count: 1,
-        sessions: vec![session("Nov-2025", vec![history_course("CSE1001", "S", 4.0)])],
+        sessions: vec![session(
+            "Nov-2025",
+            vec![history_course("CSE1001", "S", 4.0)],
+        )],
     };
     let mut outing_value = general_outing(vec![general(d + 1, d + 2, "Accepted", "Home")]);
     outing_value["student"] = json!({"registration_number": "OTHER", "name": "",
@@ -3647,7 +3648,10 @@ fn shard83_round3_regressions() {
         slot(700, 760),
     ])
     .unwrap();
-    assert_eq!((graded.early, graded.gap_minutes, graded.week.len()), (1, 40, 2));
+    assert_eq!(
+        (graded.early, graded.gap_minutes, graded.week.len()),
+        (1, 40, 2)
+    );
     assert!(ffcs(&[slot(0, i32::MAX)]).is_none());
     assert!(ffcs(&[slot(-60, 60)]).is_none());
 
@@ -3706,10 +3710,8 @@ fn shard83_round3_regressions() {
         ..Default::default()
     };
     let rule = |id: &str| {
-        super::mixtape::RULES
-            .iter()
-            .find(|rule| rule.id == id)
-            .unwrap()
+        use super::mixtape::RULES as MIXTAPE_RULES;
+        MIXTAPE_RULES.iter().find(|rule| rule.id == id).unwrap()
     };
     assert_eq!(
         (rule("ca_hops").track)(&report).unwrap().0,

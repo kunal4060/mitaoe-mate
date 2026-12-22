@@ -1553,12 +1553,14 @@ fn round3_absent_status_session_slot_and_store_spellings() {
     // Delta spacing alone is a repeat.
     let mut store = ChangeStore::default();
     let step = |before: &str| {
-        draft(ChangeKind::Attendance, "Course", "Attendance posted", "", None).delta(
-            Some(before.into()),
-            "73%",
+        draft(
+            ChangeKind::Attendance,
+            "Course",
+            "Attendance posted",
+            "",
             None,
-            ChangeTone::Warning,
         )
+        .delta(Some(before.into()), "73%", None, ChangeTone::Warning)
     };
     assert_eq!(add(&mut store, vec![step("78 %")], None, 1_000), 1);
     assert_eq!(add(&mut store, vec![step("78  %")], None, 2_000), 0);

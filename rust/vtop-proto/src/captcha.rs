@@ -32,9 +32,7 @@ pub fn solve_data_url(data_url: &str) -> Result<String, String> {
     }
     let (_, image_base64) = data_url
         .split_once(',')
-        .filter(|(header, _)| {
-            header.starts_with("data:image/") && header.ends_with(";base64")
-        })
+        .filter(|(header, _)| header.starts_with("data:image/") && header.ends_with(";base64"))
         .ok_or_else(|| "Unsupported CAPTCHA image data URL".to_string())?;
     let raw = base64(image_base64.as_bytes())
         .ok_or_else(|| "CAPTCHA image is not valid base64".to_string())?;
@@ -552,11 +550,10 @@ mod jpeg {
         // A component whose quantisation table was never sent (all-zero
         // default) or carries a zero step is not a decodable frame:
         // it would flatten to a grey plane and a guessed answer.
-        if components.iter().any(|c| {
-            quant
-                .get(c.quant)
-                .is_none_or(|q| q.iter().any(|&step| step == 0))
-        }) {
+        if components
+            .iter()
+            .any(|c| quant.get(c.quant).is_none_or(|q| q.contains(&0)))
+        {
             return Err("bad quantisation table");
         }
         let mut block = [0_i32; 64];
@@ -949,10 +946,7 @@ mod tests {
         let (_, mut bytes) = samples().swap_remove(0);
         let dqt = bytes.windows(2).position(|w| w == [0xFF, 0xDB]).unwrap();
         bytes[dqt + 5] = 0; // first quantisation step
-        assert_eq!(
-            jpeg::decode(&bytes).err(),
-            Some("bad quantisation table")
-        );
+        assert_eq!(jpeg::decode(&bytes).err(), Some("bad quantisation table"));
     }
 
     #[test]

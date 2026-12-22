@@ -34,7 +34,12 @@ const STUDENT: [Field; 10] = [
         ],
     ),
     (
-        &["name", "student name", "student's name", "name of the student"],
+        &[
+            "name",
+            "student name",
+            "student's name",
+            "name of the student",
+        ],
         &["student name", "name of"],
     ),
     (
@@ -69,7 +74,10 @@ const RESULT: Field = (&["result declared", "result declared on"], &["result"]);
 
 const COURSE: [Field; 9] = [
     (
-        &["sl.no", "sl. no", "sl no", "s.no", "s. no", "s no", "sno", "sr.no", "sr. no", "sr no", "#"],
+        &[
+            "sl.no", "sl. no", "sl no", "s.no", "s. no", "s no", "sno", "sr.no", "sr. no", "sr no",
+            "#",
+        ],
         &["serial", "sl.no", "sl. no"],
     ),
     CODE,

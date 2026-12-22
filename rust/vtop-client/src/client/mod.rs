@@ -804,13 +804,9 @@ impl VtopClient {
                     // Nor is a symlink swapped in after the check above:
                     // its target is not the path the caller chose, and
                     // `metadata`/`first_bytes` would follow it.
-                    if std::fs::symlink_metadata(to)
-                        .is_ok_and(|meta| meta.file_type().is_symlink())
+                    if std::fs::symlink_metadata(to).is_ok_and(|meta| meta.file_type().is_symlink())
                     {
-                        Err::<(), _>(unavailable(
-                            context,
-                            "downloaded file is a symlink",
-                        ))?;
+                        Err::<(), _>(unavailable(context, "downloaded file is a symlink"))?;
                     }
                     let actual = std::fs::metadata(to)
                         .ok()
@@ -1269,9 +1265,7 @@ pub(super) fn strip_query(url: &str) -> String {
 /// no control characters a transport-supplied URL could forge a log line
 /// with.
 fn log_place(url: &str) -> String {
-    log_safe(
-        &url_parts(url).map_or_else(String::new, |(_, host, path)| format!("{host}{path}")),
-    )
+    log_safe(&url_parts(url).map_or_else(String::new, |(_, host, path)| format!("{host}{path}")))
 }
 
 /// The origin of `url` as `(scheme, authority)`, default ports removed.

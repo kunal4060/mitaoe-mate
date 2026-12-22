@@ -1213,7 +1213,7 @@ fn study_links_refuse_session_bearing_urls_and_cache_stamp_bypass() {
     }
     let good_source = r#"{"source_label":"Mock","source_url":null,"published_on":"2099-07-01","fetched_at_unix":1}"#;
     // Eight day rows and a bidi meal cell are corrupt, not a week.
-    let eight = vec![day; 8].join(",");
+    let eight = [day; 8].join(",");
     assert!(
         serde_json::from_str::<public_proto::mess::MessMenu>(&menu(good_source, &eight)).is_err()
     );

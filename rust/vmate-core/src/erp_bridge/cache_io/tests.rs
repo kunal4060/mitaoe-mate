@@ -907,14 +907,9 @@ fn identity_epoch_movement_fails_the_gate_recheck_closed() {
     let dir = PathBuf::from("/sim/erp-cache-epoch");
     let core =
         Core::open_simulated(&dir, fs, Arc::new(crate::runtime::ManualClock::default())).unwrap();
-    let epoch = core
-        .shared
-        .account_epoch
-        .load(std::sync::atomic::Ordering::Acquire);
+    let epoch = core.shared.account_epoch.load(Ordering::Acquire);
     assert!(core.erp_epoch_still(CacheNamespace::Real, epoch).is_ok());
-    core.shared
-        .account_epoch
-        .fetch_add(1, std::sync::atomic::Ordering::Release);
+    core.shared.account_epoch.fetch_add(1, Ordering::Release);
     assert!(matches!(
         core.erp_epoch_still(CacheNamespace::Real, epoch),
         Err(CacheIoError::WrongNamespace { .. })

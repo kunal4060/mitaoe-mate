@@ -89,22 +89,22 @@ pub fn general_check(
         at(returning),
         i64::from(now.0) * 1440 + i64::from(now.1),
     );
-    let leaving_error = problems.leaving.and_then(|problem| match problem {
-        LeavingProblem::TooFarAhead { last_day } => Some(format!(
+    let leaving_error = problems.leaving.map(|problem| match problem {
+        LeavingProblem::TooFarAhead { last_day } => format!(
             "You can apply up to {} days ahead (by {}).",
             rules.max_days_ahead,
             format_day(
                 last_day.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
                 "d MMM"
             )
-        )),
+        ),
         // Never let the problem vanish when no valid window can be
         // named (every offered hour drifted past 23).
-        LeavingProblem::OutsideHours => Some(window(&rules.out_hours).map_or_else(
+        LeavingProblem::OutsideHours => window(&rules.out_hours).map_or_else(
             || "Leave at one of the offered times".to_string(),
             |(a, b)| format!("Leave between {} and {}", clock(a), clock(b)),
-        )),
-        LeavingProblem::TooSoon { earliest } => Some(format!(
+        ),
+        LeavingProblem::TooSoon { earliest } => format!(
             "{}: leave after {}, {}",
             if rules.shared().notice_minutes() > 0 {
                 "Needs 24 h notice"
@@ -113,24 +113,22 @@ pub fn general_check(
             },
             format_day(day_of(earliest), "EEE d MMM"),
             clock(minute_of(earliest))
-        )),
+        ),
     });
-    let returning_error = problems.returning.and_then(|problem| match problem {
-        ReturningProblem::OutsideHours => Some(window(&rules.in_hours).map_or_else(
+    let returning_error = problems.returning.map(|problem| match problem {
+        ReturningProblem::OutsideHours => window(&rules.in_hours).map_or_else(
             || "Be back at one of the offered times".to_string(),
             |(a, b)| format!("Be back between {} and {}", clock(a), clock(b)),
-        )),
-        ReturningProblem::NotAfterLeaving => {
-            Some("Return time must be after your leaving time.".into())
-        }
-        ReturningProblem::TooLong { last_day } => Some(format!(
+        ),
+        ReturningProblem::NotAfterLeaving => "Return time must be after your leaving time.".into(),
+        ReturningProblem::TooLong { last_day } => format!(
             "You can stay up to {} days (back by {}).",
             rules.max_days_away,
             format_day(
                 last_day.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
                 "d MMM"
             )
-        )),
+        ),
     });
     let away = (leaving_error.is_none() && returning_error.is_none())
         .then(|| trip_length(at(returning) - at(leaving)))
@@ -190,7 +188,7 @@ pub fn earliest_leaving(rules: &GeneralOutingRules, (today, minute): (i32, i32))
     // Inside the window is not enough when the offered hours have gaps
     // (only 6 and 22 listed): the form must start at an hour `offered`
     // accepts, so move to the next listed hour, or tomorrow's earliest.
-    if vtop_proto::outing::offered(&rules.out_hours, minute) {
+    if outing::offered(&rules.out_hours, minute) {
         return OutingMoment { day, minute };
     }
     match rules

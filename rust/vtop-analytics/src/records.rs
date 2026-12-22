@@ -69,7 +69,7 @@ impl Semester {
                     && matches!(year.len(), 7 | 9)
                     && year.chars().take(4).all(|c| c.is_ascii_digit())
                     && year.as_bytes().get(4) == Some(&b'-')
-                    && year[5..].chars().all(|c| c.is_ascii_digit()) =>
+                    && year.get(5..).unwrap_or_default().chars().all(|c| c.is_ascii_digit()) =>
             {
                 let season = season.to_lowercase();
                 let mut chars = season.chars();
@@ -451,20 +451,17 @@ pub fn split_course_name(full: &str, code: &str) -> (String, String) {
     // Structures" keeps the fallback code, "CSE2001 -  - Theory"
     // does not read as a nameless course.
     let name_parts: Vec<&str> = if parts.len() > 2 {
-        parts[1..parts.len() - 1].to_vec()
+        parts.get(1..parts.len() - 1).unwrap_or_default().to_vec()
     } else {
-        parts[1..].to_vec()
+        parts.get(1..).unwrap_or_default().to_vec()
     };
     let name = name_parts
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" - ");
-    let code = if parts[0].is_empty() {
-        code.trim()
-    } else {
-        parts[0]
-    };
+    let first = parts.first().copied().unwrap_or_default();
+    let code = if first.is_empty() { code.trim() } else { first };
     let name = if name.is_empty() {
         code.to_string()
     } else {

@@ -2022,8 +2022,7 @@ fn pick_boundary(parts: &[Part]) -> String {
         let needle = candidate.as_bytes();
         let collides = parts.iter().any(|part| match part {
             Part::Text { name, value } => {
-                contains_bytes(name.as_bytes(), needle)
-                    || contains_bytes(value.as_bytes(), needle)
+                contains_bytes(name.as_bytes(), needle) || contains_bytes(value.as_bytes(), needle)
             }
             Part::File {
                 name,
@@ -2404,9 +2403,9 @@ fn build_file_part<A: WriteActionKind>(
         .filter(|mime| {
             let token = |part: &str| {
                 !part.is_empty()
-                    && part.chars().all(|c| {
-                        c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '+' | '_')
-                    })
+                    && part
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '+' | '_'))
             };
             match mime.split_once('/') {
                 Some((kind, subtype)) => token(kind) && token(subtype),
@@ -2492,7 +2491,7 @@ fn accept_matches(accept: &str, file_name: &str, content_type: Option<&str>) -> 
 /// A real calendar date in `YYYY-MM-DD` shape, as (y, m, d).
 fn parse_date(text: &str) -> Option<(u32, u32, u32)> {
     let bytes = text.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if bytes.len() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
         return None;
     }
     let digits = |part: &str| -> Option<u32> {
@@ -2535,9 +2534,9 @@ fn valid_time(text: &str) -> bool {
     };
     fraction_ok
         && (parts.len() == 2 || parts.len() == 3)
-        && two_digits(parts[0], 23)
-        && two_digits(parts[1], 59)
-        && (parts.len() == 2 || two_digits(parts[2], 59))
+        && parts.first().is_some_and(|part| two_digits(part, 23))
+        && parts.get(1).is_some_and(|part| two_digits(part, 59))
+        && (parts.len() == 2 || parts.get(2).is_some_and(|part| two_digits(part, 59)))
 }
 
 /// Format + served min/max checks for typed inputs a browser
@@ -2592,9 +2591,15 @@ fn validate_text_format<A: WriteActionKind>(
         }
         "month" => {
             let valid = text.len() == 7
-                && text.as_bytes()[4] == b'-'
-                && text[..4].chars().all(|c| c.is_ascii_digit())
-                && text[5..]
+                && text.as_bytes().get(4) == Some(&b'-')
+                && text
+                    .get(..4)
+                    .unwrap_or_default()
+                    .chars()
+                    .all(|c| c.is_ascii_digit())
+                && text
+                    .get(5..)
+                    .unwrap_or_default()
                     .parse::<u32>()
                     .is_ok_and(|month| (1..=12).contains(&month));
             if !valid {
@@ -2603,10 +2608,16 @@ fn validate_text_format<A: WriteActionKind>(
         }
         "week" => {
             let valid = text.len() == 8
-                && text.as_bytes()[4] == b'-'
-                && text.as_bytes()[5] == b'W'
-                && text[..4].chars().all(|c| c.is_ascii_digit())
-                && text[6..]
+                && text.as_bytes().get(4) == Some(&b'-')
+                && text.as_bytes().get(5) == Some(&b'W')
+                && text
+                    .get(..4)
+                    .unwrap_or_default()
+                    .chars()
+                    .all(|c| c.is_ascii_digit())
+                && text
+                    .get(6..)
+                    .unwrap_or_default()
                     .parse::<u32>()
                     .is_ok_and(|week| (1..=53).contains(&week));
             if !valid {

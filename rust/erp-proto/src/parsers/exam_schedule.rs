@@ -456,10 +456,7 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<ExamSlot>>> 
             if hidden_depth > 0 || self_hidden {
                 if !VOID.contains(&name.as_str()) {
                     if elem_stack.len() >= 512 {
-                        return Err(ErpError::layout(
-                            PAGE,
-                            "element nesting exceeds parser cap",
-                        ));
+                        return Err(ErpError::layout(PAGE, "element nesting exceeds parser cap"));
                     }
                     elem_stack.push((name.clone(), self_hidden));
                     if self_hidden {
@@ -471,10 +468,7 @@ fn parse_real_table(page: &str, html: &str) -> ErpResult<Option<Vec<ExamSlot>>> 
             }
             if !VOID.contains(&name.as_str()) {
                 if elem_stack.len() >= 512 {
-                    return Err(ErpError::layout(
-                        PAGE,
-                        "element nesting exceeds parser cap",
-                    ));
+                    return Err(ErpError::layout(PAGE, "element nesting exceeds parser cap"));
                 }
                 elem_stack.push((name.clone(), false));
             }
@@ -612,9 +606,7 @@ fn parse_span(inner: &str, attr_name: &str) -> Option<usize> {
     let bytes = lower.as_bytes();
     let mut from = 0;
     let rest = loop {
-        let Some(rel) = lower.get(from..).and_then(|tail| tail.find(attr_name)) else {
-            return None;
-        };
+        let rel = lower.get(from..).and_then(|tail| tail.find(attr_name))?;
         let pos = from + rel;
         let before_ok = pos == 0
             || bytes
@@ -692,9 +684,9 @@ fn is_hidden_inner(inner: &str) -> bool {
                         || bytes
                             .get(index - 1)
                             .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/'))
-                    && bytes.get(index + 6).is_none_or(|b| {
-                        b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>')
-                    })
+                    && bytes
+                        .get(index + 6)
+                        .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>'))
                 {
                     return true;
                 }

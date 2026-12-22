@@ -264,8 +264,7 @@ pub(crate) fn now_of(at_ms: i64, inputs: &Inputs) -> Now {
     // midnight) is dropped here as `quiet`/the calendar drop it: taken
     // literally it showed as the live class for days (end i32::MAX) or
     // woke in the past (a negative start tomorrow).
-    let valid_slot =
-        |s: &ClassSlot| (0..DAY).contains(&s.start) && s.start < s.end && s.end <= DAY;
+    let valid_slot = |s: &ClassSlot| (0..DAY).contains(&s.start) && s.start < s.end && s.end <= DAY;
     let class_up = match &inputs.days {
         None => ClassUp::NoTimetable,
         Some(days) => days

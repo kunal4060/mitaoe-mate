@@ -53,7 +53,10 @@ pub fn parse_messages(html: &str) -> Vec<MentorMessage> {
             // A one-cell title row above a wider header row is not the
             // header; taking it as one would turn the real header into a
             // message and label every field with the title.
-            if rows.len() > 1 && rows[0].len() == 1 && rows[1].len() > 1 {
+            if rows.len() > 1
+                && rows.first().is_some_and(|r| r.len() == 1)
+                && rows.get(1).is_some_and(|r| r.len() > 1)
+            {
                 rows.remove(0);
             }
             let mut rows = rows.into_iter();

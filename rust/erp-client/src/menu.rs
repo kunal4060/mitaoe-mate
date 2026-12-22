@@ -166,7 +166,10 @@ pub fn resolve_anchor<'a>(
     };
     match matches.as_slice() {
         [only] => Ok(*only),
-        [] => Err(ErpError::layout("menu", format!("label not found: {label}"))),
+        [] => Err(ErpError::layout(
+            "menu",
+            format!("label not found: {label}"),
+        )),
         [first, rest @ ..] if rest.iter().all(|a| a.href == first.href) => Ok(*first),
         _ => Err(ErpError::layout(
             "menu",
@@ -349,11 +352,7 @@ impl MenuMap {
         }
         if !ambiguous.is_empty() {
             map.labels.retain(|(s, ss, l)| {
-                !ambiguous.contains(&(
-                    normalise_label(s),
-                    normalise_label(ss),
-                    normalise_label(l),
-                ))
+                !ambiguous.contains(&(normalise_label(s), normalise_label(ss), normalise_label(l)))
             });
         }
         for (label, href) in fallback {

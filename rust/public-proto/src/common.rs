@@ -1534,7 +1534,10 @@ mod tests {
             fetched_at_unix: 0,
         };
         let line = stamp.display_line();
-        assert!(!line.contains('\u{202e}') && !line.contains('\n'), "{line:?}");
+        assert!(
+            !line.contains('\u{202e}') && !line.contains('\n'),
+            "{line:?}"
+        );
         assert!(!line.contains("not-a-date"), "{line}");
         assert_eq!(
             parse_flexible_date("5 Oct. 2026").as_deref(),

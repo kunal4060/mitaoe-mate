@@ -259,13 +259,14 @@ fn strip_comments_and_literals(src: &str) -> String {
             // the closing quote. Searching for any quote within a few
             // chars misread `<'a, 'b>` / `&'a` + `&'b` as one literal and
             // blanked the code between the lifetimes.
-            let mut chars = rest[1..].char_indices();
+            let mut chars = rest.strip_prefix('\'').unwrap_or_default().char_indices();
             let literal_len = match chars.next() {
                 // Escape literal: closing quote is the first unescaped
                 // quote, within the longest escape (`\u{10ffff}`).
                 Some((_, '\\')) => {
                     let mut escaped_next = false;
-                    rest[1..]
+                    rest.strip_prefix('\'')
+                        .unwrap_or_default()
                         .char_indices()
                         .take(12)
                         .find(|(_, c)| {

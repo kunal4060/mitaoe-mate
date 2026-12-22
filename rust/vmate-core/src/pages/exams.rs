@@ -59,11 +59,7 @@ impl Core {
                 && data.semester_id != requested
             {
                 data = self
-                    .fetch_in(
-                        PageId::Exams,
-                        &vtop_client::spec::EXAM_SCHEDULE,
-                        &requested,
-                    )
+                    .fetch_in(PageId::Exams, &vtop_client::spec::EXAM_SCHEDULE, &requested)
                     .await?;
             }
             Ok(logged(Exams::new(data, self.ist_now())))

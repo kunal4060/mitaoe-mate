@@ -572,7 +572,9 @@ async fn the_password_never_goes_signed_out_under_a_kept_identity() {
         200,
         json!({ "savedCredentials": true, "forwarding": false }),
     );
-    let sent = core.save_password_with("f", "save", true, false, None).await;
+    let sent = core
+        .save_password_with("f", "save", true, false, None)
+        .await;
     assert_eq!(sent, Err(CoreError::NotSignedIn));
     assert!(
         !edge

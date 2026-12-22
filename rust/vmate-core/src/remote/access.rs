@@ -169,17 +169,15 @@ fn usable_discord_url(url: &str) -> bool {
     }
     // `www.discord.com` and friends, still Discord-owned: plain DNS labels
     // only, so no userinfo (`@`), port (`:`) or escapes (`%`) can sneak in.
-    authority
-        .strip_suffix(".discord.com")
-        .is_some_and(|sub| {
-            !sub.is_empty()
-                && sub
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
-                && !sub.starts_with(['-', '.'])
-                && !sub.ends_with(['-', '.'])
-                && !sub.contains("..")
-        })
+    authority.strip_suffix(".discord.com").is_some_and(|sub| {
+        !sub.is_empty()
+            && sub
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+            && !sub.starts_with(['-', '.'])
+            && !sub.ends_with(['-', '.'])
+            && !sub.contains("..")
+    })
 }
 
 fn same_server(a: &str, b: &str) -> bool {
@@ -931,8 +929,7 @@ impl Core {
                 .map(Arc::unwrap_or_clone)
                 .unwrap_or_default();
             let username = (!is_demo).then_some(student.as_str());
-            let (flags, msg) =
-                stored.effective_state(Some(&server), regno.as_deref(), username);
+            let (flags, msg) = stored.effective_state(Some(&server), regno.as_deref(), username);
             // Upgrades from <=3.2.5 have no `access.json` yet but already hold `semester.json`
             // (gated students never reach the semester picker, and sign-out / switch deletes it).
             // Admit them provisionally in memory so an offline first launch never locks them out.

@@ -241,8 +241,7 @@ impl Apply {
                         "VTOP's outing form does not match your registration number",
                     )));
                 }
-                let today_ist =
-                    ist_day_from_secs(i64::try_from(self.now_unix).unwrap_or(i64::MAX));
+                let today_ist = ist_day_from_secs(i64::try_from(self.now_unix).unwrap_or(i64::MAX));
                 let purpose = check_weekend_outing(&form, application, today_ist).map_err(Err)?;
                 // And the day itself is one VTOP offers (weekday and how
                 // far ahead), as the sheets check before applying.
@@ -449,9 +448,7 @@ fn check_general_dates(
     };
     // Minutes since 1970-01-01 00:00 in India, as `check_general` takes.
     let now = i64::try_from(
-        (i128::try_from(now_unix).unwrap_or(i128::MAX)
-            + i128::from(crate::dates::IST_OFFSET_SECS))
-        .div_euclid(60),
+        (i128::from(now_unix) + i128::from(crate::dates::IST_OFFSET_SECS)).div_euclid(60),
     )
     .unwrap_or(i64::MAX);
     let problems = check_general(
@@ -463,19 +460,19 @@ fn check_general_dates(
         now,
     );
     match (problems.leaving, problems.returning) {
-        (Some(LeavingProblem::TooFarAhead { .. }), _) => {
-            Err(invalid("That leaving date is further ahead than VTOP allows."))
-        }
-        (Some(LeavingProblem::OutsideHours), _) => Err(invalid(
-            "Pick a leaving time within VTOP's allowed hours.",
+        (Some(LeavingProblem::TooFarAhead { .. }), _) => Err(invalid(
+            "That leaving date is further ahead than VTOP allows.",
         )),
+        (Some(LeavingProblem::OutsideHours), _) => {
+            Err(invalid("Pick a leaving time within VTOP's allowed hours."))
+        }
         (Some(LeavingProblem::TooSoon { .. }), _) => Err(invalid(match kind {
             OutingKind::Vacation => "That leaving time has already passed.",
             _ => "A general outing has to be applied for at least a day before leaving.",
         })),
-        (_, Some(ReturningProblem::OutsideHours)) => Err(invalid(
-            "Pick a return time within VTOP's allowed hours.",
-        )),
+        (_, Some(ReturningProblem::OutsideHours)) => {
+            Err(invalid("Pick a return time within VTOP's allowed hours."))
+        }
         (_, Some(ReturningProblem::NotAfterLeaving)) => {
             Err(invalid("The return has to be after leaving."))
         }

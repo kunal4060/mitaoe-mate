@@ -178,7 +178,10 @@ pub(super) fn assessment_kind(title: &str) -> &'static str {
             .filter(|token| !token.is_empty())
             .collect::<Vec<_>>()
             .windows(2)
-            .any(|pair| pair[0] == "digital" && matches!(pair[1], "assessment" | "assessments")),
+            .any(|pair| {
+                pair.first() == Some(&"digital")
+                    && matches!(pair.get(1), Some(&"assessment" | &"assessments"))
+            }),
         word(&[
             "review", "reviews", "project", "projects", "report", "reports",
         ]),

@@ -1190,9 +1190,7 @@ impl ConsentMachine {
             // without (or fresher than it had): show who the session is
             // actually going to, cleaned like an opening ask. A blank
             // label never erases a known asker.
-            if let HandoverStatus::Fetching {
-                asker: Some(asker),
-            } = status
+            if let HandoverStatus::Fetching { asker: Some(asker) } = status
                 && let Some(asker) = clean_asker(asker.clone())
             {
                 prompt.ask.asker = Some(asker);

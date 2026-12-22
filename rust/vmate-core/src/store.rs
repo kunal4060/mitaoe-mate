@@ -35,7 +35,7 @@ pub(crate) struct Locks {
     /// The forwarding addresses still to leave on the server.
     #[cfg_attr(
         not(feature = "remote-server"),
-        expect(
+        allow(
             dead_code,
             reason = "frozen remote-server file lock; nothing local reads it"
         )

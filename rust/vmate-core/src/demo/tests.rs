@@ -636,7 +636,10 @@ async fn demo_page_refuses_a_slot_replaced_while_it_was_reading() {
 fn persistent_demo_sign_in_refuses_inside_a_preview() {
     // Installing the persistent demo over a live preview would leave the
     // RAM overlay serving under a saved account; exit must come first.
-    let dir = std::env::temp_dir().join(format!("vmate-core-demo-preview-signin-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "vmate-core-demo-preview-signin-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let core = Core::for_test(&dir);
@@ -652,6 +655,9 @@ fn persistent_demo_sign_in_refuses_inside_a_preview() {
             .is_err()
     );
     assert!(core.is_demo_preview());
-    assert!(!dir.join(FILE).exists(), "persistent bundle written in preview");
+    assert!(
+        !dir.join(FILE).exists(),
+        "persistent bundle written in preview"
+    );
     let _ = fs::remove_dir_all(&dir);
 }

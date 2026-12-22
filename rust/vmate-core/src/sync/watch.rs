@@ -1447,8 +1447,9 @@ impl Drop for WatchingGuard {
             {
                 return;
             }
-            let active = state.watching_flow.take().expect("checked above");
-            state.orphaned = Some((self.ticket_id, active.user));
+            if let Some(active) = state.watching_flow.take() {
+                state.orphaned = Some((self.ticket_id, active.user));
+            }
         }
         let flow = self.flow.clone();
         let run_flow = std::mem::take(&mut self.run_flow);
@@ -1458,20 +1459,23 @@ impl Drop for WatchingGuard {
         // The spawn name borrows while the task moves `flow` in for
         // `finish_run`: hand the spawn its own copy (E0505 otherwise).
         let spawn_flow = flow.clone();
+        let task_watch = watch.clone();
         watch
             .fetcher
             .schedule()
             .runtime
             .spawn(&spawn_flow, async move {
                 let outcome = futures_lite::future::or(async { Some(result.await) }, async {
-                    watch.closed_rx.recv().await.ok();
+                    task_watch.closed_rx.recv().await.ok();
                     None
                 })
                 .await;
                 if let Some(outcome) = outcome {
-                    let _ = watch
-                        .finish_run(Claim::Orphan(ticket_id), &flow, run_flow, got, outcome)
-                        .await;
+                    drop(
+                        task_watch
+                            .finish_run(Claim::Orphan(ticket_id), &flow, run_flow, got, outcome)
+                            .await,
+                    );
                 }
             })
             .detach();

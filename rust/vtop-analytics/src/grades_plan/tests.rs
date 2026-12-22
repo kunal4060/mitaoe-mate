@@ -919,8 +919,8 @@ fn round2_blank_codes_sessions_and_sections() {
 
 #[test]
 fn weighted_total_needs_a_score_and_no_invented_max() {
-    let mark = |title: &str, scored: &str, max: &str, weightage: &str, weighted: &str| {
-        GradeDetailMark {
+    let mark =
+        |title: &str, scored: &str, max: &str, weightage: &str, weighted: &str| GradeDetailMark {
             serial: String::new(),
             mark_title: title.into(),
             max_mark: max.into(),
@@ -928,8 +928,7 @@ fn weighted_total_needs_a_score_and_no_invented_max() {
             status: String::new(),
             scored_mark: scored.into(),
             weightage_mark: weighted.into(),
-        }
-    };
+        };
     let details = GradeDetails::from(GradeDetailsData {
         semester_id: " AP1 ".into(),
         course_id: " C1 ".into(),

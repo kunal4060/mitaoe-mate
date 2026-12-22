@@ -140,9 +140,10 @@ fn render(answer: &str, variant: &Variant, rng: &mut Lcg) -> GrayImage {
     let glyph_w = 5.0 * scale;
     let glyph_h = 7.0 * scale;
     let pad = 6.0;
-    let width =
-        (pad * 2.0 + glyph_w * chars.len() as f64 + variant.spacing * chars.len().saturating_sub(1) as f64)
-            .ceil() as u32;
+    let width = (pad * 2.0
+        + glyph_w * chars.len() as f64
+        + variant.spacing * chars.len().saturating_sub(1) as f64)
+        .ceil() as u32;
     let height = (pad * 2.0 + glyph_h).ceil() as u32;
     let mut pixels = vec![variant.bg; (width * height) as usize];
 

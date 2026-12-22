@@ -66,11 +66,7 @@ impl Core {
                         // A corrupt end before the start (or a 0
                         // placeholder) must not call a paper that is
                         // sitting now already over.
-                        let ends = [p.end, p.start]
-                            .into_iter()
-                            .flatten()
-                            .max()
-                            .unwrap_or(1440);
+                        let ends = [p.end, p.start].into_iter().flatten().max().unwrap_or(1440);
                         let ahead = p
                             .day
                             .is_none_or(|d| d > today || (d == today && ends > minute));

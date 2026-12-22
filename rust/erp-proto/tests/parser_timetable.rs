@@ -55,7 +55,7 @@ fn fixture_parses_mon_sat_slot_and_code_only() {
     assert_eq!(data.slots[0].course_code, "MOCK301");
     assert_eq!(data.slots[2].start_min, Some(780)); // 13:00
     assert_eq!(data.slots[2].end_min, Some(900)); // 15:00
-                                                  // Named slot: verbatim label, no invented minutes.
+    // Named slot: verbatim label, no invented minutes.
     assert_eq!(data.slots[3].slot_label, "Slot 1");
     assert_eq!(data.slots[3].start_min, None);
     assert_eq!(data.slots[3].end_min, None);
@@ -421,7 +421,9 @@ fn real_grid_seven_rows_parse_one_slot_per_filled_cell() {
         .collect();
     assert_eq!(
         first_row_codes,
-        ["MOCK101", "MOCK102", "MOCK103", "MOCK104", "MOCK105", "MOCK106"]
+        [
+            "MOCK101", "MOCK102", "MOCK103", "MOCK104", "MOCK105", "MOCK106"
+        ]
     );
     // Time label verbatim as printed; minutes derived from it.
     assert_eq!(data.slots[0].slot_label, "09:00 - 10:00");
