@@ -66,10 +66,27 @@ pub fn parse_dashboard(html: &str, fetched_at_unix: u64) -> ErpResult<DashboardD
 
     let mut attendance_by_subject = Vec::new();
     for row in mock_rows(PAGE, html, "dashboard-attendance", &mut budget)? {
+        let lectures_present = row.u32_field(PAGE, "present")?;
+        let lectures_total = row.u32_field(PAGE, "total")?;
+        // Present is a subset of total by definition (the types
+        // layer already treats present > total as corrupt): storing
+        // it would render >100% / negative absent downstream. Same
+        // drift class as a percent above 100, checked above. The
+        // printed percent itself is NOT cross-checked against
+        // present/total — whether ERP % counts OD is unverified
+        // (docs/ERP-DATA-LAYER.md), so it may legitimately differ.
+        if lectures_present > lectures_total {
+            return Err(ErpError::layout(
+                PAGE,
+                format!(
+                    "subject lectures present {lectures_present} exceeds total {lectures_total}"
+                ),
+            ));
+        }
         attendance_by_subject.push(DashboardAttendanceRow {
             subject: row.require(PAGE, "subject")?.to_string(),
-            lectures_present: row.u32_field(PAGE, "present")?,
-            lectures_total: row.u32_field(PAGE, "total")?,
+            lectures_present,
+            lectures_total,
             percent: checked_percent(row.opt_f32(PAGE, "percent")?, "subject")?,
         });
     }

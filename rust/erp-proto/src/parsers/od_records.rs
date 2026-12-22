@@ -1,7 +1,10 @@
 //! OD Apply record-table parser (Academic menu). Recon-verified: an
 //! application form plus a record table with status. This is the read
 //! side; submitting the form is a write action. Columns beyond status
-//! ride in `extra`. Mock extraction: see `parsers::mod` docs.
+//! ride in `extra`. A recognised page with no record rows is
+//! legitimately empty (never applied); an unrecognised body is layout
+//! drift, and every absent/blank column is `None`, never invented.
+//! Mock extraction: see `parsers::mod` docs.
 
 use crate::error::{ErpError, ErpResult};
 use crate::parsers::mock_html::{PageBudget, mock_rows};

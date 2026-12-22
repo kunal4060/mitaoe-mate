@@ -132,6 +132,46 @@ as screens adopt them).
 - `cargo clippy -p vmate-core -p erp-proto --all-targets -- -D
   warnings`: clean. `cargo fmt --check` on both crates: clean.
 
+## Implemented: bridge increment 2 (22 Dec 2026)
+
+Same pattern, next high-value pages. `ingest`/`encode_cache`/
+`decode_cache` were already generic over the payload, so the seam
+needed no extension and the increment-1 pages are untouched. New
+domain records in `erp_bridge.rs`, derived at read, absent optionals
+stay `None` (never 0/invented), corrupt figures (NaN/inf/negative)
+become `None`:
+
+- `ErpInternalMarks` + `ErpInternalMarksDetail` (popup, per course
+  code) — obtained total over declared components only, declared
+  count, percent over declared components' printed maxima (withheld
+  while any declared maximum is unprinted).
+- `ErpResults` — provisional/unverified schema flagged in-record
+  (`schema_verified: false`), `is_published`, credit total only when
+  every course printed credits; empty state stores confirmed-empty.
+- `ErpExamSchedule` — sittings ordered date→start, regular/backlog
+  counts, backlog flag; no venue/seat fields to invent.
+- `ErpHolidays` (date order, weekday only as printed),
+  `ErpPlacements` (date order, undated last, salary verbatim text).
+- `ErpCourseRegistered` — credit total, audit/honor/backlog counts,
+  slip affordance; plus `ErpTimetable::fill_course_names`, the
+  read-time join that fills absent slot names by course code.
+- `ErpProfile` — redacted subset (name/PRN/programme/branch/semester/
+  division/batch + derived subtitle); email, phone and generic
+  `extra` dropped, no credential field exists, manual redacted
+  `Debug` mirroring `erp-proto`.
+
+Tests: 10 new bridge tests (fixture → ingest → envelope round-trip →
+domain per page incl. detail popup; profile redaction pinned;
+absent-optionals/corrupt-figure honesty; serde round-trip for all new
+records). `vmate-core` 379 → **389 passed, 1 ignored**; `erp-proto`
+156 at increment start and growing under parallel parser-test work
+(512 passed, 0 failed at last count, 22 Dec ~08:11 IST) — recheck
+before quoting. `cargo clippy -p vmate-core --all-targets -- -D
+warnings` clean, `cargo fmt --check` clean on both crates;
+`erp-proto --all-targets` clippy was red only on parallel in-progress
+parser tests (`let _ =` on must-use), not on bridge code. No push, no
+app build, no ERP login.
+
 ## Gap list (in dependency order)
 
 1. **FFI + screens increment** — `#[boltffi::data]` on the domain
@@ -143,12 +183,12 @@ as screens adopt them).
    envelopes via the existing `store` fs port at `cache_path`, TTL
    walk over `pagespec::each()`, change-inbox diffs. Demo bundle can
    seed envelopes so demo mode exercises the real read path.
-3. **Domain records for the remaining pages** — dashboard, internal
-   marks (+detail), exam schedule/registration, admit card, profile,
-   student detail, course registered (+ timetable name join), OD
-   records, placement, holidays, assignments, mentor, feedback,
-   grievance, disciplinary, revaluation, results/marks-details
-   (empty-state until schema verified).
+3. **Domain records for the remaining pages** — dashboard, exam
+   registration, admit card, student detail, OD records, assignments,
+   mentor, feedback, grievance, disciplinary, revaluation,
+   marks-details. (Internal marks + detail, exam schedule, profile,
+   course registered + timetable name join, placement, holidays and
+   results landed in bridge increment 2 above.)
 4. **Transport/session** — Phase F auth design implementation: login
    mechanics capture, label→href discovery, request builders stop
    returning `ReconPending` page by page. Needs a student-present

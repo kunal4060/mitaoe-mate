@@ -442,3 +442,13 @@ consent/OTP gated-not-stripped (2 blocker/6 major/7 minor) -> re-loop.
 - Next per PLAN section 9: B excision+clean skeleton (D1 pending, flag
   only), C absence audit, F login/session clean, G-I read-all data layer.
   Payment permanently out, fees read-only.
+
+## Kunal decision: captcha manual first (22 Dec 2026, 08:08 IST)
+- Login phase order fixed by Kunal: captcha pehle MANUAL — app me captcha
+  image dikhegi, user khud type karega, session save hoga. Auto-solve baad
+  me try karna hai, pehle nahi.
+- Phase F design (docs/PHASE-F-AUTH-DESIGN.md) already assumes manual base
+  case; automated solving stays OUT of the first login increment. Any
+  later auto-solve attempt is a separate, later step needing its own
+  go-ahead — do not build it into the first login flow.
+- Payment permanently out, fees read-only (unchanged).

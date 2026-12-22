@@ -7,6 +7,7 @@ use crate::error::{ErpError, ErpResult};
 use crate::parsers::mock_html::{
     PageBudget, mock_page_attr, mock_page_f32, mock_page_u32_required, mock_rows,
 };
+use crate::term::MAX_TERM_LABEL_CHARS;
 use crate::types::{AttendanceCourse, AttendanceData, AttendanceSummary, CourseType};
 
 pub const PAGE: &str = "attendance";
@@ -24,6 +25,35 @@ fn checked_percent(value: Option<f32>, field: &str) -> ErpResult<Option<f32>> {
         )),
         other => Ok(other),
     }
+}
+
+/// Semester/session are term identity, not display text: this page is
+/// term-scoped, and `TermKey::new` refuses control characters and
+/// labels over [`MAX_TERM_LABEL_CHARS`]. Storing a label that can
+/// never form a `TermKey` would file the page under an identity no
+/// later fetch may use and pour raw controls into logs via `Debug` —
+/// the same reasoning as `MockRow::require_identity` for the course
+/// code, and the same check `course_registered` applies to its
+/// toggle labels. Absent stays `None` (never invented);
+/// present-but-malformed is drift, exactly like a malformed count or
+/// percent on this page. The value itself is never echoed in the
+/// error.
+fn checked_term_label(field: &str, value: Option<String>) -> ErpResult<Option<String>> {
+    if let Some(label) = &value {
+        if label.chars().any(char::is_control) {
+            return Err(ErpError::layout(
+                PAGE,
+                format!("{field} identity contains control characters"),
+            ));
+        }
+        if label.chars().count() > MAX_TERM_LABEL_CHARS {
+            return Err(ErpError::layout(
+                PAGE,
+                format!("{field} identity exceeds {MAX_TERM_LABEL_CHARS} characters"),
+            ));
+        }
+    }
+    Ok(value)
 }
 
 pub fn parse_attendance(html: &str, fetched_at_unix: u64) -> ErpResult<AttendanceData> {
@@ -45,8 +75,8 @@ pub fn parse_attendance(html: &str, fetched_at_unix: u64) -> ErpResult<Attendanc
         });
     }
     Ok(AttendanceData {
-        semester: mock_page_attr(html, "semester"),
-        session: mock_page_attr(html, "session"),
+        semester: checked_term_label("data-mock-semester", mock_page_attr(html, "semester"))?,
+        session: checked_term_label("data-mock-session", mock_page_attr(html, "session"))?,
         summary: AttendanceSummary {
             total: mock_page_u32_required(PAGE, html, "summary-total")?,
             present: mock_page_u32_required(PAGE, html, "summary-present")?,

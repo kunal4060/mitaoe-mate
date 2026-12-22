@@ -45,6 +45,10 @@
 
 pub mod auth;
 pub mod cache_guard;
+/// Auto-captcha solver prep: trait + policy + preprocessing helpers.
+/// NOT enabled, NOT wired — manual captcha is the only flow until
+/// Kunal explicitly approves (see `docs/CAPTCHA-AUTO-SOLVE-PREP.md`).
+pub mod captcha_solver;
 pub mod error;
 pub mod http;
 pub mod pagespec;

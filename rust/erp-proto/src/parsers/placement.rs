@@ -1,6 +1,18 @@
 //! Placement Scheduled parser (dashboard widget). Recon-verified
-//! columns: Company, Date, Salary, Eligibility, Degree&Branch. Salary
-//! stays verbatim text. Mock extraction: see `parsers::mod` docs.
+//! columns: Company, Date, Salary, Eligibility, Degree&Branch. Mock
+//! extraction: see `parsers::mod` docs.
+//!
+//! Contract (pinned in `tests/parser_placement.rs`): company is the
+//! drive's identity, so a missing/blank company is layout drift, not
+//! a blank card; date, salary, eligibility and degree&branch are
+//! optional and stay `None` when the ERP prints nothing (never an
+//! invented value). Salary is verbatim text — never coerced to a
+//! number/paise — so shapes like `6,5 LPA`, `6.5-8.5 LPA` or an
+//! Indian-grouped rupee figure survive exactly as printed (outer
+//! padding trimmed by the mock extractor, inner text untouched).
+//! Duplicate drives are kept verbatim, in page order: the same
+//! company can legitimately run more than one drive, and deduping
+//! here would silently drop one.
 
 use crate::error::ErpResult;
 use crate::parsers::mock_html::{PageBudget, mock_rows};

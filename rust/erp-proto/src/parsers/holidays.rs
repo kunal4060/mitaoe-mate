@@ -1,6 +1,19 @@
 //! Holiday List parser (dashboard widget). Replaces the pre-recon
 //! "academic calendar" guess: the ERP shows a holiday list, nothing
 //! broader was verified. Mock extraction: see `parsers::mod` docs.
+//!
+//! Contract (pinned by `tests/parser_holidays.rs`): `title` and
+//! `date` are required — absent or blank is layout drift, never an
+//! empty string stored as truth. `day` is optional: absent or blank
+//! is `None`, and the weekday is never derived from the date or
+//! corrected against it. Date and day labels are kept verbatim as
+//! printed (no reformatting, no case normalisation); row order and
+//! duplicates are preserved. A recognised layout with zero rows is
+//! a legitimately empty list; an unrecognised body is an error, so
+//! empty and failure never collapse into each other. Recon verified
+//! the widget exists (`docs/ERP-DATA-LAYER.md`); it did not
+//! enumerate the widget's columns, so the title/date/day shape is
+//! the current typed contract, to re-check against a real capture.
 
 use crate::error::ErpResult;
 use crate::parsers::mock_html::{PageBudget, mock_rows};

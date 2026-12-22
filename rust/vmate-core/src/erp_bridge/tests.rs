@@ -5,12 +5,25 @@
 
 use super::*;
 use erp_proto::cache_guard::KeepReason;
-use erp_proto::pagespec::{ATTENDANCE, FEES, NOTICES, TIMETABLE};
+use erp_proto::pagespec::{
+    ATTENDANCE, COURSE_REGISTERED, EXAM_SCHEDULE, FEES, HOLIDAYS, INTERNAL_MARKS,
+    INTERNAL_MARKS_DETAIL, NOTICES, PLACEMENT, PROFILE, RESULTS, TIMETABLE,
+};
 
 const ATTENDANCE_HTML: &str = include_str!("../../../erp-proto/fixtures/attendance.html");
 const TIMETABLE_HTML: &str = include_str!("../../../erp-proto/fixtures/timetable.html");
 const FEES_HTML: &str = include_str!("../../../erp-proto/fixtures/fees.html");
 const NOTICES_HTML: &str = include_str!("../../../erp-proto/fixtures/notices.html");
+const INTERNAL_MARKS_HTML: &str = include_str!("../../../erp-proto/fixtures/internal_marks.html");
+const INTERNAL_MARKS_DETAIL_HTML: &str =
+    include_str!("../../../erp-proto/fixtures/internal_marks_detail.html");
+const RESULTS_HTML: &str = include_str!("../../../erp-proto/fixtures/results.html");
+const EXAM_SCHEDULE_HTML: &str = include_str!("../../../erp-proto/fixtures/exam_schedule.html");
+const HOLIDAYS_HTML: &str = include_str!("../../../erp-proto/fixtures/holidays.html");
+const PLACEMENT_HTML: &str = include_str!("../../../erp-proto/fixtures/placement.html");
+const COURSE_REGISTERED_HTML: &str =
+    include_str!("../../../erp-proto/fixtures/course_registered.html");
+const PROFILE_HTML: &str = include_str!("../../../erp-proto/fixtures/profile.html");
 const FETCHED_AT: u64 = 1_800_000_000;
 
 fn term() -> TermKey {
@@ -281,4 +294,488 @@ fn ingest_term_scoped_page_without_term_is_refused_before_parse() {
         ATTENDANCE_HTML,
     );
     assert!(matches!(outcome, Err(BridgeError::Query(_))));
+}
+
+// ---------------------------------------------------------------------------
+// Bridge increment 2: same fixture → ingest → envelope round-trip →
+// domain path for the next high-value pages. The generic ingest seam
+// needed no extension for any of them.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn internal_marks_fixture_round_trips_cache_into_domain() {
+    let term = term();
+    let outcome = ingest(
+        &INTERNAL_MARKS,
+        &Query::for_term(&term),
+        SyncGeneration(1),
+        FETCHED_AT,
+        None,
+        INTERNAL_MARKS_HTML,
+    )
+    .unwrap();
+    let IngestOutcome::Store {
+        cache_path,
+        json,
+        suspect_empty,
+        payload,
+    } = outcome
+    else {
+        panic!("first fetch of a non-empty fixture must store");
+    };
+    assert!(!suspect_empty);
+    assert_eq!(cache_path, "pages/2026-27/Sem%205/internal_marks.json");
+
+    let decoded = decode_cache(&INTERNAL_MARKS, Some(&term), &json).unwrap();
+    assert_eq!(decoded.payload, payload);
+
+    let domain = ErpInternalMarks::from(&decoded.payload);
+    assert_eq!(domain, ErpInternalMarks::from(&payload));
+    assert_eq!(domain.courses.len(), 3);
+    assert_eq!(domain.courses[0].course_code, "MOCK301");
+    assert_eq!(
+        domain.courses[0].course_name.as_deref(),
+        Some("Mock Data Structures")
+    );
+    // Components live in the detail popup, not yet joined: totals stay
+    // absent, never a fake 0.
+    assert!(domain.courses.iter().all(|course| {
+        course.components.is_empty()
+            && course.obtained_total.is_none()
+            && course.declared_count == 0
+            && course.percent_of_declared_max.is_none()
+    }));
+}
+
+#[test]
+fn internal_marks_detail_derives_totals_over_declared_only() {
+    let term = term();
+    let query = Query {
+        term: Some(&term),
+        args: &[("course_code", "MOCK301")],
+        discovered_href: None,
+    };
+    let outcome = ingest(
+        &INTERNAL_MARKS_DETAIL,
+        &query,
+        SyncGeneration(1),
+        FETCHED_AT,
+        None,
+        INTERNAL_MARKS_DETAIL_HTML,
+    )
+    .unwrap();
+    let IngestOutcome::Store {
+        cache_path,
+        json,
+        payload,
+        ..
+    } = outcome
+    else {
+        panic!("detail fixture must store");
+    };
+    assert_eq!(
+        cache_path,
+        "pages/2026-27/Sem%205/internal_marks_detail/MOCK301.json"
+    );
+
+    let decoded = decode_cache(&INTERNAL_MARKS_DETAIL, Some(&term), &json).unwrap();
+    assert_eq!(decoded.payload, payload);
+
+    let domain = ErpInternalMarksDetail::from(&decoded.payload);
+    assert_eq!(domain.course_code, "MOCK301");
+    assert_eq!(domain.component_count, 3);
+    assert_eq!(domain.declared_count, 2);
+    // 8 + 15.5 declared; the undeclared component is None, not 0.
+    assert_eq!(domain.obtained_total, Some(23.5));
+    assert_eq!(domain.components[1].obtained, None);
+    assert!(!domain.components[1].is_declared);
+    // Percent over declared maxima only (10 + 20), undiluted by the
+    // undeclared component's max.
+    let percent = domain.percent_of_declared_max.unwrap();
+    assert!((percent - 23.5 / 30.0 * 100.0).abs() < 0.001);
+}
+
+#[test]
+fn results_empty_state_stores_and_stays_honest() {
+    let term = term();
+    let outcome = ingest(
+        &RESULTS,
+        &Query::for_term(&term),
+        SyncGeneration(1),
+        FETCHED_AT,
+        None,
+        RESULTS_HTML,
+    )
+    .unwrap();
+    let IngestOutcome::Store {
+        cache_path,
+        json,
+        suspect_empty,
+        payload,
+    } = outcome
+    else {
+        panic!("legitimately-empty results must store");
+    };
+    // LegitimatelyEmpty page: an unpublished result is confirmed-empty,
+    // not suspect.
+    assert!(!suspect_empty);
+    assert_eq!(cache_path, "pages/2026-27/Sem%205/results.json");
+
+    let decoded = decode_cache(&RESULTS, Some(&term), &json).unwrap();
+    assert_eq!(decoded.payload, payload);
+
+    let domain = ErpResults::from(&decoded.payload);
+    assert!(domain.courses.is_empty());
+    assert!(!domain.is_published);
+    // Nothing published: no SGPA/CGPA/credit total is invented as 0.
+    assert_eq!(domain.sgpa, None);
+    assert_eq!(domain.cgpa, None);
+    assert_eq!(domain.total_credits, None);
+    assert!(!domain.schema_verified);
+}
+
+#[test]
+fn exam_schedule_orders_sittings_and_flags_backlog() {
+    let term = term();
+    let outcome = ingest(
+        &EXAM_SCHEDULE,
+        &Query::for_term(&term),
+        SyncGeneration(1),
+        FETCHED_AT,
+        None,
+        EXAM_SCHEDULE_HTML,
+    )
+    .unwrap();
+    let IngestOutcome::Store { json, payload, .. } = outcome else {
+        panic!("exam fixture must store");
+    };
+    let decoded = decode_cache(&EXAM_SCHEDULE, Some(&term), &json).unwrap();
+    assert_eq!(decoded.payload, payload);
+
+    let domain = ErpExamSchedule::from(&decoded.payload);
+    let order: Vec<(&str, &str, bool)> = domain
+        .exams
+        .iter()
+        .map(|exam| {
+            (
+                exam.date.as_str(),
+                exam.course_code.as_str(),
+                exam.is_backlog,
+            )
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("2027-05-03", "MOCK301", false),
+            ("2027-05-05", "MOCK201", true)
+        ]
+    );
+    assert_eq!(domain.regular_count, 1);
+    assert_eq!(domain.backlog_count, 1);
+    assert_eq!(domain.exams[0].registration_kind, "Regular");
+    assert_eq!(domain.exams[0].start_min, Some(10 * 60));
+    // A non-time slot label derives no start/end, never a guessed time.
+    assert_eq!(domain.exams[1].slot_label, "Slot 2");
+    assert_eq!(domain.exams[1].start_min, None);
+    assert_eq!(domain.exams[1].end_min, None);
+}
+
+#[test]
+fn holidays_round_trip_ordered_by_date() {
+    let outcome = ingest(
+        &HOLIDAYS,
+        &Query::NONE,
+        SyncGeneration(1),
+        FETCHED_AT,
+        None,
+        HOLIDAYS_HTML,
+    )
+    .unwrap();
+    let IngestOutcome::Store {
+        cache_path,
+        json,
+        payload,
+        ..
+    } = outcome
+    else {
+        panic!("holidays fixture must store");
+    };
+    assert_eq!(cache_path, "pages/holidays.json");
+    let decoded = decode_cache(&HOLIDAYS, None, &json).unwrap();
+    assert_eq!(decoded.payload, payload);
+
+    let domain = ErpHolidays::from(&decoded.payload);
+    let dates: Vec<&str> = domain
+        .holidays
+        .iter()
+        .map(|holiday| holiday.date.as_str())
+        .collect();
+    assert_eq!(dates, ["2026-12-25", "2027-01-01"]);
+    assert_eq!(domain.holidays[0].day.as_deref(), Some("Friday"));
+
+    // Ordering is derived at read: a reversed payload re-sorts.
+    let mut reversed = payload.clone();
+    reversed.holidays.reverse();
+    assert_eq!(ErpHolidays::from(&reversed), domain);
+}
+
+#[test]
+fn placements_keep_salary_verbatim_and_order_by_date() {
+    let outcome = ingest(
+        &PLACEMENT,
+        &Query::NONE,
+        SyncGeneration(1),
+        FETCHED_AT,
+        None,
+        PLACEMENT_HTML,
+    )
+    .unwrap();
+    let IngestOutcome::Store {
+        cache_path,
+        json,
+        payload,
+        ..
+    } = outcome
+    else {
+        panic!("placement fixture must store");
+    };
+    assert_eq!(cache_path, "pages/placement.json");
+    let decoded = decode_cache(&PLACEMENT, None, &json).unwrap();
+    assert_eq!(decoded.payload, payload);
+
+    let domain = ErpPlacements::from(&decoded.payload);
+    assert_eq!(domain.drives.len(), 2);
+    assert_eq!(domain.drives[0].company, "MockSoft Systems");
+    // Salary is printed text, never coerced to a number.
+    assert_eq!(domain.drives[0].salary.as_deref(), Some("Mock 6 LPA"));
+    assert_eq!(domain.drives[1].salary.as_deref(), Some("Mock 8-10 LPA"));
+
+    // An undated drive sorts last and keeps its absent date absent.
+    let mut with_undated = payload.clone();
+    with_undated.drives[0].date = None;
+    let domain = ErpPlacements::from(&with_undated);
+    assert_eq!(domain.drives[0].company, "Example Analytics");
+    assert_eq!(domain.drives[1].date, None);
+}
+
+#[test]
+fn course_registered_totals_counts_and_timetable_name_join() {
+    let term = term();
+    let outcome = ingest(
+        &COURSE_REGISTERED,
+        &Query::for_term(&term),
+        SyncGeneration(1),
+        FETCHED_AT,
+        None,
+        COURSE_REGISTERED_HTML,
+    )
+    .unwrap();
+    let IngestOutcome::Store { json, payload, .. } = outcome else {
+        panic!("course-registered fixture must store");
+    };
+    let decoded = decode_cache(&COURSE_REGISTERED, Some(&term), &json).unwrap();
+    assert_eq!(decoded.payload, payload);
+
+    let domain = ErpCourseRegistered::from(&decoded.payload);
+    assert_eq!(domain.courses.len(), 5);
+    assert!(domain.registration_slip_available);
+    // 4 + 1 + 3 + 4 + 0 (the audit course's printed 0 stays 0).
+    assert_eq!(domain.total_credits, Some(12.0));
+    assert_eq!(domain.audit_count, 1);
+    assert_eq!(domain.honor_count, 1);
+    assert_eq!(domain.backlog_count, 1);
+    assert_eq!(domain.courses[1].course_type.as_deref(), Some("Lab"));
+
+    // The join fills timetable names by code; unmatched codes stay None.
+    let timetable_payload = (TIMETABLE.parse)(TIMETABLE_HTML, FETCHED_AT).unwrap();
+    let mut timetable = ErpTimetable::from(&timetable_payload);
+    assert!(
+        timetable
+            .slots
+            .iter()
+            .all(|slot| slot.course_name.is_none())
+    );
+    timetable.fill_course_names(&domain);
+    let names: Vec<(&str, Option<&str>)> = timetable
+        .slots
+        .iter()
+        .map(|slot| (slot.course_code.as_str(), slot.course_name.as_deref()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("MOCK301", Some("Mock Data Structures")),
+            ("MOCK302", None),
+            ("MOCK303", Some("Mock DS Lab")),
+            ("MOCK304", None)
+        ]
+    );
+}
+
+#[test]
+fn profile_domain_is_a_redacted_subset() {
+    let outcome = ingest(
+        &PROFILE,
+        &Query::NONE,
+        SyncGeneration(1),
+        FETCHED_AT,
+        None,
+        PROFILE_HTML,
+    )
+    .unwrap();
+    let IngestOutcome::Store {
+        cache_path,
+        json,
+        payload,
+        ..
+    } = outcome
+    else {
+        panic!("profile fixture must store");
+    };
+    assert_eq!(cache_path, "pages/profile.json");
+    let decoded = decode_cache(&PROFILE, None, &json).unwrap();
+    assert_eq!(decoded.payload, payload);
+    // The payload really does carry contact/extra fields to drop.
+    assert!(payload.email.is_some());
+    assert!(!payload.extra.is_empty());
+
+    let domain = ErpProfile::from(&decoded.payload);
+    assert_eq!(domain.name, "Mock Student");
+    assert_eq!(domain.prn.as_deref(), Some("MOCK0000001"));
+    assert_eq!(
+        domain.display_subtitle.as_deref(),
+        Some("B.Tech · Mock Computer Engineering")
+    );
+
+    // No email/phone/extra value and no credential-shaped key can
+    // appear in the domain record a screen (or MCP) would receive.
+    let domain_json = serde_json::to_string(&domain).unwrap();
+    for forbidden in [
+        "mock.student@example.invalid",
+        "Admission Year",
+        "Category",
+        "email",
+        "phone",
+        "extra",
+        "password",
+        "token",
+        "cookie",
+        "session_href",
+    ] {
+        assert!(
+            !domain_json.to_lowercase().contains(forbidden),
+            "profile domain leaked: {forbidden}"
+        );
+    }
+    // Debug is presence-only: name/PRN never reach a log line.
+    let debug = format!("{domain:?}");
+    assert!(!debug.contains("Mock Student"));
+    assert!(!debug.contains("MOCK0000001"));
+}
+
+#[test]
+fn increment2_absent_optionals_stay_none_never_zero() {
+    // A published-looking result with a corrupt SGPA and one course
+    // missing credits: figures become absent, totals withheld.
+    let results = ErpResults::from(&ResultData {
+        semester: None,
+        session: None,
+        courses: vec![
+            erp_proto::types::ResultCourse {
+                course_code: "MOCK301".to_string(),
+                course_name: None,
+                credits: Some(4.0),
+                grade: None,
+                grade_points: Some(f32::NAN),
+                total_marks: Some(-1.0),
+            },
+            erp_proto::types::ResultCourse {
+                course_code: "MOCK302".to_string(),
+                course_name: None,
+                credits: None,
+                grade: Some("A".to_string()),
+                grade_points: None,
+                total_marks: None,
+            },
+        ],
+        sgpa: Some(f32::INFINITY),
+        cgpa: None,
+        fetched_at_unix: FETCHED_AT,
+    });
+    assert!(results.is_published);
+    assert_eq!(results.sgpa, None);
+    assert_eq!(results.cgpa, None);
+    // One course printed no credits: no partial total masquerading.
+    assert_eq!(results.total_credits, None);
+    assert_eq!(results.courses[0].grade_points, None);
+    assert_eq!(results.courses[0].total_marks, None);
+    assert_eq!(results.courses[0].grade, None);
+
+    // A declared mark with no printed maximum: total stands, percent
+    // is withheld rather than computed against an invented maximum.
+    let detail = ErpInternalMarksDetail::from(&InternalMarksDetailData {
+        course_code: "MOCK301".to_string(),
+        course_name: None,
+        components: vec![InternalMarkComponent {
+            assessment_type: "Mock Assessment".to_string(),
+            obtained: Some(8.0),
+            max: None,
+        }],
+        fetched_at_unix: FETCHED_AT,
+    });
+    assert_eq!(detail.obtained_total, Some(8.0));
+    assert_eq!(detail.percent_of_declared_max, None);
+}
+
+#[test]
+fn increment2_domain_records_serialise_round_trip() {
+    let term = term();
+    let internal_marks =
+        ErpInternalMarks::from(&(INTERNAL_MARKS.parse)(INTERNAL_MARKS_HTML, FETCHED_AT).unwrap());
+    let detail = ErpInternalMarksDetail::from(
+        &(INTERNAL_MARKS_DETAIL.parse)(INTERNAL_MARKS_DETAIL_HTML, FETCHED_AT).unwrap(),
+    );
+    let results = ErpResults::from(&(RESULTS.parse)(RESULTS_HTML, FETCHED_AT).unwrap());
+    let exams =
+        ErpExamSchedule::from(&(EXAM_SCHEDULE.parse)(EXAM_SCHEDULE_HTML, FETCHED_AT).unwrap());
+    let holidays = ErpHolidays::from(&(HOLIDAYS.parse)(HOLIDAYS_HTML, FETCHED_AT).unwrap());
+    let placements = ErpPlacements::from(&(PLACEMENT.parse)(PLACEMENT_HTML, FETCHED_AT).unwrap());
+    let registered = ErpCourseRegistered::from(
+        &(COURSE_REGISTERED.parse)(COURSE_REGISTERED_HTML, FETCHED_AT).unwrap(),
+    );
+    let profile = ErpProfile::from(&(PROFILE.parse)(PROFILE_HTML, FETCHED_AT).unwrap());
+    // Term-scoped new pages refuse another term's envelope, like the
+    // increment-1 pages.
+    let results_payload = (RESULTS.parse)(RESULTS_HTML, FETCHED_AT).unwrap();
+    let results_json = encode_cache(
+        &RESULTS,
+        Some(&term),
+        SyncGeneration(1),
+        FETCHED_AT,
+        &results_payload,
+    )
+    .unwrap();
+    let other = TermKey::new("2026-27", "Sem 6").unwrap();
+    assert_eq!(
+        decode_cache(&RESULTS, Some(&other), &results_json),
+        Err(BridgeError::WrongTerm { page: "results" })
+    );
+
+    macro_rules! round_trip {
+        ($record:expr, $type:ty) => {
+            assert_eq!(
+                serde_json::from_str::<$type>(&serde_json::to_string(&$record).unwrap()).unwrap(),
+                $record
+            )
+        };
+    }
+    round_trip!(internal_marks, ErpInternalMarks);
+    round_trip!(detail, ErpInternalMarksDetail);
+    round_trip!(results, ErpResults);
+    round_trip!(exams, ErpExamSchedule);
+    round_trip!(holidays, ErpHolidays);
+    round_trip!(placements, ErpPlacements);
+    round_trip!(registered, ErpCourseRegistered);
+    round_trip!(profile, ErpProfile);
 }

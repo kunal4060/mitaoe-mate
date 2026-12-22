@@ -161,9 +161,13 @@ jobs:
       - name: Build minified arm64 APK (debug-signed)
         run: |
           bash scripts/ci-annotate.sh kotlin-release ./kotlin build -v release
+          set -x
           tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          ls build/tasks/ || true
+          find build -name "*release*.apk" -o -name "*.aab" | head -20
           src=build/tasks/_app_buildAndroidRelease/gradle-project-release.apk
-          test -f "$src"
+          if [ ! -f "$src" ]; then src="$(find build -name "gradle-project-release.apk" | head -1)"; fi
+          test -n "$src" && test -f "$src"
           tmp="$(mktemp -d)"
           "$tools/aapt2" optimize -c en,hi,mr -o "$tmp/en.apk" "$src"
           zip -qd "$tmp/en.apk" "lib/armeabi-v7a/*" 'META-INF/MANIFEST.MF' 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.EC' 'META-INF/*.DSA' || true

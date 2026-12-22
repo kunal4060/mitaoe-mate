@@ -9,12 +9,54 @@ use crate::types::{DetailSection, StudentDetailData};
 
 pub const PAGE: &str = "student_detail";
 
+/// The four recon-verified identity tabs this page covers
+/// (docs/ERP-DATA-LAYER.md). Every other Student Complete Detail tab
+/// has its own page — Fees Details included, and the payment pages
+/// are out of scope entirely — so a section titled anything else is
+/// layout drift here, never a fifth card to render.
+const IDENTITY_TABS: [&str; 4] = ["Student Info", "Personal", "Address", "Qualification"];
+
 pub fn parse_student_detail(html: &str, fetched_at_unix: u64) -> ErpResult<StudentDetailData> {
     let mut budget = PageBudget::new();
+    let sections = parse_detail_sections(PAGE, html, "detail-section", &mut budget)?;
+    validate_identity_tabs(&sections)?;
     Ok(StudentDetailData {
-        sections: parse_detail_sections(PAGE, html, "detail-section", &mut budget)?,
+        sections,
         fetched_at_unix,
     })
+}
+
+/// Exactly the four identity tabs, each once, in any order (tab order
+/// is presentation, not identity; titles stay verbatim). A missing
+/// tab is a partial identity, a duplicate is ambiguous identity
+/// (two Personal sections could carry conflicting DOBs — never
+/// first-wins), and an unknown title means the page shape changed.
+/// Error text names only our expected tabs and counts: the
+/// page-controlled title is never echoed.
+fn validate_identity_tabs(sections: &[DetailSection]) -> ErpResult<()> {
+    if sections.len() != IDENTITY_TABS.len() {
+        return Err(crate::error::ErpError::layout(
+            PAGE,
+            format!(
+                "expected {} identity tabs, found {} sections",
+                IDENTITY_TABS.len(),
+                sections.len()
+            ),
+        ));
+    }
+    for tab in IDENTITY_TABS {
+        let count = sections
+            .iter()
+            .filter(|section| section.title.trim().eq_ignore_ascii_case(tab))
+            .count();
+        if count != 1 {
+            return Err(crate::error::ErpError::layout(
+                PAGE,
+                format!("identity tab {tab:?} appears {count} times, expected exactly once"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Generic titled sections of one mock kind (shared with the mentor tab).
@@ -52,21 +94,29 @@ mod tests {
     /// One section row carrying the per-row maximum of 256 generic
     /// fields (~1.1 KiB of body per row).
     fn section_row(kind: &str) -> String {
+        section_row_titled(kind, "T")
+    }
+
+    fn section_row_titled(kind: &str, title: &str) -> String {
         format!(
-            "<tr data-mock-row=\"{kind}\" data-title=\"T\" data-fields=\"{}\">",
+            "<tr data-mock-row=\"{kind}\" data-title=\"{title}\" data-fields=\"{}\">",
             "a=b;".repeat(256)
         )
     }
 
     #[test]
     fn detail_section_fields_share_the_page_total_cap() {
-        // Normal body parses and retains every field.
+        // Normal body (the four identity tabs) parses and retains
+        // every field.
         let html = format!(
             "<!-- MOCK FIXTURE -->{}",
-            section_row("detail-section").repeat(2)
+            IDENTITY_TABS
+                .iter()
+                .map(|tab| section_row_titled("detail-section", tab))
+                .collect::<String>()
         );
         let data = parse_student_detail(&html, 0).expect("small detail page parses");
-        assert_eq!(data.sections.len(), 2);
+        assert_eq!(data.sections.len(), 4);
         assert_eq!(data.sections[0].fields.len(), 256);
 
         // Crafted body: 500 sections x 256 fields = 128_000 fields
@@ -96,10 +146,17 @@ mod tests {
         let html = "<!-- MOCK FIXTURE --><div data-mock-row=\"detail-section\" \
                     data-title=\"Student Info\" data-fields=\"Name=;PRN=  \"></div>";
         assert!(parse_student_detail(html, 0).is_err());
-        // One real value among blanks is a section.
-        let html = "<!-- MOCK FIXTURE --><div data-mock-row=\"detail-section\" \
-                    data-title=\"Student Info\" data-fields=\"Name=Mock;PRN=\"></div>";
+        // One real value among blanks is a section (full four-tab page).
+        let html = "<!-- MOCK FIXTURE -->\
+            <div data-mock-row=\"detail-section\" data-title=\"Student Info\" \
+                 data-fields=\"Name=Mock;PRN=\"></div>\
+            <div data-mock-row=\"detail-section\" data-title=\"Personal\" \
+                 data-fields=\"Blood Group=Mock\"></div>\
+            <div data-mock-row=\"detail-section\" data-title=\"Address\" \
+                 data-fields=\"City=Mock City\"></div>\
+            <div data-mock-row=\"detail-section\" data-title=\"Qualification\" \
+                 data-fields=\"Exam=Mock HSC\"></div>";
         let data = parse_student_detail(html, 0).expect("section parses");
-        assert_eq!(data.sections.len(), 1);
+        assert_eq!(data.sections.len(), 4);
     }
 }

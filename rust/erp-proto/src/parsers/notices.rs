@@ -86,11 +86,12 @@ const NON_PUBLIC_SUFFIXES: &[&str] = &[
     "intranet",
     "lan",
     "home",
-    "home.arpa",
     "corp",
     "private",
-    "in-addr.arpa",
-    "ip6.arpa",
+    // The whole infrastructure TLD, not only its reverse-DNS and
+    // home-network subtrees (`in-addr.arpa`, `ip6.arpa`, `home.arpa`):
+    // no `.arpa` name is a public attachment host.
+    "arpa",
     "onion",
     "alt",
     // Reserved TLDs that resolve nowhere public (RFC 2606/6761);
@@ -105,6 +106,11 @@ const NON_PUBLIC_SUFFIXES: &[&str] = &[
     "localtest.me",
     "lvh.me",
     "traefik.me",
+    "vcap.me",
+    "lacolhost.com",
+    // The cloud metadata name: a public-looking host that resolves
+    // to the link-local metadata address, never an attachment host.
+    "metadata.google.com",
 ];
 
 /// True for a plain public https URL — the only attachment target safe
