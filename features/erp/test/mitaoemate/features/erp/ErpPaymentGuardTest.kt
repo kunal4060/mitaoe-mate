@@ -263,9 +263,59 @@ class ErpPaymentGuardTest {
             assertTrue(script.contains("payonline|payfees|proceedtopay"), script.take(40))
         }
         assertTrue(ErpScripts.PAGES.contains("payRoute(link.getAttribute('data-url'))"))
+        // The fee-office names and flat compounds live in every JS label copy
+        // too, not only natively: a "Generate Challan" button once passed the
+        // in-page click/submit checks and rendered its payment content in
+        // place, with no navigation for native code to judge (W8 review).
+        for (script in listOf(ErpScripts.ACTIVITY, ErpScripts.PAGES, wait)) {
+            assertTrue(script.contains("'challan'"), script.take(40))
+            assertTrue(script.contains("'echallan'"), script.take(40))
+            assertTrue(script.contains("'remittance'"), script.take(40))
+            assertTrue(script.contains("includes('netbanking')"), script.take(40))
+            assertTrue(script.contains("'neft'"), script.take(40))
+            assertTrue(script.contains("endsWith('pay')"), script.take(40))
+            assertTrue(script.contains("endsWith('upi')"), script.take(40))
+        }
         // A planted fake bridge claiming __mateBridge must not stop the real
         // one being installed over it.
         assertFalse(ErpScripts.BRIDGE.contains("__mateBridge) return"))
+    }
+
+    @Test
+    fun feeOfficeAndFlatCompoundTitlesAreBlockedToo() {
+        // Remittance/challan generation and net banking are how Indian ERPs
+        // label the payment page; a flat compound with a word glued in front
+        // ("pleasepaynow", "viapaytm") and a verb hidden by digits or an
+        // acronym ("Pay123", "UPIPay") are the same route. The scripts mirror
+        // this list (pinned above) — native alone left the in-page click open.
+        for (title in listOf(
+            "Generate Challan",
+            "Fee Challan",
+            "e-Challan",
+            "Remittance",
+            "Remit Fees",
+            "Net Banking",
+            "Internet Banking",
+            "NEFT Transfer",
+            "RTGS",
+            "IMPS",
+            "PleasePayNow",
+            "pleasepaynow",
+            "ViaPaytm",
+            "viapaytm",
+            "HostelFeePay",
+            "PayViaUPI",
+            "Pay123",
+            "123Pay",
+            "UPIPay",
+            "Pay2Fee",
+        )) {
+            assertTrue(isBlockedErpTitle(title), title)
+        }
+        // Information, not an action: these stay listed and clickable.
+        for (title in listOf("Payroll", "Fees Payable", "Paying Guest", "Display", "Company", "Fees Details")) {
+            assertFalse(isBlockedErpTitle(title), title)
+        }
     }
 
     @Test

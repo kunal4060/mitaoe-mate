@@ -292,10 +292,22 @@ internal fun PageContent.payload(): Any? = when (this) {
     is PageContent.Exams -> data
     is PageContent.Grades -> data
     is PageContent.Profile -> data
-    // MITAOE ERP pages (fees read-only) on bridge cache rows —
-    // docs/DATA-LAYER-BRIDGE.md.
+    // MITAOE ERP pages on bridge cache rows (fees read-only) —
+    // docs/DATA-LAYER-BRIDGE.md. Every domain variant has an arm;
+    // else stays for a future variant this build has no screen for.
     is PageContent.Fees -> data
     is PageContent.Notices -> data
+    is PageContent.Dashboard -> data
+    is PageContent.ExamRegistration -> data
+    is PageContent.AdmitCard -> data
+    is PageContent.StudentDetail -> data
+    is PageContent.CourseRegistered -> data
+    is PageContent.OdRecords -> data
+    is PageContent.Placement -> data
+    is PageContent.Assignments -> data
+    is PageContent.Mentor -> data
+    is PageContent.Feedback -> data
+    is PageContent.GrievanceHistory -> data
     else -> null
 }
 

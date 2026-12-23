@@ -498,8 +498,12 @@ internal class ErpIosBrowser(
         }
     }
 
-    /** Opens sidebar page [url], showing a notice if ERP no longer exposes it. */
-    override fun openMenu(url: String) {
+    /**
+     * Opens sidebar page [url], showing a notice if ERP no longer exposes it. A stored
+     * recent's [url] is only the safe route, so [title] rides along and the script
+     * rebases it onto the current menu item by label + safe route.
+     */
+    override fun openMenu(url: String, title: String) {
         if (opening) {
             // The sync's Home load will not open this page: say so instead of
             // swallowing the tap (the search sheet has already closed).
@@ -513,13 +517,16 @@ internal class ErpIosBrowser(
         val pendingReopen = reopen
         reopen = null
         // A payment page is never opened, however it was asked for: search, a recent page
-        // recorded before the exclusion, or reopening. The script refuses it by title too.
-        if (paymentLikeMenuUrl(url)) {
+        // recorded before the exclusion, or reopening. The label is judged here too, and
+        // the script refuses it by title and route again in the page.
+        if (paymentLikeMenuUrl(url) || isBlockedErpTitle(title)) {
             cancelMenu()
             return paymentBlocked("openMenu")
         }
         val known = sidebar.orEmpty() + history + listOfNotNull(page, pendingReopen)
-        if (known.any { it.url == url && isBlockedPage(it) }) {
+        // Same page by safe route counts: a payment item under its enc-carrying
+        // data-url blocks the innocent recent stored for it, and the reverse.
+        if (known.any { erpMenuUrlsSamePage(it.url, url) && isBlockedPage(it) }) {
             cancelMenu()
             return paymentBlocked("openMenu")
         }
@@ -537,7 +544,7 @@ internal class ErpIosBrowser(
         val request = "${++menuSequence}"
         menuRequest = request
         menuTarget = url
-        web.evaluateJavaScript(ErpScripts.waitForMenu(url, request), null)
+        web.evaluateJavaScript(ErpScripts.waitForMenu(url, request, title.take(200)), null)
         later(11_000) { if (view == web && menuRequest == request) menuFailed() }
     }
 
@@ -640,7 +647,7 @@ internal class ErpIosBrowser(
             home()
         } else {
             restoring = target.url
-            openMenu(target.url)
+            openMenu(target.url, target.title)
         }
         stepBack()
         return true
@@ -652,11 +659,13 @@ internal class ErpIosBrowser(
         // reopen, so neither can yank the student to a page they have
         // already moved on from. This runs before the early returns below.
         if (menuTarget != null) {
-            if (url != menuTarget) cancelMenuObserver()
+            // A rebased recent lands on the enc-carrying data-url, not the
+            // safe route asked for: that click is this wait succeeding.
+            if (!erpMenuUrlsSamePage(url, menuTarget.orEmpty())) cancelMenuObserver()
             menuRequest = null
             menuTarget = null
         }
-        if (reopen != null && reopen?.url != url) reopen = null
+        if (reopen != null && !erpMenuUrlsSamePage(reopen?.url.orEmpty(), url)) reopen = null
         if (isErpDownloadMenuUrl(url)) return
         // Menu urls are ERP-relative ('' is Home). An absolute off-ERP,
         // protocol-relative, backslash/control-carrying or non-web url is not
@@ -667,8 +676,14 @@ internal class ErpIosBrowser(
         // recents — so it can never be stepped back to, reopened or offered again. The click
         // is refused in the page first; this is the native refusal if one slips through.
         val sidebarTitle = sidebar?.firstOrNull { it.url == url }?.title.orEmpty()
+        // A sidebar payment item sharing this page's safe route blocks it too:
+        // the enc spelling differs across sessions, the page does not.
+        val sidebarBlocked = sidebar.orEmpty().any {
+            erpMenuUrlsSamePage(it.url, url) && isBlockedPage(it)
+        }
         if (url.isNotEmpty() &&
-            (isBlockedErpTitle(title) || isBlockedErpTitle(sidebarTitle) || paymentLikeMenuUrl(url))
+            (isBlockedErpTitle(title) || isBlockedErpTitle(sidebarTitle) ||
+                sidebarBlocked || paymentLikeMenuUrl(url))
         ) {
             purgeBlockedPages()
             // The payment content may already be on screen (loaded in place):
@@ -681,12 +696,19 @@ internal class ErpIosBrowser(
         purgeBlockedPages()
         val restored = restoring
         restoring = null
-        if (restored != null && restored == url) return
-        val visit = ErpPage(url, title.take(200).ifEmpty { "ERP" }, sidebar?.firstOrNull { it.url == url }?.section.orEmpty().take(200))
+        if (restored != null && erpMenuUrlsSamePage(restored, url)) return
+        val visit = ErpPage(
+            url,
+            title.take(200).ifEmpty { "ERP" },
+            (sidebar?.firstOrNull { it.url == url }
+                ?: sidebar?.let { resolveErpMenuPage(ErpPage(url, title), it) })
+                ?.section.orEmpty().take(200),
+        )
         when {
             // Home is the root; nothing before it is worth returning to.
             url.isEmpty() -> history.clear().also { history += visit }
-            history.lastOrNull()?.url == url -> history[history.lastIndex] = visit
+            history.lastOrNull()?.let { erpMenuUrlsSamePage(it.url, url) } == true ->
+                history[history.lastIndex] = visit
             else -> {
                 history += visit
                 // Cap the chain without evicting the Home root at index 0:
@@ -700,7 +722,7 @@ internal class ErpIosBrowser(
         stepBack()
         innerAtTop = true
         if (url.isNotEmpty()) onVisit(visit)
-        Log.info(ERP_LOG_SRC, "page", flow, mapOf("menu" to erpUrlPath(url), "depth" to history.size.toString()))
+        Log.info(ERP_LOG_SRC, "page", flow, mapOf("menu" to visit.title, "depth" to history.size.toString()))
     }
 
     private fun handle(name: String, args: List<*>) {
@@ -820,8 +842,8 @@ internal class ErpIosBrowser(
             target == null -> {}
             isBlockedPage(target) -> paymentBlocked("reopen")
             else -> {
-                Log.info(ERP_LOG_SRC, "reopen page", flow, mapOf("menu" to erpUrlPath(target.url)))
-                openMenu(target.url)
+                Log.info(ERP_LOG_SRC, "reopen page", flow, mapOf("menu" to target.title.take(200)))
+                openMenu(target.url, target.title)
             }
         }
     }
@@ -835,12 +857,11 @@ internal class ErpIosBrowser(
         val url = web.URL?.takeIf(::isErp) ?: return
         blockedRecoveryUrl = null
         IosCookiePort.syncFromWebView(url.absoluteString.orEmpty())
-        val path = url.path.orEmpty()
         if (isLogin(url)) {
-            Log.info(ERP_LOG_SRC, "login page", flow, mapOf("path" to path))
+            Log.info(ERP_LOG_SRC, "login page", flow, mapOf("route" to erpLogRoute(url.absoluteString.orEmpty())))
             return onLoginPage()
         }
-        Log.info(ERP_LOG_SRC, "page loaded", flow, mapOf("path" to path, "ms" to ((nanoTime() - pageStart) / 1_000_000).toString()))
+        Log.info(ERP_LOG_SRC, "page loaded", flow, mapOf("route" to erpLogRoute(url.absoluteString.orEmpty()), "ms" to ((nanoTime() - pageStart) / 1_000_000).toString()))
         // The header's height is known only now.
         web.evaluateJavaScript(ErpScripts.preferences(dark, compact, desktop), null)
         whenSignedIn(stale = { reopen = null }) {
@@ -1004,7 +1025,7 @@ internal class ErpIosBrowser(
     private fun checkStatus(answer: WKNavigationResponse) {
         val status = (answer.response as? NSHTTPURLResponse)?.statusCode ?: return
         if (status < 400) return
-        Log.warn(ERP_LOG_SRC, "http error", flow, mapOf("path" to answer.response.URL?.path.orEmpty(), "status" to status.toString(), "main" to answer.forMainFrame.toString()))
+        Log.warn(ERP_LOG_SRC, "http error", flow, mapOf("route" to erpLogRoute(answer.response.URL?.absoluteString.orEmpty()), "status" to status.toString(), "main" to answer.forMainFrame.toString()))
         if (answer.forMainFrame) error = erpHttpErrorMessage(status.toInt())
     }
 

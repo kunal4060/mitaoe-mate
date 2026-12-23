@@ -28,6 +28,8 @@ fn secret_names_are_caught_and_plain_ones_kept() {
         "S-KEY-USER",
         "encData",
         "userEnc",
+        "enc",
+        "enc_data",
         "mpin",
         "fcm_token",
         "accessToken",
@@ -89,6 +91,7 @@ fn secret_names_are_caught_and_plain_ones_kept() {
         "panel",
         "outcome",
         "ms",
+        "encoding",
     ] {
         assert!(!secret_name(name), "{name} redacted");
     }
@@ -475,6 +478,77 @@ fn scrub_text_keeps_ordinary_diagnostics() {
     let scrubbed = scrub_text("कुणाल password=hunter2 ₹");
     assert!(!scrubbed.contains("hunter2"), "{scrubbed}");
     assert!(scrubbed.contains('₹'), "{scrubbed}");
+}
+
+#[test]
+fn scrub_text_redacts_short_enc_path_segment_and_keeps_route() {
+    // The ERP browser log shape: the full path, whose first segment is
+    // session-encrypted material of unproven length/charset. A short
+    // letter+digit segment, and even a single-case word-shaped one,
+    // must not reach the shareable log; the route after it stays.
+    for (input, expected) in [
+        (
+            "page menu=/x7k2p9/student-complete-detail depth=2",
+            "page menu=/[redacted]/student-complete-detail depth=2",
+        ),
+        (
+            "page menu=/abcdef/home depth=1",
+            "page menu=/[redacted]/home depth=1",
+        ),
+        (
+            "page menu=/qzxvbn/attendance depth=1",
+            "page menu=/[redacted]/attendance depth=1",
+        ),
+        (
+            "GET https://erp.example/x7k2p9/home 200",
+            "GET https://erp.example/[redacted]/home 200",
+        ),
+        (
+            "redirect //erp.example/x7k2p9/home",
+            "redirect //erp.example/[redacted]/home",
+        ),
+        // No leading slash: a path in value position, and an enc-shaped
+        // segment in prose, follow the same rule.
+        ("menu=abcdef/home", "menu=[redacted]/home"),
+        ("abcdef/home", "[redacted]/home"),
+        ("12ab/home", "[redacted]/home"),
+        ("redirect x7k2p9/home", "redirect [redacted]/home"),
+        // An enc-shaped segment after the known root goes too, and a
+        // bare path's query is dropped like a URL's.
+        (
+            "path=/erp/x7k2p9abc/attendance",
+            "path=/erp/[redacted]/attendance",
+        ),
+        ("path=/x7k2p9/home?enc=zzz", "path=/[redacted]/home"),
+        ("path=/erp/home?next=abcdef", "path=/erp/home"),
+        ("12ab/home?next=abcdef", "[redacted]/home"),
+    ] {
+        assert_eq!(scrub_text(input), expected, "{input}");
+    }
+    // The same line through the field choke point the log sites use.
+    let mut fields = Map::new();
+    fields.insert("menu".into(), "/x7k2p9/student-complete-detail".into());
+    let (sink, line) = format_line("info", "ui.erp", "page", fields);
+    assert_eq!(line["menu"], "/[redacted]/student-complete-detail");
+    assert!(!sink.contains("x7k2p9"), "{sink}");
+}
+
+#[test]
+fn scrub_text_keeps_menu_label_and_known_route() {
+    for input in [
+        // A normal menu label is prose, not a path.
+        "menu=Student Complete Detail",
+        "menu=Attendance Details",
+        // The ERP's known pre-login root and the route names after it.
+        "page menu=/erp/student-complete-detail depth=2",
+        "path=/erp/login",
+        "path=/erp/attendance",
+        "GET https://erp.example/erp/attendance 200",
+        // Slash prose and dates are not path-like values.
+        "and/or src/obs.rs exam on 2026/12/21",
+    ] {
+        assert_eq!(scrub_text(input), input);
+    }
 }
 
 #[test]

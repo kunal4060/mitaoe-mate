@@ -6,6 +6,12 @@
 //! in-memory state moves, a no-op mutation persists nothing (unless the file on disk is
 //! stale), and demo preview — pure RAM — neither mutates nor reads back any of these
 //! files: the real student's library is not the preview's to show.
+//! The whole `docs/` folder is the signed-in student's (index,
+//! downloads bookkeeping, pending downloads): sign-out and account
+//! switch delete it via [`Core::docs_teardown`], in-memory state
+//! included, so the next student never inherits the library list.
+//! The downloaded files themselves live in the student's chosen
+//! SAF folder (Kotlin's side) and are not deleted here.
 
 use std::collections::HashMap;
 use std::sync::{MutexGuard, PoisonError};
@@ -310,6 +316,54 @@ impl Core {
     }
 
     /// Every document in the Docs index, in saved order.
+    /// Sign-out / account-switch teardown of the Docs library:
+    /// the whole `docs/` folder (index, downloads, pending)
+    /// deleted and verified gone, in-memory state reset, shell
+    /// list emptied. Best-effort like the ERP cache teardown
+    /// beside it - sign-out must finish - but a survivor is
+    /// logged loud, never reported as success. Never during demo
+    /// preview: its promise is that the real student's disk files
+    /// stay untouched.
+    pub(crate) fn docs_teardown(&self) {
+        if self.is_demo_preview() {
+            return;
+        }
+        let _write = self.shared.docs_write();
+        // Re-checked under the lock, as in `erp_cache_teardown`.
+        if self.is_demo_preview() {
+            return;
+        }
+        let dir = self.at("docs");
+        match self.shared.fs.remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                // A plain file/symlink where the folder should be
+                // (tampered/restored data): removing it is the
+                // same teardown; the exists check below decides.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the exists postcondition below reports any survivor"
+                )]
+                let _ = self.shared.fs.remove_file(&dir);
+                if self.shared.fs.exists(&dir) {
+                    warn!(%error, "docs library not removed on sign-out");
+                }
+            }
+        }
+        if self.shared.fs.exists(&dir) {
+            warn!("docs library still present after teardown");
+        }
+        *self.shared.docs() = State::default();
+        self.events.shell.set_docs(Vec::new());
+    }
+
+    /// Whether any Docs library state is on disk, for the
+    /// orphan-teardown check when no saved username survives.
+    pub(crate) fn docs_exists(&self) -> bool {
+        self.shared.fs.exists(&self.at("docs"))
+    }
+
     pub fn docs(&self, flow: String) -> Vec<Doc> {
         traced_sync("docs", &flow, || Ok(self.current_docs())).unwrap_or_default()
     }

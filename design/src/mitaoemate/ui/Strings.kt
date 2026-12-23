@@ -49,12 +49,27 @@ data class AppStrings(
     val erp: String,
     val wrapped: String,
     val inspector: String,
+    val dashboard: String,
+    val assignments: String,
+    val admitCard: String,
+    val examRegistration: String,
+    val registeredCourses: String,
+    val od: String,
+    val fees: String,
+    val placement: String,
+    val notices: String,
+    val studentDetail: String,
+    val mentor: String,
+    val feedback: String,
+    val grievance: String,
+    val applyAndSubmit: String,
     val editTabs: String,
     val inTheBar: String,
     val classesGroup: String,
     val examsGroup: String,
     val campusGroup: String,
     val toolsGroup: String,
+    val supportGroup: String,
     val appGroup: String,
     val back: String,
     val close: String,
@@ -92,10 +107,6 @@ data class AppStrings(
     val hidePassword: String,
     val signIn: String,
     val signingIn: String,
-    // Demo-only build: loginSubtitle/loginDisclaimer/troubleSigningIn carry the
-    // demo-truthful copy (same as the *Demo fields) until real ERP login lands;
-    // they must not promise sign-in, sealing or captcha behaviour not yet built.
-    val loginSubtitle: String,
     val loginSubtitlePaused: String,
     val enterUsername: String,
     val enterPassword: String,
@@ -108,7 +119,6 @@ data class AppStrings(
     val couldntCheck: String,
     val couldntOpenDemo: String,
     val tryAgainMoment: String,
-    val loginDisclaimer: String,
     val chooseSemester: String,
     val chooseSemesterBody: String,
     val demoSampleLabel: String,
@@ -130,6 +140,11 @@ data class AppStrings(
     val refreshAllSubtitle: String,
     val whatsNewCredits: String,
     val versionWhatsNew: String,
+    // Real ERP login copy (manual captcha; auto-captcha is uncalibrated and
+    // not promised) lives with the login feature. The *Demo fields below are
+    // demo-only copy, shown only when the real-login build gate is closed,
+    // so their "login coming soon / never asks for your password" wording
+    // stays truthful by gating; never show them in a gate-open build.
     val loginSubtitleDemo: String,
     val loginDisclaimerDemo: String,
     val needRealErpData: String,
@@ -153,6 +168,20 @@ data class AppStrings(
         "erp" -> erp
         "wrapped" -> wrapped
         "inspector" -> inspector
+        "dashboard" -> dashboard
+        "assignments" -> assignments
+        "admit-card" -> admitCard
+        "exam-registration" -> examRegistration
+        "course-registered" -> registeredCourses
+        "od" -> od
+        "fees" -> fees
+        "placement" -> placement
+        "notices" -> notices
+        "student-detail" -> studentDetail
+        "mentor" -> mentor
+        "feedback" -> feedback
+        "grievance" -> grievance
+        "write" -> applyAndSubmit
         else -> null
     }
 
@@ -161,6 +190,7 @@ data class AppStrings(
         "Exams and results" -> examsGroup
         "Campus" -> campusGroup
         "Tools" -> toolsGroup
+        "Support" -> supportGroup
         "App" -> appGroup
         else -> englishTitle
     }
@@ -213,12 +243,27 @@ private val EnglishStrings = AppStrings(
     erp = "ERP",
     wrapped = "Wrapped",
     inspector = "Inspector",
+    dashboard = "Dashboard",
+    assignments = "Assignments",
+    admitCard = "Admit card",
+    examRegistration = "Exam registration",
+    registeredCourses = "Registered courses",
+    od = "OD",
+    fees = "Fees",
+    placement = "Placement",
+    notices = "Notices",
+    studentDetail = "Student detail",
+    mentor = "Mentor",
+    feedback = "Feedback",
+    grievance = "Grievance",
+    applyAndSubmit = "Apply & submit",
     editTabs = "Edit tabs",
     inTheBar = "in the bar",
     classesGroup = "Classes",
     examsGroup = "Exams and results",
     campusGroup = "Campus",
     toolsGroup = "Tools",
+    supportGroup = "Support",
     appGroup = "App",
     back = "Back",
     close = "Close",
@@ -256,7 +301,6 @@ private val EnglishStrings = AppStrings(
     hidePassword = "Hide password",
     signIn = "Sign in",
     signingIn = "Signing in…",
-    loginSubtitle = "Your timetable, attendance and marks from the MITAOE ERP, on your phone. ERP login is coming soon — explore the demo meanwhile.",
     loginSubtitlePaused = "Your timetable, attendance and marks from the MITAOE ERP, on your phone.",
     enterUsername = "Enter your ERP username",
     enterPassword = "Enter your ERP password",
@@ -269,7 +313,6 @@ private val EnglishStrings = AppStrings(
     couldntCheck = "Couldn't check right now",
     couldntOpenDemo = "Couldn't open demo",
     tryAgainMoment = "Try again in a moment.",
-    loginDisclaimer = "Unofficial app: MITAOE Mate is not affiliated with MITAOE or MasterSoft.\n\nERP login coming soon — demo only in this build. This build never asks for your MITAOE ERP username or password, and it creates no ERP session. Please don't enter your ERP password anywhere in this app.\n\nThe demo opens sample data so you can look around. It is not your ERP account and shows none of your real timetable, attendance or marks.",
     chooseSemester = "Choose your semester",
     chooseSemesterBody = "The app shows this semester's timetable, attendance and marks. You can change it later in Settings.",
     demoSampleLabel = "Demo account · sample data",
@@ -315,12 +358,27 @@ private val HindiStrings = AppStrings(
     erp = "ERP",
     wrapped = "रैप्ड",
     inspector = "इंस्पेक्टर",
+    dashboard = "डैशबोर्ड",
+    assignments = "असाइनमेंट",
+    admitCard = "प्रवेश पत्र",
+    examRegistration = "परीक्षा पंजीकरण",
+    registeredCourses = "पंजीकृत पाठ्यक्रम",
+    od = "OD",
+    fees = "शुल्क",
+    placement = "प्लेसमेंट",
+    notices = "नोटिस",
+    studentDetail = "विद्यार्थी विवरण",
+    mentor = "मार्गदर्शक",
+    feedback = "प्रतिक्रिया",
+    grievance = "शिकायत",
+    applyAndSubmit = "आवेदन और जमा करें",
     editTabs = "टैब बदलें",
     inTheBar = "बार में है",
     classesGroup = "कक्षाएँ",
     examsGroup = "परीक्षाएँ और परिणाम",
     campusGroup = "कैंपस",
     toolsGroup = "टूल्स",
+    supportGroup = "सहायता",
     appGroup = "ऐप",
     back = "वापस",
     close = "बंद करें",
@@ -358,7 +416,6 @@ private val HindiStrings = AppStrings(
     hidePassword = "पासवर्ड छिपाएँ",
     signIn = "साइन इन करें",
     signingIn = "साइन इन हो रहा है…",
-    loginSubtitle = "MITAOE ERP से आपकी समय-सारणी, उपस्थिति और अंक, आपके फ़ोन पर। ERP लॉगिन जल्द आ रहा है — तब तक डेमो देखें।",
     loginSubtitlePaused = "MITAOE ERP से आपकी समय-सारणी, उपस्थिति और अंक, आपके फ़ोन पर।",
     enterUsername = "अपना ERP यूज़रनेम डालें",
     enterPassword = "अपना ERP पासवर्ड डालें",
@@ -371,7 +428,6 @@ private val HindiStrings = AppStrings(
     couldntCheck = "अभी जाँच नहीं हो पाई",
     couldntOpenDemo = "डेमो नहीं खुल पाया",
     tryAgainMoment = "थोड़ी देर में फिर कोशिश करें।",
-    loginDisclaimer = "अनौपचारिक ऐप: MITAOE Mate का MITAOE या MasterSoft से कोई संबंध नहीं है।\n\nERP लॉगिन जल्द आ रहा है — इस बिल्ड में केवल डेमो है। यह बिल्ड आपका MITAOE ERP यूज़रनेम या पासवर्ड कभी नहीं माँगता, और कोई ERP सत्र नहीं बनाता। कृपया इस ऐप में कहीं भी अपना ERP पासवर्ड न डालें।\n\nडेमो नमूना डेटा खोलता है ताकि आप देख सकें। वह आपका ERP खाता नहीं है और आपकी असली समय-सारणी, उपस्थिति या अंक नहीं दिखाता।",
     chooseSemester = "अपना सेमेस्टर चुनें",
     chooseSemesterBody = "ऐप इस सेमेस्टर की समय-सारणी, उपस्थिति और अंक दिखाता है। आप बाद में सेटिंग्स में इसे बदल सकते हैं।",
     demoSampleLabel = "डेमो खाता · नमूना डेटा",
@@ -417,12 +473,27 @@ private val MarathiStrings = AppStrings(
     erp = "ERP",
     wrapped = "रॅप्ड",
     inspector = "इन्स्पेक्टर",
+    dashboard = "डॅशबोर्ड",
+    assignments = "असाइनमेंट्स",
+    admitCard = "प्रवेशपत्र",
+    examRegistration = "परीक्षा नोंदणी",
+    registeredCourses = "नोंदणीकृत अभ्यासक्रम",
+    od = "OD",
+    fees = "शुल्क",
+    placement = "प्लेसमेंट",
+    notices = "नोटीस",
+    studentDetail = "विद्यार्थी माहिती",
+    mentor = "मार्गदर्शक",
+    feedback = "अभिप्राय",
+    grievance = "तक्रार",
+    applyAndSubmit = "अर्ज आणि सबमिट करा",
     editTabs = "टॅब बदला",
     inTheBar = "बारमध्ये आहे",
     classesGroup = "वर्ग",
     examsGroup = "परीक्षा आणि निकाल",
     campusGroup = "कॅम्पस",
     toolsGroup = "टूल्स",
+    supportGroup = "मदत",
     appGroup = "अ‍ॅप",
     back = "मागे",
     close = "बंद करा",
@@ -460,7 +531,6 @@ private val MarathiStrings = AppStrings(
     hidePassword = "पासवर्ड लपवा",
     signIn = "साइन इन करा",
     signingIn = "साइन इन होत आहे…",
-    loginSubtitle = "MITAOE ERP मधील तुमचे वेळापत्रक, हजेरी आणि गुण, तुमच्या फोनवर. ERP लॉगिन लवकरच येत आहे — तोपर्यंत डेमो पहा.",
     loginSubtitlePaused = "MITAOE ERP मधील तुमचे वेळापत्रक, हजेरी आणि गुण, तुमच्या फोनवर.",
     enterUsername = "तुमचे ERP युजरनेम टाका",
     enterPassword = "तुमचा ERP पासवर्ड टाका",
@@ -473,7 +543,6 @@ private val MarathiStrings = AppStrings(
     couldntCheck = "आत्ता तपासता आले नाही",
     couldntOpenDemo = "डेमो उघडता आला नाही",
     tryAgainMoment = "थोड्या वेळाने पुन्हा प्रयत्न करा.",
-    loginDisclaimer = "अनधिकृत अ‍ॅप: MITAOE Mate चा MITAOE किंवा MasterSoft शी कोणताही संबंध नाही.\n\nERP लॉगिन लवकरच येत आहे — या बिल्डमध्ये फक्त डेमो आहे. हे बिल्ड तुमचे MITAOE ERP युजरनेम किंवा पासवर्ड कधीही मागत नाही, आणि कोणतेही ERP सत्र बनवत नाही. कृपया या अ‍ॅपमध्ये कुठेही तुमचा ERP पासवर्ड टाकू नका.\n\nडेमो नमुना डेटा उघडतो जेणेकरून तुम्ही पाहू शकता. ते तुमचे ERP खाते नाही आणि तुमचे खरे वेळापत्रक, हजेरी किंवा गुण दाखवत नाही.",
     chooseSemester = "तुमचा सेमिस्टर निवडा",
     chooseSemesterBody = "अ‍ॅप या सेमिस्टरचे वेळापत्रक, हजेरी आणि गुण दाखवतो. तुम्ही नंतर सेटिंग्जमध्ये ते बदलू शकता.",
     demoSampleLabel = "डेमो खाते · नमुना डेटा",

@@ -178,6 +178,128 @@ pub fn resolve_anchor<'a>(
     }
 }
 
+/// Discover one parent-table row's popup href by its course-code
+/// link text — the verified popup entry point (22 Dec 2026 real
+/// check: Attendance Details' first cell and Internal Marks'
+/// `Show` cell are links whose text is the course code).
+///
+/// Only a *navigable* href is returned, resolved on-pin against
+/// `page_url`. Everything else is an honest refusal, never a
+/// guess and never a request:
+/// - no anchor labelled with the course code → layout drift
+///   (the row is not on this page; the code is not echoed);
+/// - the row link is `javascript:__doPostBack(...)`, a bare `#`
+///   fragment, empty, or href-less → [`ErpError::ReconPending`]:
+///   the popup is script/postback-driven and its mechanics are
+///   captured at a sitting, not invented here;
+/// - the same code links to two different targets (e.g. Theory
+///   and Practical rows sharing a code), or to a navigable href
+///   *and* a postback → layout drift: `course_code` alone cannot
+///   disambiguate, and first-one-wins could open the wrong popup;
+/// - an off-pin href → layout drift, never followed.
+///
+/// Duplicate anchors to the *same* href (responsive re-render)
+/// are one target. A course code that is itself an excluded
+/// payment label refuses by type, like every other label here.
+///
+/// The returned href is session-scoped: in-memory only, never
+/// persisted or logged (it is absent from every error above).
+pub fn discover_row_href(
+    page: &str,
+    html: &str,
+    page_url: &str,
+    origin: &Origin,
+    course_code: &str,
+) -> Result<String, ErpError> {
+    if is_excluded_menu_label("", course_code) || is_menu_heading(course_code) {
+        return Err(ErpError::ConfigurationError(
+            "row label is excluded and never navigated".to_string(),
+        ));
+    }
+    let wanted = normalise_label(course_code);
+    if wanted.is_empty() {
+        return Err(ErpError::InvalidArgument(
+            "missing required argument: course_code".to_string(),
+        ));
+    }
+    // Raw anchors, hrefs unfiltered: `discover_anchors` drops
+    // `javascript:`/`#` hrefs, but here their *presence* is the
+    // signal that the popup is postback-driven (ReconPending),
+    // which must not read as "row not found" (drift).
+    let mut events = scan(html);
+    close_nested_anchors(&mut events);
+    events.push(Event::EndTag {
+        name: "a".to_string(),
+    });
+    let mut matches: Vec<Option<String>> = Vec::new(); // raw hrefs
+    let mut current: Option<(Option<String>, String)> = None;
+    for event in &events {
+        match event {
+            Event::StartTag { name, .. } if name == "a" => {
+                current = Some((event.attr("href").map(str::to_string), String::new()));
+            }
+            Event::EndTag { name } if name == "a" => {
+                if let Some((href, raw_label)) = current.take()
+                    && normalise_label(&raw_label) == wanted
+                {
+                    matches.push(href);
+                }
+            }
+            Event::Text(text) => {
+                if let Some((_, label)) = current.as_mut() {
+                    label.push_str(text);
+                    label.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+    if matches.is_empty() {
+        return Err(ErpError::layout(
+            page,
+            "course-code row link not found on the parent page",
+        ));
+    }
+    let mut navigable: Option<String> = None;
+    let mut script_driven = false;
+    for raw in &matches {
+        let href = raw.as_deref().map(str::trim).unwrap_or_default();
+        if href.is_empty()
+            || href.starts_with('#')
+            || href
+                .get(.."javascript:".len())
+                .is_some_and(|head| head.eq_ignore_ascii_case("javascript:"))
+        {
+            script_driven = true;
+            continue;
+        }
+        let Some(resolved) = origin.resolve(page_url, href) else {
+            return Err(ErpError::layout(
+                page,
+                "course-code row link leaves the ERP origin; not followed",
+            ));
+        };
+        match &navigable {
+            None => navigable = Some(resolved),
+            Some(existing) if *existing == resolved => {}
+            Some(_) => {
+                return Err(ErpError::layout(
+                    page,
+                    "course-code row link is ambiguous on the parent page",
+                ));
+            }
+        }
+    }
+    match (navigable, script_driven) {
+        (Some(href), false) => Ok(href),
+        (Some(_), true) => Err(ErpError::layout(
+            page,
+            "course-code row link is ambiguous on the parent page",
+        )),
+        (None, _) => Err(ErpError::ReconPending(page.to_string())),
+    }
+}
+
 /// This session's label → href map. In-memory only; see module
 /// docs. Keys are `(normalised section, normalised subsection,
 /// normalised label)` — the full real menu path; a section-less
@@ -431,6 +553,26 @@ impl MenuMap {
             .contains_key(&(String::new(), String::new(), label_key))
     }
 
+    /// Distinct discovered labels that are known menu *items*
+    /// ([`MENU_SECTIONS`], tabs excluded). The session layer
+    /// refreshes its menu map from a fetched page only when this
+    /// is at least 2: a tab page's course-code row links (or a
+    /// receipt link) are anchors too, and counting raw anchors
+    /// would let the first tab fetch replace the real menu with
+    /// course codes, killing every later label resolution.
+    pub fn menu_item_label_count(&self) -> usize {
+        let known: HashSet<String> = MENU_SECTIONS
+            .iter()
+            .flat_map(|(_, _, items)| items.iter().map(|item| normalise_label(item)))
+            .collect();
+        self.labels
+            .iter()
+            .map(|(_, _, label)| normalise_label(label))
+            .filter(|label| known.contains(label))
+            .collect::<HashSet<_>>()
+            .len()
+    }
+
     /// True when this page carries the signed-in menu: at least two
     /// known menu/tab labels among its anchors. One stray label
     /// (a footer link, a help page mentioning "ADMIT CARD") is not
@@ -558,6 +700,16 @@ mod tests {
         // Exactly the 8 navigable items entered; payment items and
         // headings did not.
         assert_eq!(map.len(), 8, "{:?}", map.labels());
+        assert_eq!(map.menu_item_label_count(), 8);
+        // A tab page's course-code row links are anchors, not a
+        // menu: the refresh guard must read them as zero.
+        let tab = MenuMap::discover(
+            "<a href='/enc/a'>2310212T</a><a href='/enc/b'>2310218T</a>\
+             <a href='/enc/c'>Attendance Details</a>",
+            PAGE,
+            &origin,
+        );
+        assert_eq!(tab.menu_item_label_count(), 0);
         assert!(
             map.labels()
                 .iter()
@@ -653,6 +805,78 @@ mod tests {
             &origin,
         );
         assert!(resolve_anchor(&same, "Examination", "ADMIT CARD").is_ok());
+    }
+
+    #[test]
+    fn row_href_discovery_navigable_only_honest_refusals() {
+        let origin = Origin::erp();
+        let page = "attendance_history";
+        // Verified shape: course-code link cell among other rows.
+        let html = "<table><tr><td><a href='/enc-session/hist-a'>2310212T</a></td></tr>\
+                    <tr><td><a href='/enc-session/hist-b'>2310218T</a></td></tr></table>";
+        assert_eq!(
+            discover_row_href(page, html, PAGE, &origin, "2310212T").expect("row href"),
+            "https://mitaoe.mastersofterp.in/enc-session/hist-a"
+        );
+        // Duplicate anchors to the same target are one target.
+        let dup = format!("{html}<a href='/enc-session/hist-a'>2310212T</a>");
+        assert!(discover_row_href(page, &dup, PAGE, &origin, "2310212T").is_ok());
+        // Row absent: drift, and the code is not echoed.
+        let error =
+            discover_row_href(page, html, PAGE, &origin, "9999999T").expect_err("missing row");
+        assert!(matches!(error, ErpError::UnrecognisedLayout { .. }));
+        assert!(!format!("{error}").contains("9999999T"), "{error}");
+        // ASP.NET postback / fragment / href-less row links:
+        // honest ReconPending, never a guessed POST.
+        for row in [
+            "<a href=\"javascript:__doPostBack('ctl00$lnkccode','')\">2310212T</a>",
+            "<a href=\"#\">2310212T</a>",
+            "<a>2310212T</a>",
+            "<a href=\"\">2310212T</a>",
+        ] {
+            assert!(
+                matches!(
+                    discover_row_href(page, row, PAGE, &origin, "2310212T"),
+                    Err(ErpError::ReconPending(_))
+                ),
+                "{row} must refuse as ReconPending"
+            );
+        }
+        // Same code, two targets (Theory/Practical rows) or a
+        // navigable + postback mix: ambiguous, never first-wins.
+        for rows in [
+            "<a href='/enc/a'>2310212T</a><a href='/enc/b'>2310212T</a>",
+            "<a href='/enc/a'>2310212T</a><a href=\"javascript:__doPostBack('x','')\">2310212T</a>",
+        ] {
+            assert!(
+                matches!(
+                    discover_row_href(page, rows, PAGE, &origin, "2310212T"),
+                    Err(ErpError::UnrecognisedLayout { .. })
+                ),
+                "{rows} must refuse as ambiguous"
+            );
+        }
+        // Off-pin row href: never followed, href not echoed.
+        let error = discover_row_href(
+            page,
+            "<a href='https://evil.example/enc-secret'>2310212T</a>",
+            PAGE,
+            &origin,
+            "2310212T",
+        )
+        .expect_err("off-pin row");
+        assert!(matches!(error, ErpError::UnrecognisedLayout { .. }));
+        assert!(!format!("{error}").contains("enc-secret"), "{error}");
+        // Payment labels refuse by type even as a "course code".
+        for label in ["Online Payment", "Pay Now", "Apply for Exam Fees"] {
+            assert!(
+                matches!(
+                    discover_row_href(page, html, PAGE, &origin, label),
+                    Err(ErpError::ConfigurationError(_))
+                ),
+                "{label} must refuse"
+            );
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@ import mitaoemate.core.SettingChange
 import mitaoemate.data.AppScope
 import mitaoemate.data.AppStore
 import mitaoemate.data.demo
+import mitaoemate.data.username
 import mitaoemate.data.Settings
 import mitaoemate.observability.Log
 import mitaoemate.platform.AtomicFlag
@@ -15,6 +16,7 @@ import mitaoemate.ui.GroupItem
 import mitaoemate.ui.INBOX
 import mitaoemate.ui.ListGroup
 import mitaoemate.ui.LocalNav
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.MORE
 import mitaoemate.ui.Page
 import mitaoemate.ui.Route
@@ -51,6 +53,7 @@ import mitaoemate.ui.heroCookie
 import mitaoemate.ui.system.BadgeRole
 import mitaoemate.ui.system.SurfaceRole
 import mitaoemate.ui.appStrings
+import mitaoemate.ui.rememberNow
 import mitaoemate.ui.tappable
 
 private const val COLUMNS = 3
@@ -59,9 +62,20 @@ private const val COLUMNS = 3
 @Composable
 fun MoreScreen() {
     val strings = appStrings
+    // Ticks each minute so the Fetch-all row's final status ages in place
+    // ("Updated 1 page · 2 h ago") instead of reading as just-done all session.
+    val now by rememberNow()
     val nav = LocalNav.current
-    val tabs = navTabs
+    // rememberNavTabs, not the navTabs getter: the getter has no LocalUser
+    // slice, so More's pinned state could disagree with the bar's tabs
+    // during a sign-in/out transition.
+    val tabs = rememberNavTabs()
     val demo = AppStore.view.account.demo
+    // Identity slices too: available() judges both identities + standing,
+    // so the rows below must re-judge when either username changes under
+    // an unchanged standing.
+    val user = AppStore.view.account.username
+    val localUser = LocalUser.current
     val version = rememberAppVersion()
     val unseen = rememberUnseenChanges()
     val tileShape = AppTheme.design.surface.containerShape(SurfaceRole.Tile, ListItemDefaults.segmentedShapes(1, 3).shape)
@@ -117,7 +131,7 @@ fun MoreScreen() {
                             color = MaterialTheme.colorScheme.primary,
                         )
                         val shape = sectionShapes.getOrElse(index) { sectionShapes[0] }
-                        val rows = remember(group, demo) { group.filter { available(it) }.chunked(COLUMNS) }
+                        val rows = remember(group, demo, user, localUser) { group.filter { available(it, localUser) }.chunked(COLUMNS) }
                         Column(Modifier.clip(MaterialTheme.shapes.extraLarge), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                             rows.forEach { row ->
                                 Row(horizontalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
@@ -141,15 +155,16 @@ fun MoreScreen() {
                 ListGroup(strings.appGroup) {
                     InboxRow(unseen)
                     // Fetch all needs a real ERP session: shown only when FetchAll may
-                    // actually run (identity + standing), so the row never appears in a
+                    // actually run (either identity slice naming a real student, the
+                    // same judgement start() re-checks), so the row never appears in a
                     // transition state where tapping it would silently do nothing.
-                    if (FetchAll.canRun) {
+                    if (FetchAll.canRun(localUser)) {
                         GroupItem(
                             strings.refreshAll,
                             "more.fetch_all",
                             Lucide.CloudDownload,
-                            FetchAll.status ?: strings.refreshAllSubtitle,
-                            onClick = { FetchAll.start() },
+                            FetchAll.statusLabel(now) ?: strings.refreshAllSubtitle,
+                            onClick = { FetchAll.start(localUser) },
                             trailing = { if (FetchAll.running) LoadingIndicator(Modifier.size(30.dp)) },
                             on = FetchAll.running,
                             below = { if (FetchAll.running) LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp)) },

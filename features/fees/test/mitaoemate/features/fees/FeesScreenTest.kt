@@ -2,7 +2,9 @@ package mitaoemate.features.fees
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class FeesScreenTest {
     private fun row(
@@ -24,6 +26,16 @@ class FeesScreenTest {
         receiptNo = receiptNo,
         cancelled = cancelled,
     )
+
+    @Test
+    fun demoLabelIsFictionalHonestyWithoutClaimingErpSyncUnwired() {
+        // ERP sync is wired for real accounts; the demo label says
+        // only that these figures are fictional demo data. Fees
+        // stay read-only either way — no pay surface is added here.
+        assertTrue(DEMO_DATA_LABEL_TEXT.contains("fictional"))
+        assertTrue(DEMO_DATA_LABEL_TEXT.contains("not your ERP data"))
+        assertFalse(DEMO_DATA_LABEL_TEXT.contains("isn't wired"))
+    }
 
     @Test
     fun receiptLabelRendersPrintedNumberAndDateVerbatim() {

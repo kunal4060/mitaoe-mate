@@ -1,4 +1,4 @@
-# Settings hub, pages, appearance, tabs, sync, live updates and semester picker (demo-only build; no OTP/credential rows): depends on design (and through it core), never on another feature.
+# Settings hub, pages, appearance, tabs, sync, live updates and semester picker (no OTP/credential rows; ERP sign-in lives on the login screen): depends on design (and through it core), never on another feature.
 product:
   type: kmp/lib
   platforms: [android, iosArm64, iosSimulatorArm64]

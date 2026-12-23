@@ -10,12 +10,12 @@ import mitaoemate.data.AppStore
 import mitaoemate.data.Problem
 import mitaoemate.data.SemesterChoice
 import mitaoemate.data.Settings
-import mitaoemate.data.demo
 import mitaoemate.data.username
 import mitaoemate.observability.Log
 import mitaoemate.observability.flow
 import mitaoemate.ui.Chevron
 import mitaoemate.ui.GroupItem
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.SemesterSheet
 import mitaoemate.ui.shortSemesterName
 
@@ -47,9 +47,11 @@ fun SemesterSetting() {
         }
     }
     val list = SemesterChoice.semesters
-    // Demo by identity as well as standing (DEMO2026 can be named
-    // before the standing flips during sign-in).
-    val demo = AppStore.view.account.demo || account.equals("DEMO2026", ignoreCase = true)
+    // Shared demo judgement (AccountIdentity.kt). LocalUser is the extra
+    // identity: the saved account username is already judged inside, so
+    // passing `account` again only duplicated it and missed the shell
+    // naming DEMO2026 (or the real student) first; any real identity wins.
+    val demo = isDemoAccount(LocalUser.current)
     val hint = when {
         list == null -> when {
             SemesterChoice.loading -> "Loading…"

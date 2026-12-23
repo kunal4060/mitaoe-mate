@@ -28,6 +28,7 @@ import mitaoemate.platform.Platform
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Button
 import mitaoemate.ui.EmptyState
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.ProblemBanner
 import mitaoemate.ui.SemesterList
 import mitaoemate.ui.Space
@@ -42,6 +43,24 @@ private const val MITAOE_ERP_URL = "https://mitaoe.mastersofterp.in"
 private const val DEMO_USERNAME = "DEMO2026"
 
 /**
+ * Demo by guarded multi-identity, standing only when nobody is named:
+ * during sign-in the account can name DEMO2026 before its standing flips
+ * to Demo, and standing alone showed the sample semesters unlabelled,
+ * with an Open-ERP escape the demo account should not offer — while a
+ * real identity on a stale Demo standing must never be labelled demo.
+ * Both slices judge — the account [username] and the shell's [localUser]
+ * — trimmed and in any case, and any real identity in either wins over
+ * DEMO2026 in the other; a blank or missing identity names nobody, so
+ * the standing decides instead of a flat false.
+ */
+internal fun isDemoAccount(username: String?, standingDemo: Boolean, localUser: String? = null): Boolean {
+    val identities = listOf(username, localUser)
+        .mapNotNull { it?.trim()?.takeIf { name -> name.isNotEmpty() } }
+    return identities.none { !it.equals(DEMO_USERNAME, ignoreCase = true) } &&
+        (standingDemo || identities.any { it.equals(DEMO_USERNAME, ignoreCase = true) })
+}
+
+/**
  * The pick gate after sign-in. Every state has an exit (RED-TEAM-2 P0-5): an empty or
  * failed list shows why with Refresh / Open ERP / Sign out instead of an endless spinner
  * or a banner over a disabled Continue, the banner's dismiss really dismisses, and a
@@ -52,6 +71,7 @@ private const val DEMO_USERNAME = "DEMO2026"
 @Composable
 fun ChooseSemester() {
     val strings = appStrings
+    val loginCopy = loginStrings(strings.appLanguage)
     val scheme = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     // Keyed on the account: saveable state outlives this screen (rotation,
@@ -81,11 +101,7 @@ fun ChooseSemester() {
     // pickable semester, and duplicate row keys crash a lazy list.
     val items = SemesterChoice.semesters?.items.orEmpty().filter { it.id.isNotBlank() }.distinctBy { it.id }
     val problem = SemesterChoice.problem
-    // Demo by identity as well as standing (as AccountScreen judges it): during
-    // sign-in the account can name DEMO2026 before its standing flips to Demo,
-    // and standing alone showed the sample semesters unlabelled, with an
-    // Open-ERP escape the demo account should not offer.
-    val demo = AppStore.view.account.demo || account.equals(DEMO_USERNAME, ignoreCase = true)
+    val demo = isDemoAccount(account, AppStore.view.account.demo, LocalUser.current)
     val shownProblem = pickProblem ?: problem?.takeIf { it.flow != dismissedFlow }
 
     fun refresh(trigger: String) {
@@ -264,7 +280,7 @@ fun ChooseSemester() {
                             // A refused hand-off (no browser/app for it) must say
                             // so: ignoring the result left the escape tap dead.
                             if (!Platform.actions.openUrl(MITAOE_ERP_URL)) {
-                                showToast("Couldn't open the link", "No app on this phone can open it.", tone = ToastTone.Error)
+                                showToast(loginCopy.couldntOpenLink, loginCopy.noAppCanOpenLink, tone = ToastTone.Error)
                             }
                         },
                         Modifier.testTag("semester.choose.openErp"),

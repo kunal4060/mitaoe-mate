@@ -213,6 +213,18 @@ pub(crate) trait PageFetcher: Send + Sync {
         None
     }
 
+    /// One stale-only sweep of every due ERP bridge page through
+    /// the signed-in session (`Core::erp_refresh_all`): the
+    /// scheduler's production caller for the ERP sweep. Default
+    /// no-op for test fetchers; demo/signed-out cores answer
+    /// `Ok` having swept nothing.
+    fn erp_sweep_background(
+        self: Arc<Self>,
+        _flow: String,
+    ) -> BoxFuture<'static, Result<(), CoreError>> {
+        futures::future::ready(Ok(())).boxed()
+    }
+
     /// Fetches and saves the semester list in `flow`.
     fn fetch_semesters(
         self: Arc<Self>,
@@ -330,6 +342,27 @@ impl PageFetcher for Core {
         async move { Core::fetch_semesters(&self, flow).await.map(drop) }.boxed()
     }
 
+    fn erp_sweep_background(
+        self: Arc<Self>,
+        flow: String,
+    ) -> BoxFuture<'static, Result<(), CoreError>> {
+        async move {
+            // Background sweep is best-effort: a dead session (the
+            // common case before the student signs in again) or a
+            // failed sweep must not stop the stale sweep or report
+            // a background problem every cooldown. Manual refresh
+            // calls `erp_refresh_all` directly and sees the error.
+            match self.erp_refresh_all(flow, false).await {
+                Ok(_) => Ok(()),
+                Err(error) => {
+                    tracing::warn!(error = error.kind(), "background erp sweep skipped");
+                    Ok(())
+                }
+            }
+        }
+        .boxed()
+    }
+
     fn has_exam_on(&self, flow: &str, _semester: &str, day: i32) -> bool {
         // Clean record, stored current term only: a legacy semester
         // id names no bridge term, so it cannot select a schedule.
@@ -355,6 +388,17 @@ pub(crate) fn page_label(page: &PageId) -> &'static str {
         PageId::Profile => "profile",
         PageId::Fees => "fees",
         PageId::Notices => "notices",
+        PageId::Dashboard => "dashboard",
+        PageId::ExamRegistration => "exam registration",
+        PageId::AdmitCard => "admit card",
+        PageId::StudentDetail => "student detail",
+        PageId::CourseRegistered => "registered courses",
+        PageId::OdRecords => "OD records",
+        PageId::Placement => "placement",
+        PageId::Assignments => "assignments",
+        PageId::Mentor => "mentor",
+        PageId::Feedback => "feedback",
+        PageId::GrievanceHistory => "grievance history",
     }
 }
 

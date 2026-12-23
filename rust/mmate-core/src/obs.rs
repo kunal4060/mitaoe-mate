@@ -592,7 +592,7 @@ struct SpanData {
 }
 
 /// Field name parts whose text values never reach a log line.
-const SECRET_PARTS: [&str; 44] = [
+const SECRET_PARTS: [&str; 45] = [
     "cookie",
     "password",
     "passwd",
@@ -609,6 +609,9 @@ const SECRET_PARTS: [&str; 44] = [
     "phpsessid",
     "encdata",
     "userenc",
+    // The ERP's session-encrypted material rides under this bare name too
+    // (`?enc=…`, an `enc` field); part-exact, so `encoding` stays.
+    "enc",
     "mpin",
     "pin",
     "authorization",
@@ -809,6 +812,177 @@ fn secret_url_segment(segment: &str) -> bool {
     uuid || long_hex || long_mixed || digit_run || pan_shaped(segment)
 }
 
+/// A segment shaped like session-encrypted material rather than a route
+/// name: percent/base64 characters, a letter+digit or mixed-case mix, a
+/// hex run, a vowelless letter run, or a long single-case letter run.
+/// Plain route names (`student-complete-detail`, `captcha.png`, `tab`)
+/// match none of these. This only ever supplements the first-segment rule
+/// in [`path_segment_redacted`]: a short, single-case encrypted segment
+/// can look exactly like a route word, so shape alone cannot clear the
+/// segment the ERP puts its session material in.
+fn enc_shaped_segment(segment: &str) -> bool {
+    if segment.contains(['%', '+', '=']) {
+        return true;
+    }
+    let bytes = segment.as_bytes();
+    let digit = bytes.iter().any(u8::is_ascii_digit);
+    let upper = bytes.iter().any(u8::is_ascii_uppercase);
+    let lower = bytes.iter().any(u8::is_ascii_lowercase);
+    let alpha = upper || lower;
+    let all_alpha = !bytes.is_empty() && bytes.iter().all(u8::is_ascii_alphabetic);
+    (segment.len() >= 6 && digit && alpha)
+        || (segment.len() >= 6 && upper && lower)
+        || (segment.len() >= 8 && bytes.iter().all(u8::is_ascii_hexdigit))
+        || (segment.len() >= 5
+            && all_alpha
+            && !bytes.iter().any(|byte| {
+                matches!(
+                    byte.to_ascii_lowercase(),
+                    b'a' | b'e' | b'i' | b'o' | b'u' | b'y'
+                )
+            }))
+        || (segment.len() >= 16 && all_alpha)
+}
+
+/// Whether one path segment goes. The first segment of a path-like value
+/// always goes unless it is the ERP's known pre-login root: the browser
+/// log sites emit the full ERP path (`menu=/<enc>/student-complete-detail`),
+/// the encrypted segment's length and charset are unproven, and a short or
+/// single-case one passed every shape check into the shareable log. The
+/// route names after it stay, unless one is itself secret- or
+/// enc-shaped (a second piece of split encrypted material, a regno, …).
+fn path_segment_redacted(segment: &str, first: bool) -> bool {
+    if segment.is_empty() {
+        return false;
+    }
+    if first {
+        return !segment.eq_ignore_ascii_case("erp");
+    }
+    secret_url_segment(segment) || enc_shaped_segment(segment)
+}
+
+/// `path` with its segments judged by [`path_segment_redacted`], slashes
+/// (leading, doubled, trailing) kept.
+fn scrub_path(path: &str) -> String {
+    let mut kept = String::with_capacity(path.len());
+    let mut first = true;
+    for (n, segment) in path.split('/').enumerate() {
+        if n > 0 {
+            kept.push('/');
+        }
+        if segment.is_empty() {
+            continue;
+        }
+        kept.push_str(if path_segment_redacted(segment, first) {
+            REDACTED
+        } else {
+            segment
+        });
+        first = false;
+    }
+    kept
+}
+
+/// A relative path token (`<enc>/home`, `menu=<enc>/home`) scrubbed, or
+/// `None` when nothing in it goes. In value position (the whole text, or
+/// after `=`/`:`/a quote) the first segment follows the path rule above;
+/// in prose (`and/or`, `src/obs.rs`) only a secret- or enc-shaped segment
+/// goes, so ordinary slash prose stays. An all-digit token is a date or
+/// fraction, never encrypted material.
+fn scrub_relative_path_token(token: &str, in_value_position: bool) -> Option<String> {
+    if !token.contains('/') {
+        return None;
+    }
+    let (prefix, path) = match token.split_once('/') {
+        Some((head, _)) => match head.rsplit_once('=') {
+            // `menu=<enc>/home` / `menu=/<enc>/home`: the name is a
+            // label, the value (leading slash and all) is the path.
+            Some((name, _value))
+                if !name.is_empty()
+                    && name.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')
+                    }) =>
+            {
+                (
+                    format!("{name}="),
+                    token.get(name.len() + 1..).unwrap_or_default(),
+                )
+            }
+            _ => (String::new(), token),
+        },
+        None => (String::new(), token),
+    };
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments
+        .iter()
+        .all(|segment| segment.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    let in_value_position = in_value_position || !prefix.is_empty();
+    let mut changed = false;
+    let mut first = true;
+    let kept: Vec<&str> = segments
+        .iter()
+        .map(|segment| {
+            if segment.is_empty() {
+                return *segment;
+            }
+            let redact = if first && in_value_position {
+                path_segment_redacted(segment, true)
+            } else {
+                secret_url_segment(segment) || enc_shaped_segment(segment)
+            };
+            first = false;
+            if redact {
+                changed = true;
+                REDACTED
+            } else {
+                segment
+            }
+        })
+        .collect();
+    changed.then(|| format!("{prefix}{}", kept.join("/")))
+}
+
+/// Whether the token at `start` sits where a value sits: the whole
+/// (space-free) text, or after `=`/`:`/a quote/bracket, spaces aside —
+/// as opposed to mid-prose, where a slash is usually just prose.
+fn value_position(text: &str, start: usize) -> bool {
+    if start == 0 {
+        return !text.trim().contains(char::is_whitespace);
+    }
+    let bytes = text.as_bytes();
+    let mut j = start;
+    while j > 0 && matches!(bytes.get(j - 1), Some(b' ' | b'\t')) {
+        j -= 1;
+    }
+    j > 0
+        && matches!(
+            bytes.get(j - 1),
+            Some(b'=' | b':' | b'"' | b'\'' | b'(' | b'[' | b'{')
+        )
+}
+
+/// The end of the query/fragment starting at `at` (`?`/`#`), for dropping
+/// it whole as a URL's is dropped: a query value under an ordinary name
+/// (`?next=…`) is still session material when the path before it is.
+fn query_fragment_end(bytes: &[u8], at: usize) -> usize {
+    let mut end = at;
+    while end < bytes.len()
+        && !bytes
+            .get(end)
+            .is_some_and(|byte| byte.is_ascii_whitespace())
+        && !matches!(
+            bytes.get(end),
+            Some(b'"' | b'\'' | b'<' | b'>' | b')' | b']' | b'}' | b',' | b';' | b'|' | b'\\')
+        )
+    {
+        end += 1;
+    }
+    end
+}
+
 /// An Indian PAN (`ABCDE1234F`): five letters, four digits, a letter.
 fn pan_shaped(token: &str) -> bool {
     let bytes = token.as_bytes();
@@ -830,10 +1004,12 @@ fn pan_shaped(token: &str) -> bool {
 /// `msg`) carries it: `name=value` / `name: value` / `"name":"value"` pairs
 /// (escaped-JSON spellings included) whose name [`secret_name`] flags,
 /// `Bearer …`/`Basic …`, JWTs, emails and UPI handles, URL
-/// userinfo/query/fragment and secret path segments, UUIDs, PANs, long
+/// userinfo/query/fragment, the first segment of any path-like value
+/// (the ERP's session-encrypted segment, whatever its shape) and any
+/// secret- or enc-shaped segment after it, UUIDs, PANs, long
 /// hex/base64 blobs and 10+ digit runs (phone/Aadhaar/card, incl.
 /// `1234 1234 1234 1234`). Ordinary diagnostics stay: regnos, course codes,
-/// paths, status codes, short counts and prose. Byte-wise: every trigger
+/// route names, status codes, short counts and prose. Byte-wise: every trigger
 /// is ASCII, other bytes copy through, so UTF-8 is preserved. Returns the
 /// input borrowed when nothing matched.
 fn scrub_text(text: &str) -> Cow<'_, str> {
@@ -891,23 +1067,98 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
             kept.push_str(host.rsplit('@').next().unwrap_or(host));
             let path = url.get(host_end..).unwrap_or_default();
             let path = path.split(['?', '#']).next().unwrap_or(path);
-            // The path itself can carry the credential (`/reset/<token>`,
-            // `/x;jsessionid=…`): redact those segments, keep the route.
-            for (n, segment) in path.split('/').enumerate() {
-                if n > 0 {
-                    kept.push('/');
-                }
-                kept.push_str(if secret_url_segment(segment) {
-                    REDACTED
-                } else {
-                    segment
-                });
-            }
+            // The path itself can carry the credential: its first
+            // segment is where the ERP puts the session-encrypted
+            // material (`/<enc>/home`), whatever shape that takes, and a
+            // later segment can be a reset token or `;jsessionid=…`.
+            // Redact those, keep the route names after them.
+            kept.push_str(&scrub_path(path));
             if kept != url {
                 changed = true;
             }
             out.extend_from_slice(kept.as_bytes());
             i += end;
+            continue;
+        }
+        // A bare path-like value (`menu=/<enc>/student-complete-detail`,
+        // `path=/erp/login`): the ERP browser log sites emit the full
+        // path with no scheme or host for the URL rule above to see, so
+        // the first segment goes here too (see `path_segment_redacted`),
+        // with any query/fragment dropped as a URL's is. A slash after
+        // a word or digit is prose or a date (`and/or`, `12/21`), not a
+        // path start, and never reaches this branch.
+        if bytes.get(i) == Some(&b'/')
+            && (i == 0
+                || matches!(
+                    bytes.get(i - 1),
+                    Some(
+                        b' ' | b'\t'
+                            | b'\r'
+                            | b'\n'
+                            | b'='
+                            | b':'
+                            | b'"'
+                            | b'\''
+                            | b'('
+                            | b'['
+                            | b'{'
+                            | b';'
+                            | b','
+                            | b'<'
+                            | b'.'
+                    )
+                ))
+        {
+            let mut end = i;
+            while end < bytes.len()
+                && (bytes
+                    .get(end)
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric())
+                    || matches!(
+                        bytes.get(end),
+                        Some(
+                            b'/' | b'.'
+                                | b'_'
+                                | b'-'
+                                | b'~'
+                                | b'%'
+                                | b'+'
+                                | b'='
+                                | b'@'
+                                | b':'
+                                | b'?'
+                                | b'#'
+                                | b'&'
+                        )
+                    ))
+            {
+                end += 1;
+            }
+            let token = text.get(i..end).unwrap_or_default();
+            let path = token.split(['?', '#']).next().unwrap_or(token);
+            // Protocol-relative (`//host/<enc>/home`): the authority is
+            // a host, not the encrypted segment; judge the path after it.
+            let kept = match path.strip_prefix("//") {
+                Some(rest) => {
+                    let authority_end = rest.find('/').unwrap_or(rest.len());
+                    let authority = rest.get(..authority_end).unwrap_or_default();
+                    if authority.contains(['.', '@', ':']) {
+                        let host = authority.rsplit('@').next().unwrap_or(authority);
+                        format!(
+                            "//{host}{}",
+                            scrub_path(rest.get(authority_end..).unwrap_or_default())
+                        )
+                    } else {
+                        scrub_path(path)
+                    }
+                }
+                None => scrub_path(path),
+            };
+            if kept != token {
+                changed = true;
+            }
+            out.extend_from_slice(kept.as_bytes());
+            i = end;
             continue;
         }
         // Bearer token (no `=`/`:` for the assignment rule to catch).
@@ -1225,6 +1476,33 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
                 end += 1;
             }
             let token = text.get(start..end).unwrap_or_default();
+            // A relative path token: the encrypted segment can arrive
+            // without its leading slash (`menu=<enc>/home` in a quoted
+            // line, an enc-shaped `<enc>/home` in prose). Segment-wise,
+            // so the route name after it survives — the long-blob rule
+            // below would take the whole token or, for a short
+            // single-case segment, nothing at all.
+            let kept_relative = scrub_relative_path_token(token, value_position(text, start));
+            // A path-like token's query/fragment goes whole, as a URL's
+            // does (`path=/<enc>/home?next=…`): the token scan stops at
+            // `?`, and an ordinary query name would let its value ride
+            // through the assignment rule. Slash prose (`and/or?really`)
+            // is not path-like here and keeps its punctuation.
+            if token.contains('/')
+                && (kept_relative.is_some() || value_position(text, start) || token.contains('='))
+                && matches!(bytes.get(end), Some(b'?' | b'#'))
+            {
+                out.extend_from_slice(kept_relative.as_deref().unwrap_or(token).as_bytes());
+                changed = true;
+                i = query_fragment_end(bytes, end);
+                continue;
+            }
+            if let Some(kept) = kept_relative {
+                out.extend_from_slice(kept.as_bytes());
+                changed = true;
+                i = end;
+                continue;
+            }
             let uuid = token.len() == 36
                 && token.bytes().enumerate().all(|(n, b)| {
                     if matches!(n, 8 | 13 | 18 | 23) {
@@ -1297,6 +1575,49 @@ fn scrub_text(text: &str) -> Cow<'_, str> {
                 out.extend_from_slice(REDACTED.as_bytes());
                 changed = true;
                 i = end;
+                continue;
+            }
+            // A digit-led encrypted segment heading a relative path
+            // (`12ab/home` as a value, `123abc/home` anywhere): the
+            // digit-run rule below would judge only its digits and let
+            // the rest ride through. An all-digit head is a date or
+            // fraction and stays.
+            if bytes.get(end) == Some(&b'/')
+                && token.bytes().any(|byte| byte.is_ascii_alphabetic())
+                && (value_position(text, start)
+                    || secret_url_segment(token)
+                    || enc_shaped_segment(token))
+            {
+                out.extend_from_slice(REDACTED.as_bytes());
+                changed = true;
+                // Keep the route after it, drop its query/fragment
+                // whole (`12ab/home?next=…`), as above.
+                let mut path_end = end;
+                while path_end < bytes.len()
+                    && (bytes
+                        .get(path_end)
+                        .is_some_and(|byte| byte.is_ascii_alphanumeric())
+                        || matches!(
+                            bytes.get(path_end),
+                            Some(
+                                b'/' | b'.' | b'_' | b'-' | b'~' | b'%' | b'+' | b'=' | b'@' | b':'
+                            )
+                        ))
+                {
+                    path_end += 1;
+                }
+                if matches!(bytes.get(path_end), Some(b'?' | b'#')) {
+                    let route = text.get(end..path_end).unwrap_or_default();
+                    out.extend_from_slice(
+                        scrub_relative_path_token(route, false)
+                            .as_deref()
+                            .unwrap_or(route)
+                            .as_bytes(),
+                    );
+                    i = query_fragment_end(bytes, path_end);
+                } else {
+                    i = end;
+                }
                 continue;
             }
             while i < bytes.len() && bytes.get(i).is_some_and(|byte| byte.is_ascii_digit()) {

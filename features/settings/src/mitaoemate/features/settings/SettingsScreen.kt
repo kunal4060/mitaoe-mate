@@ -1,7 +1,7 @@
 package mitaoemate.features.settings
 
 import mitaoemate.data.AppStore
-import mitaoemate.data.demo
+import mitaoemate.data.username
 import mitaoemate.data.rejected
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -120,7 +120,7 @@ fun SettingsScreen() {
     val promotable by rememberOnResume(true) { env.liveUpdatesPromotable() }
     val s = Settings.current
     val needs = buildList {
-        if (!AppStore.view.account.demo && AppStore.view.account.rejected) add(Need("Your account", "ERP rejected the saved password", "account") { nav.push(Route.Screen(ACCOUNT)) })
+        if (!isDemoAccount(currentUser) && AppStore.view.account.rejected) add(Need("Your account", "ERP rejected the saved password", "account") { nav.push(Route.Screen(ACCOUNT)) })
         if (caps.classMode && env.classModeSupported() && s.classMode && !dndAccess) add(Need("Allow Do Not Disturb access", "Allow MITAOE Mate so it can silence your phone during classes", "class_mode") { env.allowClassMode() })
         if (caps.liveUpdates && env.liveUpdatesSupported() && s.liveUpdates && !promotable) add(Need("Allow Live updates", "Allow Live updates in Android settings so they appear on your lock screen and status bar", "live_updates") { openLiveUpdates() })
     }
@@ -133,7 +133,10 @@ fun SettingsScreen() {
             item { ProfileHeader(user, profile?.first, profile?.second, profile?.third) }
             if (needs.isNotEmpty()) item { NeedsYou(needs) }
             item {
-                val demo = AppStore.view.account.demo
+                // Shared demo judgement (AccountIdentity.kt): standing alone
+                // missed DEMO2026 named before its standing flipped, and a
+                // stale Demo standing labelled a real account demo.
+                val demo = isDemoAccount(currentUser)
                 val rejected = !demo && AppStore.view.account.rejected
                 ListGroup(null) {
                     GroupItem(
@@ -141,7 +144,7 @@ fun SettingsScreen() {
                         "settings.account",
                         Lucide.CircleUser,
                         when {
-                            demo -> "Demo account · ERP login isn't available yet"
+                            demo -> "Demo account · sample data only"
                             rejected -> "ERP rejected the saved password"
                             else -> "ERP login, account and sign-out"
                         },
@@ -365,32 +368,64 @@ private fun NeedsYou(needs: List<Need>) {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SignOutButton() {
-    var confirm by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val accountUser = AppStore.view.account.username.orEmpty()
+    val user = LocalUser.current.orEmpty()
+    val demo = isDemoAccount(user)
+    // The confirm is a snapshot of the account it was opened for, as on
+    // AccountScreen: an unkeyed Boolean survived an account switch under
+    // this screen (demo-preview exit, sign-out/sign-in) and would sign the
+    // restored/next account out with the previous account's copy. It only
+    // shows while the snapshot still matches — except while its own
+    // sign-out is in flight, when the identity flip that sign-out causes
+    // must keep the locked dialog up instead of closing it mid-flight.
+    var confirmFor by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
+    var signingOut by remember { mutableStateOf(false) }
+    LaunchedEffect(accountUser, user, demo) {
+        if (!signingOut && confirmFor != Triple(accountUser, user, demo)) confirmFor = null
+    }
     Button(
-        { confirm = true },
+        { if (!signingOut) confirmFor = Triple(accountUser, user, demo) },
         Modifier.fillMaxWidth().padding(start = 18.dp, top = 26.dp, end = 18.dp, bottom = 12.dp).height(58.dp).testTag("settings.sign_out"),
         variant = ButtonVariant.Danger,
         prefix = Lucide.LogOut.autoMirrored(),
     ) {
-        Text("Sign out", style = MaterialTheme.typography.titleSmallEmphasized)
+        Text(if (signingOut) "Signing out…" else "Sign out", style = MaterialTheme.typography.titleSmallEmphasized)
     }
-    if (confirm) {
+    val confirmSnapshot = confirmFor
+    if (confirmSnapshot != null && (signingOut || confirmSnapshot == Triple(accountUser, user, demo))) {
         AppDialog(
-            { confirm = false },
+            { if (!signingOut) confirmFor = null },
             "Sign out?",
-            "Sign out",
+            if (signingOut) "Signing out…" else "Sign out",
             {
-                confirm = false
-                // Drop the cached name/photo/registration with the account:
-                // keyed by user it never showed for another account, but it
-                // also never left process memory after sign-out.
-                lastSettingsProfile = null
-                signOut()
+                if (!signingOut) {
+                    signingOut = true
+                    // Drop the cached name/photo/registration with the
+                    // account: keyed by user it never showed for another
+                    // account, but it also never left process memory after
+                    // sign-out.
+                    lastSettingsProfile = null
+                    scope.launch {
+                        try {
+                            signOut().join()
+                        } finally {
+                            // Still here (demo-preview exit restored the real
+                            // account, or this screen outlived sign-out):
+                            // unlock for a retry. On success the shell has
+                            // already moved to the login screen.
+                            signingOut = false
+                            confirmFor = null
+                        }
+                    }
+                }
             },
             icon = Lucide.LogOut.autoMirrored(),
             danger = true,
+            confirmEnabled = !signingOut,
+            dismissEnabled = !signingOut,
             confirmTag = "settings.sign_out.confirm",
-        ) { Text(if (AppStore.view.account.demo) "The demo account and its offline sample data will be removed from this phone." else "Your saved login and offline data will be removed from this phone.") }
+        ) { Text(if (confirmSnapshot.third) "The demo account and its offline sample data will be removed from this phone." else "Your saved login and offline data will be removed from this phone. To use a different ERP account, sign in with it on the login screen after signing out.") }
     }
 }
 
@@ -402,8 +437,13 @@ fun rememberSettingsRows(page: SettingsPage): List<SettingRow> {
     val dndAccess by rememberOnResume(true) { caps.classMode && env.classModeSupported() && env.classModeGranted() }
     val livePromoted by rememberOnResume(true) { caps.liveUpdates && env.liveUpdatesPromotable() }
     val semesters = SemesterChoice.semesters
+    // host.demo (Rust rows + erpCopy below) judges the same identities as
+    // the account row and sign-out: the saved account username inside
+    // isDemoAccount plus LocalUser as the extra identity, any real one
+    // winning — otherwise the rows could say demo/sample while the rest
+    // of Settings says signed in (or the reverse) mid sign-in/out.
     val host = SettingsHost(
-        demo = AppStore.view.account.demo,
+        demo = isDemoAccount(LocalUser.current),
         rejected = AppStore.view.account.rejected,
         liveUpdates = caps.liveUpdates && env.liveUpdatesSupported(),
         classMode = caps.classMode && env.classModeSupported(),
@@ -432,7 +472,8 @@ fun rememberSettingsRows(page: SettingsPage): List<SettingRow> {
             // now gates the entry on both, and this stays as defence in depth so a
             // stale/regressed row can never surface it in a release or locked build.
             .filterNot { !developerUnlocked && it is SettingRow.Link && it.to == DEVELOPER }
-            // No credential entry anywhere while ERP login is hard-disabled (P0-1).
+            // No credential entry in Settings: ERP sign-in (manual captcha)
+            // lives on the login screen only, never a settings row.
             .filterNot { it is SettingRow.Action && it.action == SettingAction.SET_ACCOUNT }
             .map { it.erpCopy(host.demo, developerUnlocked) }
     }

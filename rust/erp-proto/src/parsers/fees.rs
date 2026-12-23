@@ -38,7 +38,9 @@
 //! ledger.
 
 use crate::error::{ErpError, ErpResult};
-use crate::parsers::mock_html::{MAX_BODY_BYTES, MAX_ROWS, PageBudget, mock_rows, short};
+use crate::parsers::mock_html::{
+    MAX_BODY_BYTES, MAX_ROWS, PageBudget, has_mock_marker, mock_rows, short,
+};
 use crate::types::{FeeInstallment, FeeKind, FeeRow, FeeStatus};
 
 pub const PAGE: &str = "fees";
@@ -55,7 +57,7 @@ pub(crate) fn parse_fee_status(
     html: &str,
     fetched_at_unix: u64,
 ) -> ErpResult<FeeStatus> {
-    if html.contains("MOCK FIXTURE") {
+    if has_mock_marker(html) {
         parse_mock_fee_status(page, kind, html, fetched_at_unix)
     } else {
         parse_real_fee_status(page, kind, html, fetched_at_unix)

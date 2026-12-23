@@ -22,6 +22,7 @@ import mitaoemate.data.AppStore
 import mitaoemate.data.Docs
 import mitaoemate.data.attempt
 import mitaoemate.data.demo
+import mitaoemate.data.username
 import mitaoemate.observability.Log
 import mitaoemate.observability.StateRegistry
 import mitaoemate.observability.flow
@@ -32,6 +33,7 @@ import mitaoemate.ui.ButtonVariant
 import mitaoemate.ui.EmptyView
 import mitaoemate.ui.LocalContentPadding
 import mitaoemate.ui.LocalOpenDetail
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.Space
 import mitaoemate.ui.showToast
 
@@ -39,6 +41,7 @@ import mitaoemate.ui.showToast
 internal fun DocsScreen() {
     val scope = rememberCoroutineScope()
     val opener = LocalOpenDetail.current
+    val localUser = LocalUser.current
     val openDocExternally = rememberDocExternalOpener()
     val shareMultipleDocs = rememberMultiDocSharer()
     val import = rememberDocImportPicker()
@@ -62,8 +65,18 @@ internal fun DocsScreen() {
     // yet the invisible filter still counted as searching ("5 of 5", no Continue viewing)
     // and resurrected when a doc of another kind arrived.
     val pickedKind = kind?.takeIf { kinds.size > 1 && it in kinds }
-    LaunchedEffect(all.isEmpty(), kinds, kind) {
+    LaunchedEffect(all.isEmpty(), kinds, kind, Docs.isLoaded) {
         if (all.isNotEmpty() && kind != null && (kinds.size <= 1 || kind !in kinds)) kind = null
+        // An emptied library (sign-out teardown, deleting the last doc)
+        // must not keep the old search/filter: both are saveable, so they
+        // survived into the next student's first import and hid it behind
+        // "0 of 1 documents" for a search they never typed. Only once
+        // loaded: before that the library merely looks empty, and clearing
+        // there would eat a search restored across process death.
+        if (all.isEmpty() && Docs.isLoaded) {
+            if (query.isNotEmpty()) query = ""
+            if (kind != null) kind = null
+        }
     }
     val shown = remember(all, sort, query, pickedKind) { queryDocs(all, sort, query, pickedKind) }
     val searching = query.isNotBlank() || pickedKind != null
@@ -156,104 +169,118 @@ internal fun DocsScreen() {
     }
     val grid = rememberLazyGridState()
     val bottom = LocalContentPadding.current.calculateBottomPadding()
-    LazyVerticalGrid(
-        GridCells.Adaptive(150.dp),
-        Modifier.fillMaxSize().testTag("docs.grid"),
-        grid,
-        PaddingValues(start = Space.sm, end = Space.sm, bottom = bottom + Space.lg),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        // Only for the demo account: an always-present item that renders nothing still
-        // takes a grid row and its 8.dp spacing, leaving a blank gap for real accounts.
-        if (AppStore.view.account.demo) item(span = { GridItemSpan(maxLineSpan) }, key = "demo_label") { DemoDataLabel() }
-        item(span = { GridItemSpan(maxLineSpan) }, key = "search") { SearchRow(query, { query = it }, sort) }
-        if (kinds.size > 1) item(span = { GridItemSpan(maxLineSpan) }, key = "kinds") { KindChips(kinds, pickedKind) { kind = it } }
-        item(span = { GridItemSpan(maxLineSpan) }, key = "count") {
-            if (selecting) return@item SelectionBar(
-                picked.size,
-                // shown.all{} is vacuously true when a search hides everything, which
-                // labelled the button "Select none" over an empty grid.
-                allShown = shown.isNotEmpty() && shown.all { it.id in selected },
-                onClear = { selected = emptySet() },
-                // Select/deselect only what is shown: clearing everything would silently
-                // drop picks made under another search/filter that the user cannot see.
-                onAll = {
-                    selected = if (shown.isNotEmpty() && shown.all { it.id in selected }) {
-                        selected - shown.mapTo(mutableSetOf()) { it.id }
-                    } else {
-                        selected + shown.map { it.id }
-                    }
-                },
-                onShare = {
-                    if (!handingOff) {
-                        handingOff = true
-                        scope.launch {
-                            try {
-                                // Logged only on a real handoff: a missing file
-                                // or a sheet that never opened returns false
-                                // (already toasted), and logging first claimed
-                                // a share that never happened.
-                                attempt { shareMultipleDocs(picked) }
-                                    .onSuccess { shared -> if (shared) scope.logAction("docs.share", SRC, "share ${picked.size}") }
-                                    .onFailure { e ->
-                                        Log.warn(SRC, "share failed: ${e::class.simpleName}")
-                                        showToast("Couldn't share those files", "Please try again.")
-                                    }
-                            } finally {
-                                handingOff = false
+    // The label's own guarded multi-identity judgement (account username
+    // plus the shell's LocalUser, any real identity wins): the pinned
+    // label's gate and DemoDataLabel must agree, or a demo account named
+    // before its standing flips gets no label at all.
+    val account = AppStore.view.account
+    val demoAccount = docsDemoAccount(account.demo, account.username, localUser)
+    Column(Modifier.fillMaxSize()) {
+        // Above the grid, not its first item (the Placement pattern):
+        // as a lazy item the label scrolled away with the documents,
+        // leaving demo files unlabelled however far they were scrolled.
+        // Only for the demo account, so real accounts get no blank gap.
+        if (demoAccount) {
+            DemoDataLabel(
+                Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs),
+            )
+        }
+        LazyVerticalGrid(
+            GridCells.Adaptive(150.dp),
+            Modifier.weight(1f).fillMaxWidth().testTag("docs.grid"),
+            grid,
+            PaddingValues(start = Space.sm, end = Space.sm, bottom = bottom + Space.lg),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "search") { SearchRow(query, { query = it }, sort) }
+            if (kinds.size > 1) item(span = { GridItemSpan(maxLineSpan) }, key = "kinds") { KindChips(kinds, pickedKind) { kind = it } }
+            item(span = { GridItemSpan(maxLineSpan) }, key = "count") {
+                if (selecting) return@item SelectionBar(
+                    picked.size,
+                    // shown.all{} is vacuously true when a search hides everything, which
+                    // labelled the button "Select none" over an empty grid.
+                    allShown = shown.isNotEmpty() && shown.all { it.id in selected },
+                    onClear = { selected = emptySet() },
+                    // Select/deselect only what is shown: clearing everything would silently
+                    // drop picks made under another search/filter that the user cannot see.
+                    onAll = {
+                        selected = if (shown.isNotEmpty() && shown.all { it.id in selected }) {
+                            selected - shown.mapTo(mutableSetOf()) { it.id }
+                        } else {
+                            selected + shown.map { it.id }
+                        }
+                    },
+                    onShare = {
+                        if (!handingOff) {
+                            handingOff = true
+                            scope.launch {
+                                try {
+                                    // Logged only on a real handoff: a missing file
+                                    // or a sheet that never opened returns false
+                                    // (already toasted), and logging first claimed
+                                    // a share that never happened.
+                                    attempt { shareMultipleDocs(picked) }
+                                        .onSuccess { shared -> if (shared) scope.logAction("docs.share", SRC, "share ${picked.size}") }
+                                        .onFailure { e ->
+                                            Log.warn(SRC, "share failed: ${e::class.simpleName}")
+                                            showToast("Couldn't share those files", "Please try again.")
+                                        }
+                                } finally {
+                                    handingOff = false
+                                }
                             }
                         }
-                    }
-                },
-                // Not while a share/open handoff is staging these files:
-                // deleting mid-staging failed the share, or the chooser
-                // still offered staged copies of just-deleted documents.
-                onDelete = {
-                    if (handingOff) showToast("Still working on those files", "Please wait for it to finish.")
-                    else confirmDelete = true
-                },
-                // Same staging guard as delete: the sheet's own delete/rename
-                // bypassed it, so a doc could be deleted mid-share-staging.
-                onMore = picked.singleOrNull()?.let {
-                    {
+                    },
+                    // Not while a share/open handoff is staging these files:
+                    // deleting mid-staging failed the share, or the chooser
+                    // still offered staged copies of just-deleted documents.
+                    onDelete = {
                         if (handingOff) showToast("Still working on those files", "Please wait for it to finish.")
-                        else {
-                            actions = it.id
-                            selected = emptySet()
+                        else confirmDelete = true
+                    },
+                    // Same staging guard as delete: the sheet's own delete/rename
+                    // bypassed it, so a doc could be deleted mid-share-staging.
+                    onMore = picked.singleOrNull()?.let {
+                        {
+                            if (handingOff) showToast("Still working on those files", "Please wait for it to finish.")
+                            else {
+                                actions = it.id
+                                selected = emptySet()
+                            }
                         }
+                    },
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(start = Space.xs)) {
+                        Text(
+                            if (searching) "${shown.size} of ${all.size} documents" else "${all.size} document${if (all.size == 1) "" else "s"}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            if (sort == DocSort.RECENTLY_OPENED || sort == DocSort.RECENTLY_ADDED) "${sort.label()} first" else sort.label(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                },
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(start = Space.xs)) {
-                    Text(
-                        if (searching) "${shown.size} of ${all.size} documents" else "${all.size} document${if (all.size == 1) "" else "s"}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        if (sort == DocSort.RECENTLY_OPENED || sort == DocSort.RECENTLY_ADDED) "${sort.label()} first" else sort.label(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Button({ import() }, Modifier.testTag("docs.add")) {
-                    Icon(Lucide.FilePlus, null, Modifier.size(16.dp))
-                    Text("Add")
+                    Button({ import() }, Modifier.testTag("docs.add")) {
+                        Icon(Lucide.FilePlus, null, Modifier.size(16.dp))
+                        Text("Add")
+                    }
                 }
             }
-        }
-        if (recent != null && !searching) {
-            item(span = { GridItemSpan(maxLineSpan) }, key = "recent-${recent.id}") { Recent(recent) { open(recent) } }
-        }
-        if (shown.isEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }, key = "none") {
-                EmptyView(Lucide.Search, "No documents found", action = { Button({ query = ""; kind = null }, variant = ButtonVariant.Ghost) { Text(if (pickedKind != null) "Clear filters" else "Clear search") } })
+            if (recent != null && !searching) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "recent-${recent.id}") { Recent(recent) { open(recent) } }
             }
-        }
-        itemsIndexed(shown, key = { i, _ -> docKeys[i] }) { i, doc ->
-            DocCard(doc, i, Modifier.animateItem(), doc.id in selected, selecting, onOpen = { if (selecting) toggle(doc) else open(doc) }, onLongPress = { toggle(doc) })
+            if (shown.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "none") {
+                    EmptyView(Lucide.Search, "No documents found", action = { Button({ query = ""; kind = null }, variant = ButtonVariant.Ghost) { Text(if (pickedKind != null) "Clear filters" else "Clear search") } })
+                }
+            }
+            itemsIndexed(shown, key = { i, _ -> docKeys[i] }) { i, doc ->
+                DocCard(doc, i, Modifier.animateItem(), doc.id in selected, selecting, onOpen = { if (selecting) toggle(doc) else open(doc) }, onLongPress = { toggle(doc) })
+            }
         }
     }
     actions?.let(Docs::byId)?.let {

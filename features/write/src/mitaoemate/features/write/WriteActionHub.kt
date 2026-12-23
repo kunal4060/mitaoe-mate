@@ -94,10 +94,19 @@ data class WriteAction(
     val group: WriteActionGroup,
     val availability: WriteActionAvailability = WriteActionAvailability.FormCapturePending,
 ) {
-    /** Nothing in the hub opens until its form is captured and wired. */
+    /**
+     * Nothing in the hub opens yet — not even OD, whose form is
+     * captured: opening waits for the action's wiring, on Kunal's
+     * order. Hard false, never a flag a capture state can flip.
+     */
     val canOpen: Boolean get() = false
 
-    /** Nothing in the hub submits; there is no submit path to reach. */
+    /**
+     * Real submit stays disabled until Kunal's order, for every
+     * action and every capture state; there is no submit path in
+     * the hub to reach. Enabling one means a new availability
+     * state after its FFI wiring lands, never flipping this.
+     */
     val canSubmit: Boolean get() = false
 
     /** Full verbatim menu path: the menu-visibility gate key. */
@@ -225,9 +234,11 @@ val writeActionCatalog: List<WriteAction> = listOf(
         menuPath = "Academic > Attendance Management",
         group = WriteActionGroup.AttendanceAndLeave,
         availability = WriteActionAvailability.FormCaptured(
-            "form captured 22 Dec 2026; OD Event options were empty, so " +
-                "submit stays blocked until the ERP form offers options — " +
-                "it can't be submitted from the app yet.",
+            "form captured 22 Dec 2026; OD Event is required but its " +
+                "options were empty, so submit is blocked — and even " +
+                "once the ERP offers options, real submit still needs " +
+                "FFI wiring and Kunal's test order, so it can't be " +
+                "submitted from the app yet.",
         ),
     ),
     WriteAction(

@@ -35,16 +35,23 @@ internal suspend fun gradesPdf(flow: String): String? {
         "Results",
         listOfNotNull(
             "Demo data — not your ERP data; these results are fictional.".takeIf { demo },
-            listOfNotNull(data.semester, data.session)
-                .map { pdfText(it, 64) }.filter { it.isNotEmpty() }
-                .joinToString("  ·  ").ifEmpty { null },
+            // Headline figures mirror the last summary row, so
+            // they wear that row's term, never a later term's.
+            data.headlineTerm()?.let { pdfText(it, 64) }?.ifEmpty { null },
             listOfNotNull(
-                data.cgpa?.takeIf { it.isFinite() }?.let { "CGPA ${it.toDouble().fixed2()}" },
-                data.sgpa?.takeIf { it.isFinite() }?.let { "SGPA ${it.toDouble().fixed2()}" },
-                data.totalCredits?.takeIf { it.isFinite() }
-                    ?.let { "${it.toDouble().creditsLabel()} credits earned" },
+                data.cgpa?.takeIf { it.isFinite() }?.let { "CGPA ${it.gpaLabel()}" },
+                data.sgpa?.takeIf { it.isFinite() }?.let { "SGPA ${it.gpaLabel()}" },
+                data.totalCredits?.takeIf { it.isFinite() }?.let {
+                    "${it.toDouble().creditsLabel()} credits" +
+                        if (data.summaries.isNotEmpty()) " earned" else ""
+                },
             ).joinToString("  ·  ").ifEmpty { null },
-            "As printed by ERP.".takeIf { !demo },
+            when {
+                demo -> null
+                data.summaries.isNotEmpty() ->
+                    "Latest published result, as printed by ERP."
+                else -> "As printed by ERP."
+            },
         ),
         listOfNotNull(
             data.summaries.takeIf { it.isNotEmpty() }?.let { summaries ->
@@ -52,16 +59,17 @@ internal suspend fun gradesPdf(flow: String): String? {
                     "Semester results",
                     listOf("SESSION", "COURSES", "FAILED", "CREDITS", "SGPA", "CGPA"),
                     listOf(1.4f, 1f, 1f, 1.6f, 1f, 1f),
-                    summaries.map { s ->
+                    // Same titles as the screen: same-session
+                    // semesters stay tellable apart by position.
+                    summaryTitles(summaries).mapIndexed { i, title ->
+                        val s = summaries[i]
                         listOf(
-                            listOfNotNull(s.session, s.section)
-                                .map { pdfText(it, 64) }.filter { it.isNotEmpty() }
-                                .joinToString(" · "),
+                            pdfText(title, 64),
                             s.registeredCourses?.toString().orEmpty(),
                             s.failedCourses?.toString().orEmpty(),
                             creditsCell(s),
-                            s.sgpa?.takeIf { it.isFinite() }?.toDouble()?.fixed2().orEmpty(),
-                            s.cgpa?.takeIf { it.isFinite() }?.toDouble()?.fixed2().orEmpty(),
+                            s.sgpa?.takeIf { it.isFinite() }?.gpaLabel().orEmpty(),
+                            s.cgpa?.takeIf { it.isFinite() }?.gpaLabel().orEmpty(),
                         )
                     },
                 )
@@ -69,14 +77,16 @@ internal suspend fun gradesPdf(flow: String): String? {
             data.courses.takeIf { it.isNotEmpty() }?.let { courses ->
                 PdfTable(
                     "Courses",
-                    listOf("CODE", "COURSE", "CREDITS", "GRADE"),
-                    listOf(1.3f, 5f, 1f, 0.8f),
+                    listOf("CODE", "COURSE", "CREDITS", "GRADE", "POINTS", "MARKS"),
+                    listOf(1.3f, 5f, 1f, 0.8f, 1f, 1f),
                     courses.map { c ->
                         listOf(
                             pdfText(c.courseCode, 64),
                             pdfText(c.courseName.orEmpty(), 200),
                             c.credits?.takeIf { it.isFinite() }?.toDouble()?.creditsLabel().orEmpty(),
                             pdfText(c.grade.orEmpty(), 16),
+                            c.gradePoints?.takeIf { it.isFinite() }?.toDouble()?.creditsLabel().orEmpty(),
+                            c.totalMarks?.takeIf { it.isFinite() }?.toDouble()?.creditsLabel().orEmpty(),
                         )
                     },
                 )

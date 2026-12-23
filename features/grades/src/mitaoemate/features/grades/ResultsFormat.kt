@@ -1,10 +1,12 @@
 package mitaoemate.features.grades
 
 /**
- * Figure formatting for the printed results record: SGPA/CGPA to
- * two decimals, credits trimmed. Formatting only — nothing here
- * recomputes a GPA (MITAOE's grade-point scale is unverified, so
- * there is no planner and no derived GPA anywhere on this path).
+ * Figure formatting for the printed results record: SGPA/CGPA
+ * verbatim (see [gpaLabel]), credits trimmed, and the term labels
+ * that keep one semester's figures from wearing another term's
+ * name. Formatting only — nothing here recomputes a GPA
+ * (MITAOE's grade-point scale is unverified, so there is no
+ * planner and no derived GPA anywhere on this path).
  */
 
 internal fun Double.fixed(decimals: Int): String {
@@ -67,7 +69,68 @@ private fun incrementDigits(digits: CharArray): CharArray {
     return CharArray(out.size + 1) { i -> if (i == 0) '1' else '0' }
 }
 
-internal fun Double.fixed2(): String = fixed(2)
+/**
+ * SGPA/CGPA exactly as the record carries it: the bridge value's
+ * own shortest form, padded to the two decimals ERP prints
+ * (8.5 → "8.50"), never rounded to two decimals — a figure
+ * printed with more decimals (8.567) must not come back as a
+ * different figure (8.57). Callers already drop non-finite
+ * values; the guard keeps a drift value from labelling a row
+ * "NaN". Scientific form stays as-is: bounded, still verbatim.
+ */
+internal fun Float.gpaLabel(): String {
+    if (!isFinite()) return "—"
+    if (this == 0f) return "0.00"
+    val raw = toString()
+    if (raw.contains('E') || raw.contains('e')) return raw
+    val dot = raw.indexOf('.')
+    return when {
+        dot < 0 -> "$raw.00"
+        raw.length - dot - 1 >= 2 -> raw
+        else -> raw + "0".repeat(2 - (raw.length - dot - 1))
+    }
+}
+
+/** Printed term label parts, blanks dropped: "2025-26 · A". */
+private fun termLabel(vararg parts: String?): String? =
+    parts.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+        .joinToString(" · ").ifEmpty { null }
+
+/**
+ * Term the headline figures belong to. Top-level SGPA/CGPA
+ * mirror the last summary row, so when summaries exist the
+ * headline wears that row's session/section — never the
+ * record's semester/session, which can name a later term whose
+ * result is not published yet (the demo bundle's "Semester 3"
+ * over two 2025-26 rows). Only the legacy course shape, with no
+ * summaries, labels its figures with the record's own term.
+ */
+internal fun GradesRecord.headlineTerm(): String? =
+    summaries.lastOrNull()?.let { termLabel(it.session, it.section) }
+        ?: termLabel(semester, session).takeIf { summaries.isEmpty() }
+
+/**
+ * One title per summary row, in printed order. The real tab
+ * prints no semester column, so two semesters of one session
+ * share a session/section title; duplicates get their printed
+ * position ("2025-26 · result 1 of 2") so the rows stay
+ * tellable apart without inventing a semester number the ERP
+ * never printed. A row with no printed term is "Result i of n",
+ * never "Semester i" guessed from position.
+ */
+internal fun summaryTitles(summaries: List<GradesSummaryRecord>): List<String> {
+    val base = summaries.map { termLabel(it.session, it.section) }
+    val counts = base.filterNotNull().groupingBy { it }.eachCount()
+    return base.mapIndexed { i, title ->
+        when {
+            title == null ->
+                if (summaries.size == 1) "Semester result"
+                else "Result ${i + 1} of ${summaries.size}"
+            (counts[title] ?: 0) > 1 -> "$title · result ${i + 1} of ${summaries.size}"
+            else -> title
+        }
+    }
+}
 
 /**
  * Credits as counted, to three decimals with trailing zeros

@@ -35,7 +35,10 @@ internal expect fun rememberMultiDocSharer(): suspend (List<Doc>) -> Boolean
 
 internal expect fun canOpenDoc(doc: Doc): Boolean
 
-/** Decoded at most 4096 px on a side, so a camera photo fits a texture. */
+/**
+ * Decoded at most 2048 px on a side: a 4096² ARGB bitmap is ~64 MiB, and the
+ * orientation/shrink copy beside it doubled that peak.
+ */
 internal expect fun loadDocImage(doc: Doc): ImageBitmap
 
 internal expect fun loadDocText(doc: Doc): String

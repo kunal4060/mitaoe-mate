@@ -3,9 +3,10 @@
 //! After a quick page fetch (the session is live and the network good), at most once every
 //! `SweepCooldown` minutes, while the app is shown and Auto Refresh is on, pages not on screen
 //! that are older than `SweepMaxAge` hours are fetched one by one (the
-//! semester list), then the calendar when a day old. Attendance and marks
-//! ride the bridge envelope and their fetches refuse until the transport
-//! lands, so they are not candidates and no history sweep runs. It doesn't start on a slow link, waits while anything else talks to
+//! semester list), then the calendar when a day old, then one
+//! stale-only ERP bridge sweep (`Core::erp_refresh_all`: every
+//! TTL-due page through the signed-in session, term discovered
+//! from ERP labels when none is stored). It doesn't start on a slow link, waits while anything else talks to
 //! ERP plus [`QUIET_MS`], takes [`super::Flight`]'s lanes at the lowest priority and stops at the
 //! first failure, slow or dropped page so it never competes with the student.
 //! Flow `sync.stale`, log src `sync.stale`.
@@ -58,11 +59,10 @@ impl SweepCandidate {
     }
 }
 
-// Attendance, timetable, exams and marks are not candidates: they
-// ride the bridge envelope now (fees/notices pattern) and their
-// fetches refuse until the Phase F transport lands, so sweeping
-// them would stop every sweep. Re-add them when the transport can
-// fetch them.
+// Attendance, timetable, exams and marks are not page candidates:
+// they ride the bridge envelope and refresh through the ERP sweep
+// step at the end of `sweep_pages`, which fetches every TTL-due
+// bridge page through the signed-in session.
 const SWEEP_CANDIDATES: [SweepCandidate; 1] = [SweepCandidate(None)];
 
 /// How far a sweep got: on to the next page, or stopped for a reason.
@@ -434,7 +434,36 @@ async fn sweep_pages(fetcher: &Arc<dyn PageFetcher>, flow: &str, fetched: &mut u
             .calendar_if_old(fetcher, &semester, "sync", true)
             .await;
     }
-    // Class histories are not swept: no bridge history record yet.
+    // The ERP bridge sweep: every TTL-due page (attendance,
+    // timetable, marks, fees, notices, …) through the signed-in
+    // session, under the same gates as the candidates above —
+    // quiet period, lowest-priority lane, stop on leave/pause.
+    // Demo/signed-out cores sweep nothing and answer Ok; a dead
+    // session stops this sweep (manual sign-in needed) without
+    // touching the candidates already refreshed.
+    if fetcher.settings().auto_refresh && fetcher.on_screen() && !fetcher.background_sync_paused() {
+        let fetcher_sweep = fetcher.clone();
+        let flow_sweep = flow.to_string();
+        let step = run_step(
+            fetcher,
+            flow,
+            RunKey::Spec {
+                name: "erp_sweep",
+                args: String::new(),
+                semester: fetcher.selected_semester(),
+            },
+            "erp-sweep",
+            "Refreshing ERP pages",
+            0,
+            fetched,
+            &|_fetcher: &dyn PageFetcher| true,
+            move || fetcher_sweep.erp_sweep_background(flow_sweep),
+        )
+        .await;
+        if let Step::Stop(reason) = step {
+            return Step::Stop(reason);
+        }
+    }
     Step::Continue
 }
 

@@ -34,8 +34,8 @@
 
 use crate::error::{ErpError, ErpResult};
 use crate::parsers::mock_html::{
-    MAX_ATTR_VALUE_BYTES, MAX_BODY_BYTES, MAX_FIELDS, PageBudget, mock_page_attr, parse_fields,
-    require_mock_marker,
+    MAX_ATTR_VALUE_BYTES, MAX_BODY_BYTES, MAX_FIELDS, PageBudget, has_mock_marker, mock_page_attr,
+    parse_fields, require_mock_marker,
 };
 use crate::types::{LabelValue, PhotoPattern, PhotoSrcShape, StudentProfile};
 
@@ -48,7 +48,7 @@ pub fn parse_profile(html: &str, fetched_at_unix: u64) -> ErpResult<StudentProfi
             format!("body exceeds {MAX_BODY_BYTES} byte parser cap"),
         ));
     }
-    if html.contains("MOCK FIXTURE") {
+    if has_mock_marker(html) {
         parse_mock(html, fetched_at_unix)
     } else {
         parse_real(html, fetched_at_unix)
@@ -1352,7 +1352,7 @@ pub fn photo_pattern_report(html: &str) -> ErpResult<PhotoPatternReport> {
             format!("body exceeds {MAX_BODY_BYTES} byte parser cap"),
         ));
     }
-    if html.contains("MOCK FIXTURE") {
+    if has_mock_marker(html) {
         return Ok(PhotoPatternReport {
             candidates: Vec::new(),
             total_imgs: 0,

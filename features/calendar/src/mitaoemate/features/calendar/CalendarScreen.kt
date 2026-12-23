@@ -3,10 +3,12 @@ package mitaoemate.features.calendar
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -41,12 +43,25 @@ internal fun CalendarScreen(data: CalendarRecord, isDemo: Boolean) {
             )
         }
         if (data.events.isEmpty()) {
-            EmptyView(
-                Lucide.CalendarX,
-                "No calendar yet",
-                Modifier.testTag("calendar.empty"),
-                message = "Holidays and exam sittings will appear here once ERP publishes them.",
-            )
+            // Inside the list, not a bare Column: PageScaffold's
+            // pull-to-refresh only engages through a scrollable child,
+            // so an empty calendar in a plain Column could not be
+            // pulled to retry, and EmptyView sat left-aligned.
+            LazyColumn(Modifier.fillMaxSize().testTag("calendar.list")) {
+                item("calendar.empty.item") {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        EmptyView(
+                            Lucide.CalendarX,
+                            "No calendar yet",
+                            Modifier.testTag("calendar.empty"),
+                            message = "Holidays and exam sittings will appear here once ERP publishes them.",
+                        )
+                    }
+                }
+            }
             return@Column
         }
         val byDate = data.events.groupBy { it.date }

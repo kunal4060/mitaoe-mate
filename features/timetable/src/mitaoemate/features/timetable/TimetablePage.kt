@@ -7,6 +7,7 @@ import mitaoemate.data.AppStore
 import mitaoemate.data.demo
 import mitaoemate.data.rememberPage
 import mitaoemate.data.username
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.PageScaffold
 
 /**
@@ -14,8 +15,9 @@ import mitaoemate.ui.PageScaffold
  * (`rememberPage<ErpTimetable>` → Rust watch row → bridge cache
  * envelope under the stored current term), rendered through the
  * 1:1 adapter below — the Fees/Notices pattern. The explicit demo
- * account (standing or identity, as the shell judges it — the
- * account can name DEMO2026 before its standing flips) reads its
+ * account (identity first, as the shell judges it — the account
+ * can name DEMO2026 before its standing flips, and any real
+ * identity named anywhere wins over a stale Demo standing) reads its
  * seeded demo-namespace envelope through the same watch, labelled
  * demo data on screen; a real account with no cached envelope yet
  * gets the watch's honest Loading/Failed state, never demo classes
@@ -31,7 +33,7 @@ import mitaoemate.ui.PageScaffold
 @Composable
 fun TimetablePage() {
     val account = AppStore.view.account
-    val demoAccount = timetableDataSource(account.demo, account.username) ==
+    val demoAccount = timetableDataSource(account.demo, account.username, LocalUser.current) ==
         TimetableDataSource.DemoBundle
     val page = rememberPage<ErpTimetable>(PageId.TIMETABLE)
     PageScaffold(
@@ -52,15 +54,28 @@ internal enum class TimetableDataSource { DemoBundle, Bridge }
 /**
  * Demo only for the explicit demo account: Demo standing, or the
  * DEMO2026 identity (trimmed, any case) named before the standing
- * flips. A real username, and a signed-out account, are Bridge.
- * Both read the watch; this only decides the demo label.
+ * flips. A real identity in either slice ([username] from the
+ * account, [localUser] from the shell) wins over a stale Demo
+ * standing, so fictional classes are never labelled (or shown) as
+ * a real student's. Standing decides only when nobody is named
+ * (null/blank is transition noise, not a real account); a
+ * signed-out account is Bridge. Both read the watch; this one
+ * judgement is what drives the demo label on screen, in the class
+ * sheet, and in the PDF export.
  */
-internal fun timetableDataSource(demoStanding: Boolean, username: String?): TimetableDataSource =
-    if (demoStanding || username?.trim().equals("DEMO2026", ignoreCase = true)) {
-        TimetableDataSource.DemoBundle
-    } else {
-        TimetableDataSource.Bridge
-    }
+internal fun timetableDataSource(
+    demoStanding: Boolean,
+    username: String?,
+    localUser: String? = null,
+): TimetableDataSource {
+    val identities = listOf(username, localUser)
+        .mapNotNull { it?.trim()?.takeIf { name -> name.isNotEmpty() } }
+    val demoAccount = identities.none { !it.equals(DEMO_USERNAME, ignoreCase = true) } &&
+        (demoStanding || identities.any { it.equals(DEMO_USERNAME, ignoreCase = true) })
+    return if (demoAccount) TimetableDataSource.DemoBundle else TimetableDataSource.Bridge
+}
+
+private const val DEMO_USERNAME = "DEMO2026"
 
 /** FFI record → display record: a 1:1 field copy, absent stays absent. */
 internal fun ErpTimetable.toTimetableRecord(): TimetableRecord = TimetableRecord(

@@ -1,11 +1,18 @@
 # Branding — MITAOE Mate
 
 Status: refined cookie-M icon in place (21 Dec 2026), generated from one
-geometry by `scripts/generate_logo.py` (preview PNG + Android vectors).
-On-device check still needed before any public release (see below). Inspiration, not a patched copy, of MITAOE Mate
-(design/themes reused under MIT licence, credit retained in `LICENSE`/README;
-logic/screens written clean for MITAOE), and its name, icon and
-branding are its own — nothing below reuses the MITAOE Mate mascot.
+geometry by `scripts/generate_logo.py` (preview PNG + SVG + Android
+vectors). On-device check still needed before any public release (see
+below). Based on Vitap Mate (architecture/design reused under MIT
+licence, credit to Vitap Mate by itsAster0 recorded in README Credits
+and in-app — footer "based on" wording plus a Vitap Mate MIT entry in
+the open-source licences list, both fixed in source, see "Name and
+trademark cautions"; upstream holder verified and the upstream
+copyright line restored in `LICENSE`; `LICENSE.txt`/`AL2.0`/`LGPL2.1`
+packaging exclusions removed in source — verification in the built
+APK is still pending; logic/screens written clean for MITAOE), and
+its name, icon and branding are its own — nothing below reuses the
+Vitap Mate mascot.
 
 ## Identity
 
@@ -40,16 +47,13 @@ branding are its own — nothing below reuses the MITAOE Mate mascot.
   below. Do not point the README back at the PNG until the push helper
   is verified to include binary files and the pushed tree is checked.
 - **Regenerating:** `python3 scripts/generate_logo.py` (Pillow) rewrites
-  the PNG preview and the six badge vectors from the same geometry, so
-  they cannot drift apart. Edit the geometry/palette there, not in the
-  XML. The SVG was derived from the same geometry values in that script
-  (badge r=23 in the 108 viewport, 9 lobes, amp 0.04, M/diamond/chip as
-  coded there); teaching the generator to emit the SVG too is flagged
-  in docs/COORDINATION.md so the SVG cannot silently drift.
+  the PNG preview, the SVG preview (`docs/logo-preview.svg`) and the six
+  badge vectors from the same geometry, so they cannot drift apart. Edit
+  the geometry/palette there, not in the XML or the SVG.
 
 ## Audit (47 files under `app/res/`, plus the manifest; recount 21 Dec 2026)
 
-What still carried MITAOE Mate branding before this change:
+What still carried Vitap Mate branding before this change:
 
 | Asset | Was | Now |
 |---|---|---|
@@ -122,7 +126,7 @@ yellow/white, light badge on orange/green/blue (`lightBadge` in
    window look right on a real API 31+ device (not verifiable on this VM:
    no Android SDK; CI is the compiler).
 4. Any in-app illustration/mascot the screens workstream finds — replace
-   with own artwork, do not reuse MITAOE Mate's.
+   with own artwork, do not reuse Vitap Mate's.
 
 ## Font
 
@@ -135,9 +139,11 @@ Font License 1.1 — verify the licence file in the exact release used):
 
 1. Download the official variable font (`InterVariable.ttf`) and its
    `LICENSE.txt` from the upstream release; keep the licence in the repo
-   (e.g. `docs/licenses/` or beside the font) and credit it in-app
-   (About/licenses screen) as the OFL requires the copyright/licence
-   notice to travel with the font.
+   (e.g. `docs/licenses/` or beside the font) and credit it in-app: the
+   expandable "Open-source licences" list in `Credits()`
+   (`shell/src/mitaoemate/UpdatesScreen.kt`) already exists — add the
+   font's entry there, as the OFL requires the copyright/licence notice
+   to travel with the font.
 2. Put the font where the design module loads fonts from (check how the
    removed Google Sans Flex was wired — font resource / Compose
    `FontFamily` in the design/theme code; that wiring is outside
@@ -166,9 +172,19 @@ has not been read in the copy actually downloaded.
   rename (the label is a single string, `app_name`; the applicationId
   `com.mitaoe.mate` would be the painful part once users have it
   installed — another reason to settle the name before any wide release).
-- MITAOE Mate credit: the code is MIT-licensed and the credit/licence
-  must stay (README + `LICENSE`), but do not use MITAOE Mate's name, icon
-  or mascot in a way that suggests this is their app or endorsed by them.
+- Vitap Mate credit: upstream is MIT-licensed; the credit to Vitap Mate
+  by itsAster0 must stay in README and in-app. The in-app credit is
+  fixed in source: the `Credits()` footer in
+  `shell/src/mitaoemate/UpdatesScreen.kt` reads "Architecture and design
+  based on Vitap Mate by itsAster0 and contributors (MIT licensed).",
+  and the expandable "Open-source licences" list in the same `Credits()`
+  carries a "Vitap Mate — MIT License" entry. The upstream holder has
+  been verified and the upstream copyright line restored in `LICENSE`
+  (alongside the MITAOE Mate lines). The `LICENSE.txt`/`AL2.0`/`LGPL2.1`
+  packaging exclusions have been removed in source (`app/module.yaml`);
+  verification in the built APK is still pending. Do not use Vitap
+  Mate's name, icon or mascot in a way that suggests this is their app
+  or endorsed by them.
 - Screenshots/marketing must not show real student data or imply official
   status; mock fixtures only until the ERP work is authorised and real.
 

@@ -1,7 +1,10 @@
 # Phase F — Login/auth clean design (MasterSoft session state machine)
 
 Design prep, 22 Dec 2026; captcha sections updated the same day for
-Kunal's 08:20 IST auto-captcha order (below). **No ERP login attempted
+Kunal's 08:20 IST auto-captcha order (below).
+
+**Current truth (23 Dec 2026):** `REAL_ERP_LOGIN_ENABLED = true` with **manual captcha only**; real ERP wiring is done (fetch / sweep / term discovery / owner stamp); demo stays separate and labelled; **payment never, fees read-only**; auto-captcha is uncalibrated/off; branch `wiring-real-erp` push is pending. Earlier demo-only / hard-disabled status lines below are dated history, not current truth. Design sections below that say demo-only / hard-disabled /
+auto-first describe the 22 Dec design state; this note wins. **No ERP login attempted
 for this doc, no credentials used or recorded.** Green baseline this
 design sits on: App Build #60 SUCCESS at commit `e3423642`
 (`docs/COORDINATION.md` green-baseline record).
@@ -41,7 +44,7 @@ below).
   wires the path; flipping calibration needs consented labelled samples
   meeting the enable bar in `docs/AUTO-CAPTCHA-PREP.md`, plus the
   ToS/Play reading (F22) before shipping auto-fill to students. The
-  legacy ERP solver (40-attempt loop, ERP-trained) stays deleted —
+  legacy VTOP solver (40-attempt loop, VTOP-trained) stays deleted —
   it is not this solver (§2.4).
 - **No silent auto-relogin promise.** Sealed password may prefill;
   submission with captcha is user-initiated. Background sync (E23) is gated
@@ -49,7 +52,8 @@ below).
   known lockout policy (`docs/PLAN.md:767-772`; E21–E23 gated,
   `docs/PLAN.md:505-507`).
 - **Pending decisions are flag-only** (§9 below). This doc decides none of
-  D1/D2/D3, backup, biometric gate, targetSdk, etc.
+  D2/D3, backup, biometric gate, etc. (D1 settled leave-as-is and
+  targetSdk pinned 37, both 23 Dec 2026 — neither is pending.)
   (`docs/COORDINATION.md:217-255`).
 
 Claim labels follow `docs/ERP-MECHANICS.md:22-31`: **[V]** verified in the
@@ -108,7 +112,7 @@ that seam, not around invented mechanics.
 
 ## 2. Current code state (evidence)
 
-### 2.1 Kotlin login UI — demo-only, real login hard-disabled
+### 2.1 Kotlin login UI — real login enabled, manual captcha (23 Dec; 22 Dec state below is history)
 
 - `features/login/.../LoginScreen.kt:56-61`: "real ERP login is
   hard-disabled in this build… there is deliberately no username/password
@@ -118,8 +122,9 @@ that seam, not around invented mechanics.
   legacy ERP client." (RED-TEAM-2 P0-1, `docs/RED-TEAM-2.md:56`.)
   Update 22 Dec: a Kotlin captcha form now exists
   (`features/login/.../CaptchaChallenge.kt`, auto status + manual field)
-  but stays unreachable behind `REAL_ERP_LOGIN_ENABLED = false`; the
-  demo-only statement above still describes the shipped build.
+  and is now reachable: `REAL_ERP_LOGIN_ENABLED = true` (23 Dec),
+  manual captcha only; demo stays separate/labelled. The demo-only
+  statement above is 22 Dec history, not the shipped build.
 - The only sign-in call is `openDemo()` → `core().signIn(id, DEMO_USERNAME,
   DEMO_PASSWORD)` with compile-time demo constants
   (`LoginScreen.kt:144-156`, constants at `:364-365`); a `NeedsOtp` result
@@ -198,9 +203,10 @@ Update 22 Dec: an `erp-client` crate now exists (`rust/erp-client/`,
 login/menu/transport + write-action seams) and `erp-proto` carries
 `login_flow.rs` + `captcha_solver.rs` implementing the auto-first /
 manual-fallback rule above; the Kotlin captcha form exists behind
-`REAL_ERP_LOGIN_ENABLED = false`. What still does **not** exist: a
-real, enabled login — real ERP login stays hard-disabled/demo-only
-until the login dance is verified end-to-end and calibration lands;
+`REAL_ERP_LOGIN_ENABLED = true` (23 Dec), manual captcha only, real
+ERP fetch/sweep/term discovery/owner stamp wired. What still does
+**not** exist: auto-captcha calibration (off) and live-session
+sitting verification of the login dance end-to-end;
 request builders for uncaptured mechanics still return
 `ReconPending` page by page.
 
@@ -245,7 +251,7 @@ clean (`:346`); `mmate-core`/`mmate-domain`/`mmate-ffi` → narrow clean
 - **Legacy automated captcha solving with retry loop**: `Solver` fn
   type and `MAX_CAPTCHA_ATTEMPTS = 40` (`rust/page-proto/src/login.rs`,
   loop in the same file), solver wired in
-  `rust/page-client/src/client/auth.rs`. This 40-attempt ERP-trained
+  `rust/page-client/src/client/auth.rs`. This 40-attempt VTOP-trained
   loop is **not** inherited: the new solver (§2.2) is clean-written,
   on-device, max 1 auto attempt per login, manual fallback, no loop.
 - **Silent re-login with saved password**: `relogin` /
@@ -426,9 +432,11 @@ lockout on the same identity without full sign-out (§6).
 
 ---
 
-## 4. Captcha flow UX — auto first, manual fallback [I]
+## 4. Captcha flow UX — manual only now; auto uncalibrated/off [I]
 
-Per Kunal's 22 Dec 08:20 order: solver tries first (once, §3), the
+Shipped behaviour (23 Dec 2026) is manual captcha only. The 22 Dec
+08:20 auto-first design below (solver tries first once, §3) is future
+work gated on calibration + enable bar + F22; the
 student reviews/edits any pre-fill, and manual entry is always there.
 Until calibration lands (`AUTO_CAPTCHA_CALIBRATED = false`) every
 challenge is manual in practice — the UX must say so honestly, never
@@ -512,7 +520,7 @@ become a free replay channel (`auth.rs:161-164`).
 
 ## 6. Demo-mode separation, fail-closed [I]
 
-Permanent form of today's demo-only gate (§2.5):
+Permanent form of the demo/real separation gate (§2.5; demo-only era over, 23 Dec):
 
 1. **One identity at a time.** Entering demo from `SignedOut` only;
    entering real sign-in from demo first tears demo down (bundle files,
@@ -635,10 +643,10 @@ not settle the decision.
 | F-D5 | **Password field retention** after `CaptchaWrong` (keep typed vs clear) | Keep in-form only, never persisted; clear on `InvalidCredentials` | Phase F UX |
 | F-D6 | **WebView manual navigation** that could reach payment pages; generic portal link on fees (COORDINATION; PLAN §4d) | Payment guard on; no portal/pay link on fees | Before real login / v1 freeze |
 | F-D7 | **Backup / data extraction** incl. `settings.json` identity fields (COORDINATION) | Credential/session material excluded regardless; identity-fields question untouched | Before real login; re-audit Phase 1 |
-| D1 | Server crates delete vs freeze-and-exclude (PLAN §2c) | Legacy auth code reference-only either way (§2.4) | Before Phase 1 excision |
+| D1 | **SETTLED leave-as-is (Kunal, 23 Dec 2026 01:25 IST)** — not pending | Legacy auth code reference-only (§2.4) | Settled — no gate |
 | D2 | Name/trademark + distribution (PLAN §7) | Disclaimer copy names current app name only | Before Play upload |
 | D3 | MCP hosting / credential custody (PLAN §4e) | No server custody; local only | Before remote MCP |
-| — | targetSdk, themes, Wrapped, font, Play in-app update, crate naming, signing/ABI, icon variants, lifecycle L1–L10 | Untouched by Phase F | Per register |
+| — | themes, Wrapped, font, Play in-app update, crate naming, signing/ABI, icon variants, lifecycle L1–L10 (targetSdk settled pinned 37) | Untouched by Phase F | Per register |
 
 Also measurement-gated, not preference-gated: background sync / widgets /
 inbox (E21–E23) unlock only on measured session ≥ ~24 h + captcha-free
@@ -692,8 +700,8 @@ decision with those numbers, capped at one gated attempt.
 - `erp-client` login dance (challenge fetch → solver once → student
   review/manual → one POST → outcome classification) over captured
   mechanics; session restore + label→href discovery; expiry detection
-  per captured signal. (Crate + seams exist 22 Dec; enabled real login
-  and calibration do not.)
+  per captured signal. (Crate + seams 22 Dec; enabled real login
+  with manual captcha landed 23 Dec; calibration does not exist.)
 - Clean-core session orchestration implementing §3 (states, gate
   persistence per identity, teardown §7, demo separation §6).
 - Kotlin captcha login form + cooldown/lockout/expiry/drift screens +

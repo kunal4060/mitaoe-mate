@@ -291,4 +291,118 @@ class OdApplyFormTest {
             ),
         )
     }
+
+    @Test
+    fun capturedFormIsBlockedByEmptyOdEventOptions() {
+        // The real form as captured 22 Dec 2026
+        // (docs/WRITE-FORM-CAPTURE-22DEC.md), labels/options verbatim.
+        // Field names stay invented: discovery supplies the real ones.
+        val captured = OdApplyFormSchema(
+            formId = 22,
+            fields = listOf(
+                OdFormFieldSchema(
+                    name = "f_session",
+                    label = "Session",
+                    kind = OdFieldKind.Select,
+                    required = true,
+                    prefilled = "2026-27",
+                    options = listOf(OdFieldOption("2026-27", "2026-27")),
+                ),
+                OdFormFieldSchema(
+                    name = "f_od_leave_type",
+                    label = "OD / Leave Type",
+                    kind = OdFieldKind.Select,
+                    required = true,
+                    options = listOf(
+                        OdFieldOption("Normal OD", "Normal OD"),
+                        OdFieldOption("Special OD", "Special OD"),
+                    ),
+                ),
+                OdFormFieldSchema(
+                    name = "f_leave_type",
+                    label = "OD Leave Type",
+                    kind = OdFieldKind.Select,
+                    required = true,
+                    options = listOf(
+                        OdFieldOption("Seek Leave", "Seek Leave"),
+                        OdFieldOption("Event/Sports", "Event/Sports"),
+                        OdFieldOption(
+                            "Family Function/Rituals",
+                            "Family Function/Rituals",
+                        ),
+                    ),
+                ),
+                OdFormFieldSchema(
+                    name = "f_od_event",
+                    label = "OD Event",
+                    kind = OdFieldKind.Select,
+                    required = true,
+                    // Captured with empty options: required but
+                    // unfillable, so submit blocks naming it.
+                    options = emptyList(),
+                ),
+                OdFormFieldSchema(
+                    name = "f_from",
+                    label = "From Date",
+                    kind = OdFieldKind.Date,
+                    required = true,
+                ),
+                OdFormFieldSchema(
+                    name = "f_to",
+                    label = "To Date",
+                    kind = OdFieldKind.Date,
+                    required = true,
+                ),
+                OdFormFieldSchema(
+                    name = "f_reason",
+                    label = "Reason",
+                    kind = OdFieldKind.Text,
+                    required = true,
+                ),
+                OdFormFieldSchema(
+                    name = "f_upload",
+                    label = "Upload Document",
+                    kind = OdFieldKind.File,
+                ),
+            ),
+            submitLabel = "Submit",
+        )
+        val filledCaptured = mapOf(
+            "f_od_leave_type" to "Normal OD",
+            "f_leave_type" to "Event/Sports",
+            "f_from" to "09/01/2027",
+            "f_to" to "09/01/2027",
+            "f_reason" to "Android development workshop",
+        )
+        // Everything fillable is filled, yet OD Event blocks loudly.
+        assertEquals(
+            OdApplySubmitState.BlockedUnknownRequired(listOf("OD Event")),
+            odApplySubmitState(captured, filledCaptured, demoMode = false),
+        )
+        // Demo never submits, blocked form or not.
+        assertEquals(
+            OdApplySubmitState.DemoDisabled,
+            odApplySubmitState(captured, filledCaptured, demoMode = true),
+        )
+        // Once the ERP serves OD Event options, the same filled form
+        // is Ready for the review/confirm step (still behind
+        // OD_APPLY_ENABLED at the entry, and the FFI gateway).
+        val withEventOptions = captured.copy(
+            fields = captured.fields.map {
+                if (it.name == "f_od_event") {
+                    it.copy(options = listOf(OdFieldOption("WS", "Workshop")))
+                } else {
+                    it
+                }
+            },
+        )
+        assertEquals(
+            OdApplySubmitState.Ready,
+            odApplySubmitState(
+                withEventOptions,
+                filledCaptured + ("f_od_event" to "WS"),
+                demoMode = false,
+            ),
+        )
+    }
 }

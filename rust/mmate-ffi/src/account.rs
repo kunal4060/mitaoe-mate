@@ -16,8 +16,7 @@ use crate::{
 
 /// Poll one sign-in to completion on its dedicated thread. The
 /// foreign `NetPort` future (and any lock waiter) wakes this thread
-/// through the waker when it can make progress. Same pattern as the
-/// `erp-login` thread in `login.rs`.
+/// through the waker when it can make progress.
 fn block_on<F: Future>(future: F) -> F::Output {
     use std::task::{Context, Poll, Wake};
     struct Unpark(std::thread::Thread);
@@ -164,7 +163,7 @@ impl Core {
     ) -> Result<SignIn, CoreError> {
         // Not `catch_async_result(self.0.sign_in(..))`: that future
         // is not `Send` (see `login_on_thread`), so it runs whole
-        // on a dedicated thread, like the `erp-login` dance.
+        // on a dedicated thread.
         let core = self.0.clone();
         login_on_thread("erp-sign-in", move || async move {
             core.sign_in(flow, username, password).await
@@ -179,11 +178,10 @@ impl Core {
     /// and `AlreadySignedIn` means the core already installed and
     /// saved the session. Not a credential attempt: no password is
     /// submitted and no attempt budget is consumed. This is the
-    /// session-adopting path the Kotlin gateway switches to; the
-    /// standalone `ErpLoginFlow` exports stay until that switch
-    /// lands. Unreachable while the Kotlin real-login gate is
-    /// closed. Errors are the core's student-facing `CoreError`,
-    /// exactly as `sign_in` returns them.
+    /// session-adopting path the Kotlin gateway uses — the only
+    /// login path; there is no standalone login handle with its
+    /// own attempt gate. Errors are the core's student-facing
+    /// `CoreError`, exactly as `sign_in` returns them.
     pub async fn fetch_login_challenge(
         &self,
         flow: String,

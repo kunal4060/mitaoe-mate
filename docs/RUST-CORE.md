@@ -1,12 +1,12 @@
 # Rust core — architecture map and MITAOE rename/replace/drop plan
 
 > **Superseded on copy scope (21 Dec 2026 clarification): inspiration, not patched
-> copy.** Design/themes reuse is approved (MIT, credit retained); logic, data layer
+> copy.** Design/themes reuse is approved (MIT, credit in README; LICENSE holder pending verification); logic, data layer
 > and screens are written clean for MITAOE. Any "copy / adapt / prune the copied
 > tree" wording below is historical — [PLAN.md](PLAN.md) and
-> [ARCHITECTURE.md](ARCHITECTURE.md) win where they conflict. ERP login is
-> hard-disabled (demo-only) until the clean erp-client lands; fees are read-only
-> with no payment surface; the app is phone-only with no server.
+> [ARCHITECTURE.md](ARCHITECTURE.md) win where they conflict. **Current truth (23 Dec 2026):** `REAL_ERP_LOGIN_ENABLED = true` with **manual captcha only**; real ERP wiring is done (fetch / sweep / term discovery / owner stamp); demo stays separate and labelled; **payment never, fees read-only**; auto-captcha is uncalibrated/off; branch `wiring-real-erp` push is pending. Earlier demo-only / hard-disabled status lines below are dated history, not current truth.
+> The app is phone-only with no server; audit/inventory rows below are
+> the dated state at writing.
 >
 
 Status: inventory + plan only (21 Dec 2026). No crate or directory was renamed
@@ -18,7 +18,7 @@ mechanically from the copied tree.
 Context that drives every decision here: MITAOE Mate is phone-only for the
 MVP — the student's own MasterSoft ERP login (`mitaoe.mastersofterp.in`),
 cache-first, no server storing credentials (see README). ERP login is
-hard-disabled (demo-only) until the clean erp-client lands, and
+enabled with manual captcha only (23 Dec 2026, see banner), and
 `rust/erp-proto/` is a workspace member (mock fixtures only). This plan
 aligns with that: `page-proto` is *not* renamed in place; it stays frozen as
 the reference implementation until `erp-proto` is wired in, then it is
@@ -207,7 +207,7 @@ before internal pruning of ERP features.
 | `erp-verifier` | drop | — | proof verifier binary |
 | `mmate-server` | drop | — | only used by the three server crates above |
 
-Naming note: `mmate-*` mirrors `mmate-*` (MITAOE Mate → MITAOE Mate) and
+Naming note: `mmate-*` mirrors upstream `vmate-*` (Vitap Mate → MITAOE Mate) and
 keeps `erp-*` for the ERP-facing layer (`erp-proto`, `erp-client`,
 `erp-analytics`), matching the erp-data-layer workstream's choice. If the
 hub prefers `mitaoe-*` over `mmate-*`, decide before Phase 2 — it is a

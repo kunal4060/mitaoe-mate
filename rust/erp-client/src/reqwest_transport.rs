@@ -1,7 +1,14 @@
 //! reqwest transport (feature `reqwest`): desktop, MCP and tests.
 //!
-//! rustls + ring + bundled webpki roots, like `page-client` — no
-//! system certificate store, no OpenSSL (deny.toml bans both).
+//! rustls + ring + bundled webpki roots at runtime, like
+//! `page-client`, via a preconfigured TLS config — the system
+//! certificate store is never read. That is not a graph property:
+//! reqwest's `rustls-no-provider` still pulls
+//! `rustls-platform-verifier` and its helpers into this feature's
+//! graph (preconfiguring keeps them unused), and deny.toml bans
+//! OpenSSL/native-tls/aws-lc, not the verifier crates. The shipped
+//! Android build enables no `reqwest` feature, so none of this is
+//! in the phone library.
 //! Redirects are never followed and reqwest's cookie store is
 //! never enabled: the client's host-pinned jar is the only jar.
 //! Body caps are enforced while streaming, and failures are
@@ -37,12 +44,18 @@ impl ReqwestTransport {
         connect_timeout: Duration,
         request_timeout: Duration,
     ) -> Result<Self, TransportError> {
-        let mut roots = rustls::RootCertStore {
+        // Webpki roots only: no bundled intermediate for the
+        // mitaoe.mastersofterp.in chain (unlike legacy
+        // page-client's Sectigo extra root), and no certificate
+        // pinning. That is a conscious decision — credential
+        // protection is the origin pinning in `url.rs`, which
+        // keeps every request on that one origin; TLS here is
+        // ordinary webpki chain validation. Loopback mock
+        // servers in tests speak plain http, so these roots
+        // only matter for the real https ERP origin.
+        let roots = rustls::RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
-        // Loopback mock servers in tests speak plain http; the
-        // roots only matter for the real https ERP origin.
-        let _ = &mut roots;
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))

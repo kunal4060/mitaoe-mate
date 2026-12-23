@@ -1477,7 +1477,6 @@ dependencies = [
  "boltffi",
  "erp-analytics",
  "erp-client",
- "erp-proto",
  "futures",
  "mmate-core",
  "mmate-domain",

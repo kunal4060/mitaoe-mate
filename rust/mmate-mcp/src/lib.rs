@@ -8,7 +8,10 @@
 //! - [`cache_core::CacheCore`] — the real data path: read-only over
 //!   the `erp_bridge` envelope files the app already synced
 //!   (`<data_dir>/erp-pages/real/…`), decoded against the `erp-proto`
-//!   page registry and freshness-stamped from each envelope. An
+//!   page registry and freshness-stamped from each envelope, and
+//!   owner-verified against the app's current-term record: another
+//!   student's or an unstamped envelope, or a missing/unstamped
+//!   owner manifest, is never served. An
 //!   absent/corrupt/wrong-schema cache is a structured
 //!   `cache_unavailable` error, never mock data, an empty list or
 //!   zeroed numbers.

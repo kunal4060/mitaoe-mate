@@ -1,13 +1,18 @@
-//! The clean change inbox: what a sync sweep found that the cached
-//! copy did not have, one [`ErpInboxChange`] each, newest first.
+//! The clean change inbox: what a sync sweep or a per-page fetch
+//! found that the cached copy did not have, one
+//! [`ErpInboxChange`] each, newest first.
 //!
-//! The sweep ([`super::sweep::diff_inbox`]) produces structured
+//! [`super::sweep::diff_inbox`] produces structured
 //! [`InboxChange`]s — attendance percent moves and new notices, the
-//! only pages it diffs — and [`Core::erp_sweep`] persists them here
-//! through [`Core::record_inbox_changes`]. Nothing else records:
-//! a legacy page write no longer diffs into the inbox (the legacy
-//! `pages/changes.rs` and its `changes.json` are gone; a leftover
-//! legacy file is forgotten with the student, never read).
+//! only pages it diffs — and every store path persists them here:
+//! the sweep through [`Core::record_inbox_changes`], a per-page
+//! fetch or term-discovery store through
+//! [`Core::record_inbox_changes_locked`] under the same cache lock
+//! (and epoch check) as the envelope write it diffs. Nothing else
+//! records: a legacy page write no longer diffs into the inbox
+//! (the legacy `pages/changes.rs` and its `changes.json` are gone,
+//! and a leftover legacy file is forgotten with the student,
+//! never read).
 //!
 //! The store lives inside the ERP cache namespace
 //! (`erp-pages/<namespace>/change-inbox.json`, reserved in
@@ -83,6 +88,12 @@ impl From<InboxChange> for ErpInboxChangeDetail {
 /// drop alone, not the whole inbox with them.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct InboxStore {
+    /// Owner stamp of the student these changes belong to
+    /// (`cache_io::owner_stamp`); a store stamped for anyone else
+    /// — or unstamped, from before owner stamping — reads empty
+    /// for this student, so an orphaned inbox is never inherited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<String>,
     /// Newest first.
     #[serde(default, deserialize_with = "stored_changes")]
     changes: Vec<ErpInboxChange>,
@@ -356,7 +367,7 @@ impl Core {
         });
     }
 
-    /// Persists a sweep's inbox changes in `namespace`, stamped
+    /// Persists inbox changes in `namespace`, stamped
     /// strictly after everything already recorded or marked
     /// seen/notified — even within one millisecond (parallel sync
     /// lanes) or after the clock moves back: ids are `<at_ms>-<n>`
@@ -371,35 +382,72 @@ impl Core {
         if changes.is_empty() {
             return 0;
         }
+        let mut added = 0;
+        self.update_inbox_in(Some(namespace), |store| {
+            added = self.add_inbox_changes(store, changes);
+        });
+        added
+    }
+
+    /// [`Self::record_inbox_changes`] for a caller already holding
+    /// the `erp_cache` lock with the identity gate and epoch check
+    /// passed — the per-page fetch / term-discovery store, which
+    /// diffs and records inside the same lock as the envelope write
+    /// so a sign-out or student switch cannot interleave between
+    /// storing the new payload and filing its changes (or file one
+    /// student's changes under the next). Returns how many were
+    /// added and the unseen count to push to the shell once the
+    /// caller drops the lock ([`Self::push_inbox_unseen`]).
+    pub(crate) fn record_inbox_changes_locked(
+        &self,
+        namespace: CacheNamespace,
+        changes: Vec<InboxChange>,
+    ) -> (usize, u32) {
+        let mut added = 0;
+        let unseen = self.update_inbox_locked(namespace, |store| {
+            added = self.add_inbox_changes(store, changes);
+        });
+        (added, unseen)
+    }
+
+    /// Pushes an unseen count computed under the `erp_cache` lock
+    /// (see [`Self::record_inbox_changes_locked`]) to the shell.
+    pub(crate) fn push_inbox_unseen(&self, unseen: u32) {
+        self.events
+            .shell
+            .update(|view| view.unseen_changes = unseen);
+    }
+
+    /// Adds `changes` to `store`, stamped strictly after everything
+    /// already recorded or marked seen/notified (see
+    /// [`Self::record_inbox_changes`]); how many were added.
+    fn add_inbox_changes(&self, store: &mut InboxStore, changes: Vec<InboxChange>) -> usize {
         let details: Vec<ErpInboxChangeDetail> = changes
             .into_iter()
             .map(ErpInboxChangeDetail::from)
             .collect();
-        let mut added = 0;
-        self.update_inbox_in(Some(namespace), |store| {
-            let mut at_ms = self.shared.runtime.clock().now_ms();
-            for bound in [
-                store.changes.iter().map(|change| change.at_ms).max(),
-                Some(store.seen_ms),
-                store.notified_ms,
-                store.seen_kinds.values().copied().max(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if at_ms <= bound {
-                    at_ms = bound.saturating_add(1);
-                }
+        let mut at_ms = self.shared.runtime.clock().now_ms();
+        for bound in [
+            store.changes.iter().map(|change| change.at_ms).max(),
+            Some(store.seen_ms),
+            store.notified_ms,
+            store.seen_kinds.values().copied().max(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if at_ms <= bound {
+                at_ms = bound.saturating_add(1);
             }
-            added = store.add(details, at_ms);
-            let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
-            for change in store.changes.iter().take(added) {
-                *kinds.entry(kind_name(change.kind())).or_default() += 1;
-            }
-            for (kind, n) in kinds {
-                info!(kind, n, "changes recorded");
-            }
-        });
+        }
+        let added = store.add(details, at_ms);
+        let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+        for change in store.changes.iter().take(added) {
+            *kinds.entry(kind_name(change.kind())).or_default() += 1;
+        }
+        for (kind, n) in kinds {
+            info!(kind, n, "changes recorded");
+        }
         added
     }
 
@@ -520,10 +568,19 @@ impl Core {
     /// `erp_cache` lock and has passed the identity gate.
     fn read_inbox_store(&self, namespace: CacheNamespace) -> InboxStore {
         match self.erp_cache().read_inbox(namespace) {
-            Ok(Some(bytes)) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                warn!(%error, "change inbox unreadable; starting empty");
-                InboxStore::default()
-            }),
+            Ok(Some(bytes)) => {
+                let store: InboxStore = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                    warn!(%error, "change inbox unreadable; starting empty");
+                    InboxStore::default()
+                });
+                if store.owner != self.erp_owner_stamp() {
+                    // Another student's inbox (or an unstamped
+                    // orphan): empty for this student, and the
+                    // next update rewrites it stamped for them.
+                    return InboxStore::default();
+                }
+                store
+            }
             Ok(None) => InboxStore::default(),
             Err(error) => {
                 warn!(%error, "change inbox not read");
@@ -567,33 +624,44 @@ impl Core {
             if self.erp_epoch_still(namespace, epoch).is_err() {
                 return;
             }
-            let current = self.read_inbox_store(namespace);
-            let mut next = current.clone();
-            change(&mut next);
-            if next == current {
-                // Still push below: the shell count may be stale
-                // (e.g. the file was cleared externally and this
-                // update found an already-empty store).
-                current.unseen_count()
-            } else {
-                match serde_json::to_string(&next)
-                    .map_err(|error| error.to_string())
-                    .and_then(|json| {
-                        self.erp_cache()
-                            .write_inbox(namespace, &json)
-                            .map_err(|error| error.to_string())
-                    }) {
-                    Ok(()) => next.unseen_count(),
-                    Err(error) => {
-                        warn!(%error, "change inbox not saved");
-                        current.unseen_count()
-                    }
+            self.update_inbox_locked(namespace, change)
+        };
+        self.push_inbox_unseen(unseen);
+    }
+
+    /// The read-modify-write itself; the caller holds the
+    /// `erp_cache` lock and has passed the identity gate and epoch
+    /// check, so the owner stamp written is that identity's.
+    /// Returns the unseen count to push once the lock is dropped.
+    fn update_inbox_locked(
+        &self,
+        namespace: CacheNamespace,
+        change: impl FnOnce(&mut InboxStore),
+    ) -> u32 {
+        let current = self.read_inbox_store(namespace);
+        let mut next = current.clone();
+        next.owner = self.erp_owner_stamp();
+        change(&mut next);
+        if next == current {
+            // Still pushed by the caller: the shell count may be
+            // stale (e.g. the file was cleared externally and this
+            // update found an already-empty store).
+            current.unseen_count()
+        } else {
+            match serde_json::to_string(&next)
+                .map_err(|error| error.to_string())
+                .and_then(|json| {
+                    self.erp_cache()
+                        .write_inbox(namespace, &json)
+                        .map_err(|error| error.to_string())
+                }) {
+                Ok(()) => next.unseen_count(),
+                Err(error) => {
+                    warn!(%error, "change inbox not saved");
+                    current.unseen_count()
                 }
             }
-        };
-        self.events
-            .shell
-            .update(|view| view.unseen_changes = unseen);
+        }
     }
 }
 

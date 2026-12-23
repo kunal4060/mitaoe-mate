@@ -2,11 +2,12 @@
 //! [`Core`].
 
 use erp_analytics::calendar_diff::{CalendarDiff, CalendarRow};
-use erp_analytics::records::{AttendanceDetail, CourseOutlook, TimetableDay};
+use erp_analytics::records::{CourseOutlook, TimetableDay};
 use erp_analytics::wrapped::{WrappedReport, WrappedStale};
 use mmate_domain::erp_pages::{
-    ErpAcademicCalendar, ErpAttendance, ErpExamSchedule, ErpInboxChange, ErpInboxKind,
-    ErpInboxNotificationBatch, ErpInternalMarks, ErpProfile, ErpResults, ErpTimetable,
+    ErpAcademicCalendar, ErpAttendance, ErpAttendanceDetail, ErpExamSchedule, ErpInboxChange,
+    ErpInboxKind, ErpInboxNotificationBatch, ErpInternalMarks, ErpProfile, ErpResults,
+    ErpTimetable,
 };
 use mmate_domain::policy::problem::CoreError;
 
@@ -60,7 +61,7 @@ impl Core {
         &self,
         flow: String,
         course_key: String,
-    ) -> Option<AttendanceDetail> {
+    ) -> Option<ErpAttendanceDetail> {
         self.0.cached_attendance_detail(flow, course_key)
     }
 
@@ -68,7 +69,7 @@ impl Core {
         &self,
         flow: String,
         course_key: String,
-    ) -> Result<AttendanceDetail, CoreError> {
+    ) -> Result<ErpAttendanceDetail, CoreError> {
         catch_async_result(self.0.fetch_attendance_detail(flow, course_key)).await
     }
 

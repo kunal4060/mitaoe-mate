@@ -196,7 +196,6 @@ class NoticesFilterTest {
                     expiresOn = null,
                     hasAttachment = false,
                     attachmentLabel = "Ignored label",
-                    attachmentUrl = "https://example.edu/ignored.pdf",
                 ),
             ),
             fetchedAtUnix = 0uL,
@@ -209,10 +208,9 @@ class NoticesFilterTest {
         assertEquals(emptyList(), notice.body)
         assertNull(notice.source)
         assertNull(notice.expiresOn)
+        // No attachment printed: its label is dropped with it. (The
+        // attachment URL is never stored at all — no field carries it.)
         assertNull(notice.attachment)
-        // No attachment printed: its URL is dropped like its label,
-        // never retained for a later open.
-        assertNull(notice.attachmentUrl)
         assertFalse(notice.unread)
         assertEquals(
             listOf("All", "Unread"),
@@ -222,7 +220,7 @@ class NoticesFilterTest {
     }
 
     @Test
-    fun adapterSplitsBodyLabelsDatesAndDropsSessionHrefs() {
+    fun adapterSplitsBodyLabelsDatesAndAttachmentLabels() {
         val record = NoticesRecord(
             notices = listOf(
                 NoticeRecord(
@@ -235,7 +233,6 @@ class NoticesFilterTest {
                     expiresOn = "2027-01-31",
                     hasAttachment = true,
                     attachmentLabel = null,
-                    attachmentUrl = "/erp/session/download?id=7",
                 ),
                 NoticeRecord(
                     id = "n2",
@@ -247,7 +244,6 @@ class NoticesFilterTest {
                     expiresOn = "someday",
                     hasAttachment = true,
                     attachmentLabel = "Circular (PDF)",
-                    attachmentUrl = "https://example.edu/circular.pdf",
                 ),
             ),
             fetchedAtUnix = 0uL,
@@ -260,37 +256,16 @@ class NoticesFilterTest {
         assertEquals(listOf("First para.", "Second para.", "Third para."), first.body)
         assertEquals("Examination Section", first.source)
         assertEquals("31 Jan 2027", first.expiresOn)
-        // Attachment affordance without a printed label; the session
-        // href is dropped, never kept for rendering or opening.
+        // Attachment affordance without a printed label.
         assertEquals("View Attachment", first.attachment)
-        assertNull(first.attachmentUrl)
         assertTrue(first.unread)
         // Raw printed dates/expiry stay as printed; blank category is absent.
         assertEquals("21 Dec 2026", second.date)
         assertEquals("someday", second.expiresOn)
         assertNull(second.category)
-        assertEquals("https://example.edu/circular.pdf", second.attachmentUrl)
+        assertEquals("Circular (PDF)", second.attachment)
         assertFalse(second.unread)
     }
-    @Test
-    fun adapterDropsCredentialedAndHostlessAttachmentUrls() {
-        fun urlOf(url: String) = NoticesRecord(
-            notices = listOf(
-                NoticeRecord(
-                    id = "n1", title = "T", date = null, category = null,
-                    body = null, source = null, expiresOn = null,
-                    hasAttachment = true, attachmentLabel = "File",
-                    attachmentUrl = url,
-                ),
-            ),
-            fetchedAtUnix = 0uL,
-        ).toNotices().single().attachmentUrl
-        assertNull(urlOf("https://user:pass@example.edu/f.pdf"))
-        assertNull(urlOf("https:///f.pdf"))
-        assertNull(urlOf("https://example.edu\\@evil.example/f.pdf"))
-        assertEquals("https://example.edu/f.pdf", urlOf("https://example.edu/f.pdf"))
-    }
-
     @Test
     fun datesOutside1970To2100StillLabelAndSortByValue() {
         // A printed 2101 expiry is a real date: it labels like any
@@ -314,7 +289,6 @@ class NoticesFilterTest {
                     expiresOn = null,
                     hasAttachment = true,
                     attachmentLabel = "notice.pdf\u202Eexe",
-                    attachmentUrl = "https://example.edu/notice.pdf",
                 ),
             ),
             fetchedAtUnix = 0uL,
@@ -328,55 +302,11 @@ class NoticesFilterTest {
         // The override gone, the label no longer reads as a PDF either.
         assertEquals("notice.pdfexe", notice.attachment)
         assertEquals("File", attachmentChipLabel(notice.attachment!!))
-        // A directly-constructed notice cannot bypass the gate either,
-        // and an attachment URL with no attachment is dropped with it.
-        val direct = notice.copy(
-            id = "d1", title = "Hi\u2066 there", attachment = null,
-            attachmentUrl = "https://example.edu/f.pdf?sessionid=abc",
-        )
+        // A directly-constructed notice cannot bypass the gate either.
+        val direct = notice.copy(id = "d1", title = "Hi\u2066 there", attachment = null)
         val visible = listOf(direct).visibleNotices(demoAccount = true).single()
         assertEquals("Hi there", visible.displayTitle())
-        assertNull(visible.attachmentUrl)
-    }
-
-    @Test
-    fun adapterDropsSessionSignedAndNonPublicAttachmentUrls() {
-        fun urlOf(url: String) = NoticesRecord(
-            notices = listOf(
-                NoticeRecord(
-                    id = "n1", title = "T", date = null, category = null,
-                    body = null, source = null, expiresOn = null,
-                    hasAttachment = true, attachmentLabel = "File",
-                    attachmentUrl = url,
-                ),
-            ),
-            fetchedAtUnix = 0uL,
-        ).toNotices().single().attachmentUrl
-        // Session/signed material is a live credential on any host.
-        assertNull(urlOf("https://example.edu/f.pdf?sessionid=abc"))
-        assertNull(urlOf("https://example.edu/f.pdf?%73essionid=abc"))
-        assertNull(urlOf("https://example.edu/f.pdf#access_token=abc"))
-        assertNull(urlOf("https://example.edu/f.pdf?sig=abc"))
-        assertNull(urlOf("https://example.edu/f.pdf?d=eyJhbGciOiJIUzI1NiJ9.eyJ9"))
-        assertNull(urlOf("https://example.edu/f.pdf;jsessionid=abc"))
-        // Non-public or malformed authorities are not plain public links.
-        assertNull(urlOf("https://localhost/f.pdf"))
-        assertNull(urlOf("https://127.0.0.1/f.pdf"))
-        assertNull(urlOf("https://10.0.0.5/f.pdf"))
-        assertNull(urlOf("https://[::1]/f.pdf"))
-        assertNull(urlOf("https://erp/f.pdf"))
-        assertNull(urlOf("https://example.edu:99999/f.pdf"))
-        assertNull(urlOf("https://example.edu:0/f.pdf"))
-        assertNull(urlOf("https://-evil.example/f.pdf"))
-        assertNull(urlOf("https://example..edu/f.pdf"))
-        assertNull(urlOf("https://exämple.edu/f.pdf"))
-        assertNull(urlOf("https://example.edu/f\u202Epdf"))
-        // Plain public links still pass, port and innocuous query included.
-        assertEquals("https://example.edu/f.pdf?id=7", urlOf("https://example.edu/f.pdf?id=7"))
-        assertEquals(
-            "https://sub.example.edu:8443/f.pdf",
-            urlOf("https://sub.example.edu:8443/f.pdf"),
-        )
+        assertNull(visible.attachment)
     }
 
     @Test

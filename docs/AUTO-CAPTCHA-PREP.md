@@ -1,5 +1,18 @@
 # Auto-captcha preparation package — MITAOE Mate
 
+> **Current truth (23 Dec 2026) — read this banner first; the 22 Dec
+> preparation-only framing below is dated history where it conflicts.**
+> A solver **was** subsequently wired (22 Dec activation), but it is
+> **uncalibrated and effectively off**: `AUTO_CAPTCHA_CALIBRATED = false`,
+> zero templates, it declines and every login falls back to **manual
+> captcha only** (`REAL_ERP_LOGIN_ENABLED = true`). Nothing auto-fills
+> or auto-submits a captcha. No captcha harvesting: calibration samples
+> may come only from normal manual use with the student's permission,
+> and enabling still needs the calibration bar + ToS/Play reading (F22)
+> + Kunal's explicit word. **Payment never, fees read-only.**
+> Upstream precedent is **Vitap Mate** solving **VTOP's** captcha —
+> it does not transfer to MasterSoft.
+
 Preparation only, 22 Dec 2026, on Kunal's order (08:08 IST): *"auto captcha
 ke liye jo lagega bana ke rakho, jab woh bole tabhi app me add karna. Manual
 captcha pehle chalega."*
@@ -58,9 +71,9 @@ Exactly three facts, and no more:
    is *our* defensive cap, not a measured property of the ERP's image —
    a real captcha is presumably far smaller, but nobody has measured it.
 
-Also relevant [V, repo]: the upstream MITAOE Mate solver (767–881 LOC +
+Also relevant [V, repo]: the upstream Vitap Mate solver (767–881 LOC +
 model + 40–50 sample JPEGs; counts differ between ERP-MECHANICS §5 and
-PLAN §5) is trained on **ERP's** captcha and **does not transfer** to
+PLAN §5) is trained on **VTOP's** captcha and **does not transfer** to
 MasterSoft. It is reference evidence that on-device solving is feasible
 in principle for *a* text captcha, and nothing more. Its assets are
 deleted with `page-proto` (PLAN F17); nothing from it is reused here.
@@ -505,7 +518,7 @@ in hand.
   Hence §3.4: nothing dormant in the binary, no remote enable, honest
   listing copy. Distribution is still D2-undecided (Play vs sideload);
   sideloading does not remove the ERP-terms question.
-- **Precedent honesty:** MITAOE Mate solving ERP's captcha is not
+- **Precedent honesty:** Vitap Mate solving VTOP's captcha is not
   evidence that MasterSoft permits solving theirs. Different vendor,
   different terms, different college.
 

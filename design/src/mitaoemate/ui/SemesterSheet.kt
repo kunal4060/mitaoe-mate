@@ -50,11 +50,15 @@ fun SemesterSheet(
     // The banner's X: required, so it can never be wired to a dead no-op again.
     onDismissProblem: () -> Unit,
 ) {
-    // Demo by identity as well as standing (as AccountScreen judges it): the
-    // account can name DEMO2026 before its standing flips to Demo, and the
-    // sample list must stay labelled through that transition.
-    val demo = AppStore.view.account.demo ||
-        AppStore.view.account.username.equals("DEMO2026", ignoreCase = true)
+    // Demo by guarded multi-identity (the canonical AccountIdentity rule):
+    // the account username and the shell's LocalUser slice both judge —
+    // DEMO2026 (trimmed, any case) named in either before its standing
+    // flips to Demo keeps the sample list labelled, but any real identity
+    // in either slice wins, so a real account is never labelled on a stale
+    // Demo standing (or DEMO2026 lingering in the other slice). Standing
+    // decides only when nobody is named (null/blank in both).
+    val account = AppStore.view.account
+    val demo = semesterDemoAccount(account.demo, account.username, LocalUser.current)
     // A blank-id row is not pickable: selecting it stores "" — the same value
     // screens read as "no semester chosen" — so the pick silently vanished.
     // Filtered here too so an all-blank list still gets the empty message.
@@ -184,6 +188,14 @@ private fun SemesterRow(semester: Semester, selected: Boolean, onClick: () -> Un
         // Null description: the selectable's selected state already announces it.
         if (selected) Icon(Lucide.Check, null, Modifier.size(20.dp), tint = accent.onSubtle)
     }
+}
+
+/** Guarded multi-identity demo judgement for [SemesterSheet]'s label; see the call site. */
+internal fun semesterDemoAccount(demoStanding: Boolean, username: String?, localUser: String? = null): Boolean {
+    val identities = listOf(username, localUser)
+        .mapNotNull { it?.trim()?.takeIf { name -> name.isNotEmpty() } }
+    return identities.none { !it.equals("DEMO2026", ignoreCase = true) } &&
+        (demoStanding || identities.any { it.equals("DEMO2026", ignoreCase = true) })
 }
 
 fun seasonIcon(season: String): ImageVector = when (season.trim().lowercase()) {

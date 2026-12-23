@@ -74,5 +74,5 @@ internal val demoFeesRecord = FeesRecord(
     fetchedAtUnix = 0uL,
 )
 
-/** Demo data through the same adapter real ERP records will use. */
+/** Demo data through the same adapter real ERP records use. */
 internal val demoFees: FeesData = demoFeesRecord.toFeesData(isDemo = true)

@@ -1,4 +1,4 @@
-# Auto-captcha solve — prep, then ACTIVATED (22 Dec 2026, 08:20 IST)
+# Auto-captcha solve — prep (22 Dec 2026); NOT shipped: manual only, uncalibrated/off (23 Dec 2026)
 
 Written 22 Dec 2026 on Kunal's order: *"auto captcha ke liye jo bhi
 lagega bana ke rakh, bolu toh add kar dena"* + *"ek agent ko kaam pe
@@ -8,12 +8,18 @@ are everything that can be prepared now, kept **unwired and disabled**.
 Nothing here is called by the app, the login flow, or MCP. Enabling is
 a separate, explicit decision by Kunal (checklist in §7).
 
-> **Activation update (22 Dec 2026, 08:20 IST):** Kunal gave that
+> **Current truth (23 Dec 2026): auto-captcha is uncalibrated/off and
+> the shipped login is manual captcha only**
+> (`REAL_ERP_LOGIN_ENABLED = true`; `AUTO_CAPTCHA_CALIBRATED = false`).
+> The 22 Dec activation note below is history, not shipped behaviour;
+> nothing auto-fills a captcha until calibration + enable bar + F22 pass.
+>
+> **Activation update (22 Dec 2026, 08:20 IST; history):** Kunal gave that
 > decision — *"login me AUTO CAPTCHA laga do"*. The solver is now wired
 > into `rust/erp-proto/src/login_flow.rs` (auto first once per challenge,
 > manual fallback, max 1 auto attempt/login, one permit = one POST) with a
 > template-classifier pipeline + train/evaluate harness tested on synthetic
-> captchas, and the Kotlin captcha field wired behind the demo-only gate.
+> captchas, and the Kotlin captcha field wired (then behind the demo-only gate; gate open since 23 Dec, manual only).
 > `AUTO_CAPTCHA_ENABLED = true`; `AUTO_CAPTCHA_CALIBRATED = false` because
 > §1's unknowns still hold — no labelled sample exists, accuracy is
 > unmeasured, the shipped solver has zero templates and declines to manual.
@@ -43,8 +49,8 @@ Anyone claiming otherwise is guessing the captcha's shape. What can be
 prepared is the interface, the safety policy, the preprocessing
 pipeline, and the measurement protocol — all below.
 
-MITAOE Mate auto-solves ERP's captcha with an on-device model trained
-on ERP samples. That model does not transfer: different generator,
+Vitap Mate auto-solves VTOP's captcha with an on-device model trained
+on VTOP samples. That model does not transfer: different generator,
 different charset/noise. Only the *technique* (on-device, offline,
 student confirms) carries over.
 

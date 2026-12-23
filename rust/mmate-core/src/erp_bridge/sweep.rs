@@ -13,14 +13,12 @@
 //!   its own — every input is a value, so the TTL/term/popup rules are
 //!   unit-testable without a filesystem.
 //! - [`run_sweep`] executes a plan against an [`ErpTransport`] and the
-//!   cache. The transport is a seam: today only the test mock
-//!   implements it (request mechanics are still `ReconPending`, and
-//!   there is no login/session code in this module — the sweep never
-//!   sees credentials, cookies or discovered hrefs). When Phase F
-//!   lands, the real transport resolves the page's [`NavSpec`] label
-//!   to this session's href, builds the request with
-//!   `PageSpec::build_request`, and returns the body; the sweep's
-//!   contract does not change.
+//!   cache. The transport is a seam: the test mock returns fixture
+//!   bodies, and the real [`SessionErpTransport`] fetches through
+//!   the signed-in session's ERP client (menu-label navigation
+//!   inside `erp-client`) and returns the parsed payload. Neither
+//!   the sweep nor its report ever sees credentials, cookies or
+//!   discovered hrefs.
 //!
 //! Rules the orchestration enforces:
 //!
@@ -118,35 +116,24 @@
 //! would reintroduce generation reuse without any sign at the call
 //! site.
 //!
-////! # Scheduling wiring: the exact seam (blocked outside this file)
+//! # Scheduling wiring (landed)
 //!
-//! Nothing calls [`Core::erp_sweep`] yet: there is no transport
-//! (Phase F) and no scheduler hook, and both live outside this file.
-//! When they land, the scheduler must reuse the existing open-app
-//! stale-sweep gates (`sync::sweep::Sweep::after_fetch`: cooldown,
-//! Auto Refresh on, app shown, quick fetch on a fast link, quiet
-//! period, lowest-priority flight lane, single-run) rather than a
-//! second timer competing with the student, and call
-//! `erp_sweep(namespace, transport, &SweepRequest { term: <current
-//! term or None>, generation: None, now_unix: <runtime clock>,
-//! mode: StaleOnly })`. `ForceAll` is manual-refresh only. The
-//! caller owns the report: persisting `changes` into the change
-//! inbox, and treating `aborted: Some(auth-class)` as "do not
-//! reschedule until re-login" instead of retrying into a lockout.
-//! A sweep whose plan is empty fetched nothing and burned no
-//! generation, so polling on the cooldown is cheap; TTLs in the
-//! registry, not the scheduler, decide what is due.
-//! [`Core::erp_sweep`] is the wired entry point: identity-gated
-//! (real vs demo namespace), with the `erp_cache` file lock taken
-//! per cache operation — never across a transport fetch — and the
-//! gate re-checked per operation, so a sign-out mid-sweep fails the
-//! remaining steps instead of resurrecting the torn-down cache. A
-//! genuine cache read failure is never
-//! read as "absent": the page is skipped as unreadable rather than
-//! fetched over a cache that merely could not be read.
+//! [`Core::erp_refresh_all`] is the production caller: the
+//! open-app stale sweep (`sync::sweep::Sweep::after_fetch`, with
+//! its cooldown / Auto Refresh / app-shown / quick-fetch / quiet /
+//! lowest-priority-lane gates) runs it `StaleOnly` after its page
+//! candidates, and a manual refresh can run it `ForceAll`. It
+//! discovers/stores the current term first when none is stored,
+//! then sweeps through the signed-in session's ERP client
+//! ([`SessionErpTransport`]: menu-label navigation inside
+//! `erp-client`, hrefs in memory only, payment labels refused by
+//! the executor and again by the client). An auth-class abort
+//! means "do not reschedule until re-login" — the scheduler's
+//! cooldown plus the manual-sign-in fetch errors keep it from
+//! retrying into a lockout, and nothing ever replays credentials.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -161,6 +148,7 @@ use erp_proto::term::{TermKey, escape_cache_segment};
 use super::IngestOutcome;
 use super::cache_io::{CacheIoError, CacheNamespace, ErpCache};
 use crate::Core;
+use mmate_domain::policy::problem::CoreError;
 
 /// How far ahead of the sweep clock a stamp may sit before it counts
 /// as future-dated (clock moved backwards) rather than fresh. Small
@@ -194,6 +182,7 @@ impl PageKey {
     }
 
     /// The `course_code` argument, for popup keys.
+    #[cfg_attr(not(test), allow(dead_code, reason = "test/diagnostic accessor"))]
     pub(crate) fn course_code(&self) -> Option<&str> {
         self.args
             .iter()
@@ -702,6 +691,15 @@ fn course_codes(payload: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether storing `page` can produce inbox entries, so a caller
+/// storing one page at a time (per-page fetch, term discovery) only
+/// reads and serialises the previous payload for pages
+/// [`diff_inbox`] actually diffs. This is the one list: a page
+/// added to the diff is added here, and every store path follows.
+pub(crate) fn page_diffs_into_inbox(page: &str) -> bool {
+    matches!(page, "attendance" | "notices")
+}
+
 /// Diffs a stored payload against the one it replaced. `previous:
 /// None` (first fetch) primes silently. Only attendance and notices
 /// produce inbox entries today; every other page diffs to nothing
@@ -829,7 +827,7 @@ fn diff_notices(previous: &Value, new: &Value) -> Vec<InboxChange> {
 
 /// One fetch the sweep asks the transport for. Carries no credential,
 /// cookie or href: resolving `nav` to this session's encrypted href
-/// and building the request is the transport's job (Phase F), exactly
+/// and building the request is the transport's job, exactly
 /// so the sweep can never log or persist them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FetchRequest {
@@ -839,11 +837,29 @@ pub(crate) struct FetchRequest {
     pub(crate) nav: NavSpec,
 }
 
-/// The network seam. Implementations return the response body for one
-/// read page, or the typed failure. Read pages only: there is no
-/// write/payment request shape here to abuse.
+/// What one transport fetch produced: a raw body to parse through
+/// the ingest seam (the test mock), or the payload the session
+/// client already parsed (`ErpClient::fetch_page` discards the
+/// HTML), as JSON for the typed dispatch to rehydrate. Either way
+/// the cache guard decides storage; neither carries a credential,
+/// cookie or href.
+pub(crate) enum FetchedPage {
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "body seam is the test mock's; production parses in-client"
+        )
+    )]
+    Body(String),
+    Parsed(Value),
+}
+
+/// The network seam. Implementations return one read page, or the
+/// typed failure. Read pages only: there is no write/payment
+/// request shape here to abuse.
 pub(crate) trait ErpTransport {
-    fn fetch(&mut self, request: &FetchRequest) -> Result<String, ErpError>;
+    fn fetch(&mut self, request: &FetchRequest) -> Result<FetchedPage, ErpError>;
 }
 
 /// How one planned step ended.
@@ -996,6 +1012,7 @@ pub(crate) enum CacheOp<'a> {
     Stamp,
     Payload,
     Ingest { body: &'a str },
+    IngestParsed { payload: &'a Value },
 }
 
 pub(crate) enum CacheOpResult {
@@ -1061,6 +1078,43 @@ impl Visit for CacheDispatch<'_> {
                         self.now_unix,
                         body,
                     )
+                    .map(|outcome| match outcome {
+                        IngestOutcome::Store {
+                            cache_path,
+                            json,
+                            suspect_empty,
+                            payload,
+                        } => IngestOutcome::Store {
+                            cache_path,
+                            json,
+                            suspect_empty,
+                            payload: serde_json::to_value(payload).unwrap_or(Value::Null),
+                        },
+                        IngestOutcome::KeepExisting { reason } => {
+                            IngestOutcome::KeepExisting { reason }
+                        }
+                        IngestOutcome::Reject { error } => IngestOutcome::Reject { error },
+                    }),
+            ),
+            CacheOp::IngestParsed { payload } => CacheOpResult::Ingest(
+                serde_json::from_value::<T>((*payload).clone())
+                    .map_err(|_| CacheIoError::Io {
+                        page: Some(spec.name),
+                        error: std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "parsed payload did not round-trip",
+                        ),
+                    })
+                    .and_then(|payload| {
+                        self.cache.ingest_parsed_and_store(
+                            self.namespace,
+                            spec,
+                            &query,
+                            self.generation,
+                            self.now_unix,
+                            payload,
+                        )
+                    })
                     .map(|outcome| match outcome {
                         IngestOutcome::Store {
                             cache_path,
@@ -1149,6 +1203,13 @@ pub(crate) trait SweepStore {
 /// caller already holding the identity/lock contract). The counter
 /// methods delegate to `ErpCache` directly, like `op`; serialising
 /// their read-modify-write is that same caller-held lock contract.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "direct store for tests; production uses CoreSweepStore"
+    )
+)]
 pub(crate) struct NamespacedCache<'a> {
     pub(crate) cache: ErpCache<'a>,
     pub(crate) namespace: CacheNamespace,
@@ -1238,7 +1299,9 @@ impl SweepStore for CoreSweepStore<'_> {
                 return match op {
                     CacheOp::Stamp => CacheOpResult::Stamp(Err(error)),
                     CacheOp::Payload => CacheOpResult::Payload(Err(error)),
-                    CacheOp::Ingest { .. } => CacheOpResult::Ingest(Err(error)),
+                    CacheOp::Ingest { .. } | CacheOp::IngestParsed { .. } => {
+                        CacheOpResult::Ingest(Err(error))
+                    }
                 };
             }
         };
@@ -1275,7 +1338,7 @@ impl SweepStore for CoreSweepStore<'_> {
 
 impl Core {
     /// Runs one ERP sync sweep in `namespace` over `transport`
-    /// (mock today, Phase F session transport later), identity-gated
+    /// (test mock, or the real session transport), identity-gated
     /// exactly like the per-page cache wrappers. The report's inbox
     /// changes are persisted into the clean change inbox
     /// ([`Core::record_inbox_changes`]) before returning; scheduling
@@ -1308,6 +1371,228 @@ impl Core {
         // sweep re-diffs against them.
         self.record_inbox_changes(namespace, report.changes.clone());
         Ok(report)
+    }
+}
+
+/// The real transport: the signed-in session's ERP client,
+/// fetching each planned page by its spec (menu-label navigation
+/// inside `erp-client`; discovered hrefs stay in its in-memory
+/// menu map, never logged or persisted here). Synchronous because
+/// the sweep executor is: each fetch runs to completion on the
+/// sweep's dedicated thread (`Core::erp_refresh_all`), so
+/// `block_on` never stalls the app runtime. Payment pages cannot
+/// reach it — the executor refuses excluded steps first, the
+/// registry holds no payment spec, and the client refuses
+/// disabled/excluded navigation again.
+pub(crate) struct SessionErpTransport {
+    client: erp_client::ErpClient<crate::transport::ErpTransport>,
+    flow: String,
+    now_unix: u64,
+}
+
+struct SessionFetchDispatch<'a> {
+    client: &'a mut erp_client::ErpClient<crate::transport::ErpTransport>,
+    request: &'a FetchRequest,
+    flow: &'a str,
+    now_unix: u64,
+    result: Option<Result<Value, ErpError>>,
+}
+
+impl Visit for SessionFetchDispatch<'_> {
+    fn page<T: Serialize + DeserializeOwned + Send + 'static>(
+        &mut self,
+        spec: &'static PageSpec<T>,
+    ) {
+        if spec.name != self.request.page || self.result.is_some() {
+            return;
+        }
+        let args: Vec<(&str, &str)> = self
+            .request
+            .args
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        let query = Query {
+            term: if spec.term_scoped {
+                self.request.term.as_ref()
+            } else {
+                None
+            },
+            args: &args,
+            discovered_href: None,
+        };
+        let fetched = futures_lite::future::block_on(crate::transport::with_flow(
+            self.flow.to_string(),
+            self.client.fetch_page(spec, &query, self.now_unix),
+        ));
+        self.result = Some(match fetched {
+            Ok(payload) => serde_json::to_value(payload).map_err(|_| {
+                ErpError::ConfigurationError(format!(
+                    "page {} payload did not serialise",
+                    spec.name
+                ))
+            }),
+            Err(erp_client::ClientError::Erp(error)) => Err(error),
+            // The gate guards login attempts only; a page fetch
+            // meeting it means a manual sign-in is needed.
+            Err(erp_client::ClientError::Gate(_)) => Err(ErpError::CaptchaRequired),
+            Err(erp_client::ClientError::OutcomeUnknown) => Err(ErpError::NetworkError),
+        });
+    }
+}
+
+impl ErpTransport for SessionErpTransport {
+    fn fetch(&mut self, request: &FetchRequest) -> Result<FetchedPage, ErpError> {
+        let mut dispatch = SessionFetchDispatch {
+            client: &mut self.client,
+            request,
+            flow: &self.flow,
+            now_unix: self.now_unix,
+            result: None,
+        };
+        pagespec::each(&mut dispatch);
+        match dispatch.result {
+            Some(Ok(payload)) => Ok(FetchedPage::Parsed(payload)),
+            Some(Err(error)) => Err(error),
+            None => Err(ErpError::ConfigurationError(format!(
+                "page {} is not in the registry",
+                request.page
+            ))),
+        }
+    }
+}
+
+/// Public summary of one real ERP sweep: counts only, no page
+/// payloads, hrefs or credentials. `aborted` means an auth-class
+/// failure cut the sweep short (manual sign-in needed; do not
+/// reschedule until re-login).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErpSweepSummary {
+    pub generation: u64,
+    pub stored: usize,
+    pub kept: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub changes: usize,
+    pub aborted: bool,
+}
+
+impl From<&SweepReport> for ErpSweepSummary {
+    fn from(report: &SweepReport) -> Self {
+        Self {
+            generation: report.generation.0,
+            stored: report.stored_count(),
+            kept: report.kept_count(),
+            failed: report.failed_count(),
+            skipped: report.skipped.len(),
+            changes: report.changes.len(),
+            aborted: report.aborted.is_some(),
+        }
+    }
+}
+
+impl Core {
+    /// One real ERP sweep through the signed-in session: the
+    /// production caller the scheduler (`sync::sweep`) and a
+    /// manual refresh drive. `force` refetches every plannable
+    /// page; otherwise only TTL-due pages fetch. Demo, demo
+    /// preview and signed-out answer `Ok(None)` (nothing to
+    /// sweep, never demo data into the real namespace); a dead
+    /// session answers the manual-sign-in error and fetches
+    /// nothing — credentials are never replayed. The current
+    /// term is discovered and stored first when none is stored;
+    /// undiscovered, term-scoped pages skip as `NoTerm` and only
+    /// global pages sweep.
+    ///
+    /// The session write lock is held for the sweep (the client
+    /// is `&mut`), and the sweep itself runs on a dedicated
+    /// thread: its synchronous executor `block_on`s each fetch,
+    /// which must not stall the app runtime. The attempt gate is
+    /// insured in `Shared` first, as for a login challenge, so a
+    /// thread death loses the client but never the gate budget.
+    pub async fn erp_refresh_all(
+        self: &Arc<Self>,
+        flow: String,
+        force: bool,
+    ) -> Result<Option<ErpSweepSummary>, CoreError> {
+        if self.is_demo() || self.is_demo_preview() || self.student().is_none() {
+            return Ok(None);
+        }
+        let epoch = self
+            .erp_gate_epoch(CacheNamespace::Real)
+            .map_err(|_| CoreError::NotSignedIn)?;
+        let slot = self.current()?;
+        let mut session = slot.write().await;
+        if crate::demo::is(&session.account) {
+            return Ok(None);
+        }
+        let now = u64::try_from(self.shared.unix_now()).unwrap_or(0);
+        let term = match self.erp_current_term() {
+            Some(term) => Some(term),
+            None => self.discover_current_term(&mut session, epoch, now).await?,
+        };
+        let Some(client) = session.erp.take() else {
+            return Err(crate::session::manual_sign_in_needed());
+        };
+        if client.state() == erp_client::SessionState::SignedOut {
+            session.erp = Some(client);
+            return Err(crate::session::manual_sign_in_needed());
+        }
+        let insured = self.shared.keep_erp_gate(client.login_flow().gate());
+        let request = SweepRequest {
+            term,
+            generation: None,
+            now_unix: now,
+            mode: if force {
+                SweepMode::ForceAll
+            } else {
+                SweepMode::StaleOnly
+            },
+        };
+        let (done, wait) = async_channel::bounded(1);
+        let core = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("erp-sweep".into())
+            .spawn(move || {
+                let mut transport = SessionErpTransport {
+                    client,
+                    flow,
+                    now_unix: now,
+                };
+                let report = core.erp_sweep(CacheNamespace::Real, &mut transport, &request);
+                // A cancelled caller dropped the receiver: the
+                // client goes with this thread, its gate insured.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a dropped receiver means the caller cancelled; nothing to tell"
+                )]
+                let _ = done.try_send((transport.client, report));
+            });
+        if spawned.is_err() {
+            tracing::warn!("erp sweep thread did not start");
+            return Err(CoreError::ErpUnavailable {
+                reason: "ERP refresh isn't available on this device yet.".into(),
+            });
+        }
+        match wait.recv().await {
+            Ok((client, report)) => {
+                if let Some(saved) = &insured {
+                    self.shared.clear_erp_gate_if(saved);
+                }
+                session.erp = Some(client);
+                report
+                    .map(|report| Some(ErpSweepSummary::from(&report)))
+                    .map_err(|error| CoreError::Other {
+                        reason: error.to_string(),
+                    })
+            }
+            Err(_) => {
+                tracing::warn!("erp sweep thread died; gate kept for the next sign-in");
+                Err(CoreError::ErpUnavailable {
+                    reason: "ERP refresh isn't available on this device yet.".into(),
+                })
+            }
+        }
     }
 }
 
@@ -1507,8 +1792,8 @@ pub(crate) fn run_sweep(
             },
             nav: page.nav,
         };
-        let body = match transport.fetch(&fetch) {
-            Ok(body) => body,
+        let fetched = match transport.fetch(&fetch) {
+            Ok(fetched) => fetched,
             Err(error) => {
                 let kind = classify(&error);
                 if aborts_sweep(kind) {
@@ -1528,7 +1813,10 @@ pub(crate) fn run_sweep(
             request.term.as_ref(),
             generation,
             request.now_unix,
-            CacheOp::Ingest { body: &body },
+            match &fetched {
+                FetchedPage::Body(body) => CacheOp::Ingest { body },
+                FetchedPage::Parsed(payload) => CacheOp::IngestParsed { payload },
+            },
         );
         let mut stored_payload: Option<Value> = None;
         let status = match outcome {

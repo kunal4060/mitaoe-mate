@@ -371,7 +371,7 @@ fn page_switch_blocks_only_that_fetch_and_keeps_its_cached_copy() {
     let (core, erp) = crate::test_erp::signed_in("config-page", &clock);
     // Attendance rides the bridge envelope now: seed the cached copy
     // as the sweep will write it. Unpaused, a real account's fetch
-    // refuses only for the unwired transport; the page switch below
+    // refuses only for the dead ERP session; the page switch below
     // must replace that refusal with the pause, ask ERP nothing, and
     // keep the cached copy rendering.
     crate::test_erp::seed_real_attendance(&core);
@@ -379,7 +379,7 @@ fn page_switch_blocks_only_that_fetch_and_keeps_its_cached_copy() {
     assert_eq!(
         block_on(core.fetch_attendance("f".into())).unwrap_err(),
         CoreError::Other {
-            reason: "erp transport not wired yet: attendance".into(),
+            reason: "Your ERP sign-in expired. Sign in again to continue.".into(),
         }
     );
     let asked = erp.asked().len();
@@ -393,13 +393,13 @@ fn page_switch_blocks_only_that_fetch_and_keeps_its_cached_copy() {
     assert_eq!(erp.asked().len(), asked, "ERP was not asked");
     assert!(core.cached_attendance("f".into()).is_some());
     // Another page is not blocked by attendance's switch: timetable
-    // (clean bridge page) refuses only for the unwired transport,
+    // (clean bridge page) refuses only for the dead ERP session,
     // never as paused.
     let timetable = block_on(core.fetch_timetable("f".into()));
     assert_eq!(
         timetable.unwrap_err(),
         CoreError::Other {
-            reason: "erp transport not wired yet: timetable".into(),
+            reason: "Your ERP sign-in expired. Sign in again to continue.".into(),
         }
     );
 }
@@ -448,7 +448,7 @@ fn erp_all_blocks_sign_in_relogin_pages_and_background_sync() {
     assert_eq!(
         block_on(core.fetch_timetable("f".into())).unwrap_err(),
         CoreError::Other {
-            reason: "erp transport not wired yet: timetable".into(),
+            reason: "Your ERP sign-in expired. Sign in again to continue.".into(),
         }
     );
 }

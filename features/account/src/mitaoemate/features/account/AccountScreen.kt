@@ -17,13 +17,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.CircleUser
 import com.composables.icons.lucide.Info
-import com.composables.icons.lucide.Lock
 import com.composables.icons.lucide.LogOut
 import com.composables.icons.lucide.Lucide
 import kotlinx.coroutines.launch
+import mitaoemate.core.Core
+import mitaoemate.core.SavedAccount
 import mitaoemate.data.AppStore
+import mitaoemate.data.coreFlow
 import mitaoemate.data.demo
+import mitaoemate.data.orNull
+import mitaoemate.data.rejected
 import mitaoemate.data.signOut
 import mitaoemate.data.username
 import mitaoemate.ui.ACCOUNT
@@ -36,11 +41,13 @@ import mitaoemate.ui.appStrings
 import mitaoemate.ui.autoMirrored
 
 /**
- * Account page while ERP login is hard-disabled (docs/RED-TEAM-2.md P0-1): this screen
- * deliberately has no username/password field, no saved-password reveal and no sign-in
- * call, so a real MITAOE ERP password cannot be entered or submitted from here. It only
- * explains the demo-only state and offers sign-out. Restore credential editing only
- * together with the clean MasterSoft erp-client (manual captcha, no silent re-login).
+ * Account page: who is signed in (real ERP identity or the labelled demo),
+ * which account is saved on this phone, and sign-out. Real ERP sign-in is
+ * enabled, but only on the login screen (username/password, then the manual
+ * captcha the student types himself) — this screen deliberately has no
+ * credential field and no saved-password reveal, so switching accounts is
+ * sign out here, then sign in with the other username there. No silent
+ * re-login, no credential replay, no payment.
  */
 @Composable
 fun AccountScreen() {
@@ -55,17 +62,33 @@ fun AccountScreen() {
     // real identity wins over both, as in the shell: a stale Demo standing
     // (or the other slice still naming DEMO2026) must not label a real
     // account "Demo account" or describe its sign-out as removing sample
-    // data. Blank identities are transition noise and judge nothing.
-    val identities = listOf(accountUser, user).filter { it.isNotBlank() }
+    // data. Identities are trimmed before judging (a padded " DEMO2026 "
+    // is still the demo, not a real identity that wins over Demo
+    // standing); blank identities are transition noise and judge nothing.
+    val trimmedAccountUser = accountUser.trim()
+    val trimmedUser = user.trim()
+    val identities = listOf(trimmedAccountUser, trimmedUser).filter { it.isNotEmpty() }
     val demo = identities.none { !it.equals(DEMO_USERNAME, ignoreCase = true) } &&
         (AppStore.view.account.demo ||
             identities.any { it.equals(DEMO_USERNAME, ignoreCase = true) })
     // The account slice and the phase user can disagree mid-transition; show
     // a name only when it is the one the demo/real copy below describes.
     val shownUser = when {
-        demo -> listOf(accountUser, user).firstOrNull { it.equals(DEMO_USERNAME, ignoreCase = true) }.orEmpty()
-        accountUser.isNotBlank() && accountUser.equals(user, ignoreCase = true) -> accountUser
+        demo -> identities.firstOrNull { it.equals(DEMO_USERNAME, ignoreCase = true) }.orEmpty()
+        trimmedAccountUser.isNotEmpty() &&
+            trimmedAccountUser.equals(trimmedUser, ignoreCase = true) -> trimmedAccountUser
         else -> ""
+    }
+    val rejected = !demo && AppStore.view.account.rejected
+    // The account saved on this phone (username + PRN only, never a
+    // password): shown so the student can see whose login/offline data a
+    // sign-out removes, including when it differs from the phase user
+    // mid-transition. Keyed on both identities so a switch never leaves
+    // the previous account's saved identity on screen; a failed read
+    // shows nothing rather than a stale name.
+    var saved by remember(accountUser, user) { mutableStateOf<SavedAccount?>(null) }
+    LaunchedEffect(accountUser, user) {
+        saved = orNull { Result.success(coreFlow("account.saved", Core::savedAccount)) }?.getOrNull()
     }
     // The confirm is a snapshot of the account it was opened for (both
     // identities and the demo/real copy): a confirm opened for one account
@@ -86,18 +109,32 @@ fun AccountScreen() {
         LazyColumn(contentPadding = padding) {
             item {
                 Column(
-                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp).testTag("account.demo_only"),
+                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp).testTag("account.identity"),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        if (demo) "Demo account" else "ERP login isn't available yet",
+                        when {
+                            demo -> "Demo account"
+                            rejected -> "ERP rejected the saved password"
+                            else -> "Your ERP account"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        "This build is demo-only: it never asks for your MITAOE ERP username " +
-                            "or password, creates no ERP session, and shows sample data only. " +
-                            "Please don't enter your ERP password anywhere in this app; use " +
-                            "the MITAOE ERP website for your real data.",
+                        when {
+                            demo -> "You're exploring with the demo account: everything here is " +
+                                "offline sample data, not your real timetable, attendance or " +
+                                "marks. Sign out below, then sign in with your MITAOE ERP " +
+                                "username and the captcha on the login screen to see your " +
+                                "real data."
+                            rejected -> "The ERP rejected the password saved on this phone, so " +
+                                "your data can't refresh. Sign out below, then sign in again " +
+                                "on the login screen with your current ERP password and the " +
+                                "captcha."
+                            else -> "You're signed in with your MITAOE ERP account. Sign-in " +
+                                "happens only on the login screen, with the captcha you type " +
+                                "yourself; this page never asks for your password."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -117,22 +154,46 @@ fun AccountScreen() {
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val safeSaved = safeUsername(saved?.username.orEmpty())
+                    val safePrn = safeUsername(saved?.registrationNumber.orEmpty())
+                    if (safeSaved.isNotBlank()) {
+                        val savedDemo = safeSaved.equals(DEMO_USERNAME, ignoreCase = true)
+                        Text(
+                            buildString {
+                                append(if (savedDemo) "Saved on this phone: demo account $safeSaved (sample data)" else "Saved on this phone: $safeSaved")
+                                if (safePrn.isNotBlank() && !safePrn.equals(safeSaved, ignoreCase = true)) {
+                                    append(" · PRN $safePrn")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("account.saved"),
+                        )
+                    }
                 }
             }
             item {
                 ListGroup("ERP login") {
                     GroupItem(
-                        "Coming soon",
-                        "account.login_disabled",
-                        Lucide.Lock,
-                        supporting = "Real ERP sign-in is disabled in this build",
+                        if (demo) "Use your real ERP account" else "Switch account",
+                        "account.switch",
+                        Lucide.CircleUser,
+                        supporting = if (demo) {
+                            "Sign out of the demo below, then sign in with your ERP username and captcha"
+                        } else {
+                            "Sign out below, then sign in with the other ERP username and captcha"
+                        },
                     )
-                    GroupItem(
-                        "Demo data only",
-                        "account.demo_data",
-                        Lucide.Info,
-                        supporting = "Nothing here is your real timetable, attendance or marks",
-                    )
+                    if (demo) {
+                        GroupItem(
+                            "Demo data only",
+                            "account.demo_data",
+                            Lucide.Info,
+                            supporting = "Nothing here is your real timetable, attendance or marks",
+                        )
+                    }
                 }
             }
             item {

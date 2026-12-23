@@ -21,7 +21,8 @@ mmate-domain = { path = "../mmate-domain" }
 erp-analytics = { path = "../erp-analytics" }
 # The real MasterSoft ERP session client (manual captcha, one-permit
 # AttemptGate, host-pinned jar). No `reqwest` feature: the phone's NetPort
-# (OkHttp) is the transport, wired in `transport::ErpTransport`.
+# (`HttpURLConnection` by default; opt-in `HttpEngine`/Cronet on API 34+)
+# is the transport, wired in `transport::ErpTransport`.
 erp-client = { path = "../erp-client" }
 page-client = { path = "../page-client" }
 mmate-shared = { path = "../mmate-shared" }

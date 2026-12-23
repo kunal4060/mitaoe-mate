@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12+ (and only when targetSdk >= 31, which app/module.yaml does not state - see
-     docs/COORDINATION.md "targetSdk"): in the two modes below, only files/settings.json
+<!-- Android 12+ (targetSdk is pinned to 37 in app/module.yaml, so the >= 31
+     condition for these rules is met and they apply): in the two modes below,
+     only files/settings.json
      (the real settings store) goes to Google Drive or a new Android phone
      (an <include> makes the list a whitelist: nothing else is backed up by default). Keys,
      any ERP session/password and cached pages stay on this phone in those two modes; this is a
@@ -17,15 +18,21 @@
      disableIfNoEncryptionCapabilities, so the Drive copy is not conditioned on the
      device being able to encrypt it (e.g. a lock screen) - also part of that decision.
      WARNING: settings.json is not pure preferences. StoredSettings also carries the student
-     id, the avatar file name, Wrapped seen/hidden id lists
-     and hide-name flag, the sync course, a chosen download-folder (SAF tree) URI and
-     legacy sync/OTP state (otp_source, sync_paused, sync_otp_misses), plus the
-     developer/inspect-traffic/http-engine and
+     id, the avatar file name, Wrapped seen/hide-grades id lists
+     and hide-name flag, a chosen download-folder (SAF tree) URI, sync health
+     (sync_paused, sync_otp_misses), plus the
+     developer-enabled/inspect-traffic/http-engine and
      background-sync/live-updates/class-mode/calendar-sync/assistant toggles, so those
-     identity/contact/URI fields and toggles ride along to Drive / the new phone as-is (the
+     identity/URI fields and toggles ride along to Drive / the new phone as-is (the
      toggles restore even though their permissions do not — including Assistant, whose
-     on-state is the consent AssistantFunctions checks before answering, carried to a phone
-     where it was never switched on). Whether that is
+     on-state is the consent AssistantFunctions checks before answering, and the hidden
+     Developer unlock with Inspect traffic, carried to a phone
+     where they were never switched on). Legacy keys otp_source, outing_contact (a contact
+     number), sync_course and wrapped_hide_hostel are no longer StoredSettings fields —
+     ignored on read, dropped on the next rewrite — but a settings.json written by an
+     older build and not yet rewritten since upgrade still holds them verbatim, and
+     backup/transfer copies the file as-is, so they can still leave the phone until that
+     rewrite. Whether that is
      acceptable, or backup should be narrowed/disabled, is UNDECIDED (Kunal's call, see
      docs/COORDINATION.md "Backup / data extraction") - do not change this file's policy
      without that decision. -->

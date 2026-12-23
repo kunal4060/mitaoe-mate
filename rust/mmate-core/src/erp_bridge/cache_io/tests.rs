@@ -10,7 +10,7 @@ use erp_proto::pagespec::{ATTENDANCE, ATTENDANCE_HISTORY, FEES, NOTICES};
 use erp_proto::term::TermKey;
 
 use super::*;
-use crate::erp_bridge::IngestOutcome;
+use crate::erp_bridge::{IngestOutcome, encode_cache};
 use crate::store::fs::InMemoryFs;
 
 const ATTENDANCE_HTML: &str = include_str!("../../../../erp-proto/fixtures/attendance.html");
@@ -1075,14 +1075,15 @@ fn nine_bridge_pages_read_their_envelopes_and_refuse_fetch_for_a_real_account() 
     assert!(!profile.name.is_empty());
     assert_eq!(profile.fetched_at_unix, stamp);
 
-    // Fetch refuses by spec name for every page, and the refusal
+    // Fetch refuses for the dead ERP session (no live client in
+    // this core) for every page, and the refusal
     // must not have cleared any envelope.
     macro_rules! fetch_refuses {
         ($fetch:ident, $term:expr, $page:literal) => {
             assert_eq!(
                 block_on(core.$fetch("f".into(), $term)).unwrap_err(),
                 CoreError::Other {
-                    reason: format!("erp transport not wired yet: {}", $page),
+                    reason: "Your ERP sign-in expired. Sign in again to continue.".into(),
                 }
             );
         };
@@ -1154,7 +1155,623 @@ fn demo_envelopes_are_never_served_to_a_real_account() {
     assert_eq!(
         block_on(core.fetch_erp_holidays("f".into(), None)).unwrap_err(),
         CoreError::Other {
-            reason: "erp transport not wired yet: holidays".into(),
+            reason: "Your ERP sign-in expired. Sign in again to continue.".into(),
         }
+    );
+}
+
+#[test]
+fn owner_stamp_isolates_envelopes_and_current_term_between_students() {
+    // HIGH-2: a teardown that failed (or an orphan cache with no
+    // saved account) must never let the next student inherit the
+    // previous student's real envelopes or current term.
+    let fs = InMemoryFs::new();
+    let term = term();
+    let query = Query::for_term(&term);
+    let payload = attendance_payload();
+    let first = cache(&fs).with_owner(Some(owner_stamp("STUDENT1")));
+    first
+        .store(
+            CacheNamespace::Real,
+            &ATTENDANCE,
+            &query,
+            SyncGeneration(3),
+            FETCHED_AT,
+            &payload,
+        )
+        .unwrap();
+    first
+        .write_current_term(CacheNamespace::Real, &term)
+        .unwrap();
+
+    // The same student reads both back; the stamp is a hash, never
+    // the username itself.
+    assert!(
+        first
+            .read(CacheNamespace::Real, &ATTENDANCE, &query)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        first.current_term(CacheNamespace::Real).unwrap(),
+        Some(term.clone())
+    );
+    let raw = fs
+        .read_raw(
+            first
+                .path_for(CacheNamespace::Real, &ATTENDANCE, &query)
+                .unwrap(),
+        )
+        .unwrap();
+    let raw = String::from_utf8(raw).unwrap();
+    assert!(raw.contains(&owner_stamp("STUDENT1")), "{raw}");
+    assert!(!raw.contains("STUDENT1"), "username never stored: {raw}");
+
+    // Another student: envelope and term both read absent.
+    let second = cache(&fs).with_owner(Some(owner_stamp("STUDENT2")));
+    assert_eq!(
+        second
+            .read(CacheNamespace::Real, &ATTENDANCE, &query)
+            .unwrap(),
+        None
+    );
+    assert_eq!(second.current_term(CacheNamespace::Real).unwrap(), None);
+
+    // The second student's fresh fetch overwrites the orphan
+    // (existing counts absent for the guard, generation included).
+    second
+        .ingest_parsed_and_store(
+            CacheNamespace::Real,
+            &ATTENDANCE,
+            &query,
+            SyncGeneration(1),
+            FETCHED_AT + 60,
+            payload.clone(),
+        )
+        .unwrap();
+    assert!(
+        second
+            .read(CacheNamespace::Real, &ATTENDANCE, &query)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        first
+            .read(CacheNamespace::Real, &ATTENDANCE, &query)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn unstamped_orphan_envelope_reads_absent_for_a_real_student() {
+    // Envelopes written before owner stamping (or planted by a
+    // failed teardown) are another student's until proven stamped.
+    let fs = InMemoryFs::new();
+    let term = term();
+    let query = Query::for_term(&term);
+    cache(&fs)
+        .store(
+            CacheNamespace::Real,
+            &ATTENDANCE,
+            &query,
+            SyncGeneration(3),
+            FETCHED_AT,
+            &attendance_payload(),
+        )
+        .unwrap();
+    let student = cache(&fs).with_owner(Some(owner_stamp("STUDENT1")));
+    assert_eq!(
+        student
+            .read(CacheNamespace::Real, &ATTENDANCE, &query)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn attendance_detail_converter_keeps_labels_order_and_derives_counts() {
+    // Parser payload (invented MOCK fixture) → bridge record:
+    // identity/labels verbatim, ERP order kept, counts derived.
+    let payload = (ATTENDANCE_HISTORY.parse)(
+        include_str!("../../../../erp-proto/fixtures/attendance_history.html"),
+        FETCHED_AT,
+    )
+    .unwrap();
+    let record = attendance_detail_record(&payload);
+    assert_eq!(record.course_code, "MOCK301");
+    assert_eq!(record.course_name.as_deref(), Some("Mock Data Structures"));
+    assert_eq!(record.fetched_at_unix, FETCHED_AT);
+    assert_eq!(
+        (
+            record.present_count,
+            record.absent_count,
+            record.od_count,
+            record.other_count
+        ),
+        (1, 1, 1, 0)
+    );
+    let seen: Vec<(&str, ErpAttendanceStatus, Option<&str>)> = record
+        .entries
+        .iter()
+        .map(|e| (e.date.as_str(), e.status, e.label.as_deref()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("2026-12-01", ErpAttendanceStatus::Present, Some("PRESENT")),
+            ("2026-12-02", ErpAttendanceStatus::Absent, Some("ABSENT")),
+            ("2026-12-03", ErpAttendanceStatus::Od, Some("OD")),
+        ]
+    );
+    assert_eq!(record.entries[0].slot.as_deref(), Some("09:00-10:00"));
+    assert_eq!(record.entries[0].session_type.as_deref(), Some("Theory"));
+
+    // An unrecognised printed status stays Other with its label
+    // verbatim — never guessed — and blank optionals (a corrupt
+    // cache shape) read absent, not as empty strings.
+    let odd = AttendanceHistoryData {
+        course_code: "MOCK302".into(),
+        course_name: Some("  ".into()),
+        entries: vec![erp_proto::types::AttendanceEntry {
+            date: "2026-12-04".into(),
+            slot: Some("".into()),
+            session_type: None,
+            status: AttendanceStatus::Other,
+            label: Some("Leave".into()),
+        }],
+        fetched_at_unix: FETCHED_AT,
+    };
+    let record = attendance_detail_record(&odd);
+    assert_eq!(record.course_name, None);
+    assert_eq!(record.other_count, 1);
+    assert_eq!(record.entries[0].status, ErpAttendanceStatus::Other);
+    assert_eq!(record.entries[0].label.as_deref(), Some("Leave"));
+    assert_eq!(record.entries[0].slot, None);
+    assert_eq!(record.entries[0].session_type, None);
+
+    // Watch-item normalisation: bare code and legacy keys name
+    // the same course; blank/control items name none.
+    assert_eq!(
+        attendance_detail_course_code("MOCK301").as_deref(),
+        Some("MOCK301")
+    );
+    assert_eq!(
+        attendance_detail_course_code("MOCK301.theory").as_deref(),
+        Some("MOCK301")
+    );
+    assert_eq!(
+        attendance_detail_course_code("MOCK301.LAB").as_deref(),
+        Some("MOCK301")
+    );
+    assert_eq!(attendance_detail_course_code("  "), None);
+    assert_eq!(attendance_detail_course_code(".lab"), None);
+    assert_eq!(attendance_detail_course_code("MOCK\u{7}301"), None);
+}
+
+#[test]
+fn attendance_detail_accessors_read_the_envelope_and_fetch_refuses_honestly() {
+    // Fees/notices pattern for the popup: a stored term+course
+    // envelope is what `cached_*` serves (stamp as provenance);
+    // `fetch_*` refuses honestly for a real account — the popup
+    // postback is unverified, so no live fetch is claimed — and
+    // the refusal clears nothing. The demo bundle seeds no
+    // history envelope, so there is no demo row to serve here;
+    // signed out reads absent / not-signed-in, honest empty.
+    use futures_lite::future::block_on;
+    use mmate_domain::policy::problem::CoreError;
+
+    let clock = crate::runtime::ManualClock::default();
+    let (core, _erp) = crate::test_erp::signed_in("erp-attendance-detail", &clock);
+    let term = term();
+    let wrong_term = TermKey::new("2026-27", "Sem 6").unwrap();
+    let stamp = FETCHED_AT + 60;
+    let payload = (ATTENDANCE_HISTORY.parse)(
+        include_str!("../../../../erp-proto/fixtures/attendance_history.html"),
+        FETCHED_AT,
+    )
+    .unwrap();
+
+    // Nothing stored yet: absent, term or not; fetch refuses.
+    assert!(
+        core.cached_erp_attendance_detail("f".into(), Some(&term), "MOCK301")
+            .is_none()
+    );
+    assert!(
+        core.cached_erp_attendance_detail("f".into(), None, "MOCK301")
+            .is_none()
+    );
+    assert_eq!(
+        block_on(core.fetch_erp_attendance_detail("f".into(), Some(&term), "MOCK301")).unwrap_err(),
+        transport_pending("attendance_history")
+    );
+
+    let generation = core
+        .erp_cache_reserve_generation(CacheNamespace::Real)
+        .unwrap();
+    let query = Query {
+        term: Some(&term),
+        args: &[("course_code", "MOCK301")],
+        discovered_href: None,
+    };
+    core.erp_cache_store(
+        CacheNamespace::Real,
+        &ATTENDANCE_HISTORY,
+        &query,
+        generation,
+        stamp,
+        &payload,
+    )
+    .unwrap();
+
+    let record = core
+        .cached_erp_attendance_detail("f".into(), Some(&term), "MOCK301")
+        .unwrap();
+    assert_eq!(record.course_code, "MOCK301");
+    assert_eq!(record.entries.len(), 3);
+    // The envelope stamp is the provenance, not the payload's own.
+    assert_eq!(record.fetched_at_unix, stamp);
+    // Legacy watch keys name the same course.
+    assert_eq!(
+        core.cached_erp_attendance_detail("f".into(), Some(&term), "MOCK301.theory")
+            .unwrap()
+            .course_code,
+        "MOCK301"
+    );
+    // Another course, another term, or no term: absent, never a
+    // neighbouring envelope.
+    assert!(
+        core.cached_erp_attendance_detail("f".into(), Some(&term), "MOCK302")
+            .is_none()
+    );
+    assert!(
+        core.cached_erp_attendance_detail("f".into(), Some(&wrong_term), "MOCK301")
+            .is_none()
+    );
+    assert!(
+        core.cached_erp_attendance_detail("f".into(), None, "MOCK301")
+            .is_none()
+    );
+
+    // An envelope filed under one course whose payload names
+    // another is never served under the asked-for course.
+    let mut mismatched = payload.clone();
+    mismatched.course_code = "MOCK999".into();
+    let query302 = Query {
+        term: Some(&term),
+        args: &[("course_code", "MOCK302")],
+        discovered_href: None,
+    };
+    core.erp_cache_store(
+        CacheNamespace::Real,
+        &ATTENDANCE_HISTORY,
+        &query302,
+        generation,
+        stamp,
+        &mismatched,
+    )
+    .unwrap();
+    assert!(
+        core.cached_erp_attendance_detail("f".into(), Some(&term), "MOCK302")
+            .is_none()
+    );
+
+    // Fetch still refuses for the real account (popup unverified)
+    // and the stored envelope survives the refusal.
+    assert_eq!(
+        block_on(core.fetch_attendance_detail("f".into(), "MOCK301".into())).unwrap_err(),
+        transport_pending("attendance_history")
+    );
+    assert!(
+        core.cached_erp_attendance_detail("f".into(), Some(&term), "MOCK301")
+            .is_some()
+    );
+
+    // Signed out: honest empty, no namespace is read.
+    let dir = std::env::temp_dir().join(format!(
+        "mmate-core-detail-signed-out-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let signed_out = Core::for_test(&dir);
+    assert!(
+        signed_out
+            .cached_erp_attendance_detail("f".into(), Some(&term), "MOCK301")
+            .is_none()
+    );
+    assert_eq!(
+        block_on(signed_out.fetch_erp_attendance_detail("f".into(), Some(&term), "MOCK301"))
+            .unwrap_err(),
+        CoreError::NotSignedIn
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn per_page_attendance_store_diffs_into_inbox_and_first_fetch_primes() {
+    // The per-page fetch / term-discovery store
+    // (`erp_cache_ingest_parsed_epoch`) must record the same inbox
+    // changes a sweep store does: opening the attendance page is
+    // how most changes are first seen, and they used to be stored
+    // over the previous envelope with no diff at all.
+    use mmate_domain::erp_pages::ErpInboxChangeDetail;
+
+    let clock = crate::runtime::ManualClock::default();
+    clock.advance(10 * 86_400_000);
+    let (core, _erp) = crate::test_erp::signed_in("erp-inbox-attendance", &clock);
+    let term = term();
+    let query = Query::for_term(&term);
+    let epoch = core.erp_gate_epoch(CacheNamespace::Real).unwrap();
+
+    let mut first = attendance_payload();
+    first.summary.percent = Some(80.0);
+    first.courses[0].erp_percent = Some(85.0);
+    let course_code = first.courses[0].course_code.clone();
+    let course_name = first.courses[0].course_name.clone();
+
+    // First fetch primes silently: everything is new, nothing is a
+    // change.
+    let outcome = core
+        .erp_cache_ingest_parsed_epoch(
+            CacheNamespace::Real,
+            epoch,
+            &ATTENDANCE,
+            &query,
+            SyncGeneration(1),
+            FETCHED_AT,
+            first.clone(),
+        )
+        .unwrap();
+    assert!(matches!(outcome, IngestOutcome::Store { .. }));
+    assert!(core.changes("t".into()).is_empty());
+    assert_eq!(core.unseen_changes("t".into()), 0);
+
+    // The next per-page fetch moves the summary and one course:
+    // both land in the inbox, newest first, unseen.
+    let mut moved = first.clone();
+    moved.summary.percent = Some(82.0);
+    moved.courses[0].erp_percent = Some(79.0);
+    let outcome = core
+        .erp_cache_ingest_parsed_epoch(
+            CacheNamespace::Real,
+            epoch,
+            &ATTENDANCE,
+            &query,
+            SyncGeneration(2),
+            FETCHED_AT + 60,
+            moved.clone(),
+        )
+        .unwrap();
+    assert!(matches!(outcome, IngestOutcome::Store { .. }));
+    let changes = core.changes("t".into());
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert_eq!(core.unseen_changes("t".into()), 2);
+    assert_eq!(
+        changes[0].detail,
+        ErpInboxChangeDetail::AttendanceSummaryPercentChanged {
+            old_percent: Some(80.0),
+            new_percent: Some(82.0),
+        }
+    );
+    assert_eq!(
+        changes[1].detail,
+        ErpInboxChangeDetail::AttendancePercentChanged {
+            course_code,
+            course_name: Some(course_name),
+            old_percent: Some(85.0),
+            new_percent: Some(79.0),
+        }
+    );
+
+    // Re-fetching the same payload diffs to nothing.
+    core.erp_cache_ingest_parsed_epoch(
+        CacheNamespace::Real,
+        epoch,
+        &ATTENDANCE,
+        &query,
+        SyncGeneration(3),
+        FETCHED_AT + 120,
+        moved,
+    )
+    .unwrap();
+    assert_eq!(core.changes("t".into()).len(), 2);
+
+    // An empty parse over the good cache is kept, not stored, and
+    // manufactures no inbox noise.
+    let mut empty = first;
+    empty.courses.clear();
+    empty.summary = Default::default();
+    let outcome = core
+        .erp_cache_ingest_parsed_epoch(
+            CacheNamespace::Real,
+            epoch,
+            &ATTENDANCE,
+            &query,
+            SyncGeneration(4),
+            FETCHED_AT + 180,
+            empty,
+        )
+        .unwrap();
+    assert!(matches!(outcome, IngestOutcome::KeepExisting { .. }));
+    assert_eq!(core.changes("t".into()).len(), 2);
+}
+
+#[test]
+fn per_page_notices_store_diffs_into_inbox_and_first_fetch_primes() {
+    use erp_proto::types::{Notice, NoticesData};
+    use mmate_domain::erp_pages::ErpInboxChangeDetail;
+
+    let clock = crate::runtime::ManualClock::default();
+    clock.advance(10 * 86_400_000);
+    let (core, _erp) = crate::test_erp::signed_in("erp-inbox-notices", &clock);
+    let epoch = core.erp_gate_epoch(CacheNamespace::Real).unwrap();
+    let notice = |id: &str, title: &str| Notice {
+        id: Some(id.into()),
+        title: title.into(),
+        date: Some("2026-12-21".into()),
+        category: None,
+        body: None,
+        attachment: None,
+        source: None,
+        expires_on: None,
+    };
+    let first = NoticesData {
+        notices: vec![notice("n1", "Old notice")],
+        fetched_at_unix: FETCHED_AT,
+    };
+
+    // First fetch primes: the notice already on the board is not
+    // announced as new.
+    core.erp_cache_ingest_parsed_epoch(
+        CacheNamespace::Real,
+        epoch,
+        &NOTICES,
+        &Query::NONE,
+        SyncGeneration(1),
+        FETCHED_AT,
+        first.clone(),
+    )
+    .unwrap();
+    assert!(core.changes("t".into()).is_empty());
+
+    // A notice that was not in the previous copy is recorded once,
+    // however often the page is re-opened.
+    let mut newer = first;
+    newer.notices.push(notice("n2", "Fresh notice"));
+    for generation in [2, 3] {
+        core.erp_cache_ingest_parsed_epoch(
+            CacheNamespace::Real,
+            epoch,
+            &NOTICES,
+            &Query::NONE,
+            SyncGeneration(generation),
+            FETCHED_AT + generation * 60,
+            newer.clone(),
+        )
+        .unwrap();
+    }
+    let changes = core.changes("t".into());
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert_eq!(
+        changes[0].detail,
+        ErpInboxChangeDetail::NewNotice {
+            notice_id: Some("n2".into()),
+            title: "Fresh notice".into(),
+            date: Some("2026-12-21".into()),
+        }
+    );
+    assert_eq!(core.unseen_changes("t".into()), 1);
+}
+
+#[test]
+fn per_page_store_epoch_movement_drops_payload_and_records_nothing() {
+    // The epoch gate is unchanged by the diff: an identity
+    // transition while ERP answered drops the payload instead of
+    // storing it — or its changes — under the next student.
+    let clock = crate::runtime::ManualClock::default();
+    clock.advance(10 * 86_400_000);
+    let (core, _erp) = crate::test_erp::signed_in("erp-inbox-epoch", &clock);
+    let term = term();
+    let query = Query::for_term(&term);
+    let epoch = core.erp_gate_epoch(CacheNamespace::Real).unwrap();
+
+    let mut first = attendance_payload();
+    first.summary.percent = Some(80.0);
+    core.erp_cache_ingest_parsed_epoch(
+        CacheNamespace::Real,
+        epoch,
+        &ATTENDANCE,
+        &query,
+        SyncGeneration(1),
+        FETCHED_AT,
+        first.clone(),
+    )
+    .unwrap();
+
+    // The identity moved after the epoch was captured (sign-out,
+    // student switch and demo-preview entry all bump it).
+    core.shared.account_epoch.fetch_add(1, Ordering::Release);
+    let mut moved = first;
+    moved.summary.percent = Some(82.0);
+    let refused = core.erp_cache_ingest_parsed_epoch(
+        CacheNamespace::Real,
+        epoch,
+        &ATTENDANCE,
+        &query,
+        SyncGeneration(2),
+        FETCHED_AT + 60,
+        moved,
+    );
+    assert!(matches!(refused, Err(CacheIoError::WrongNamespace { .. })));
+    // Nothing stored over the prime, nothing in the inbox.
+    assert_eq!(
+        core.erp_cache_read(CacheNamespace::Real, &ATTENDANCE, &query)
+            .unwrap()
+            .unwrap()
+            .payload
+            .summary
+            .percent,
+        Some(80.0)
+    );
+    assert!(core.changes("t".into()).is_empty());
+}
+
+#[test]
+fn per_page_store_primes_over_another_students_envelope() {
+    // Owner gate: the previous payload is read owner-checked, so
+    // an envelope a failed teardown left behind is absent for the
+    // next student — their first fetch primes instead of diffing
+    // against (and announcing) the previous student's percents.
+    let clock = crate::runtime::ManualClock::default();
+    clock.advance(10 * 86_400_000);
+    let (core, _erp) = crate::test_erp::signed_in("erp-inbox-owner", &clock);
+    let term = term();
+    let query = Query::for_term(&term);
+    let epoch = core.erp_gate_epoch(CacheNamespace::Real).unwrap();
+
+    let mut first = attendance_payload();
+    first.summary.percent = Some(80.0);
+    core.erp_cache_ingest_parsed_epoch(
+        CacheNamespace::Real,
+        epoch,
+        &ATTENDANCE,
+        &query,
+        SyncGeneration(1),
+        FETCHED_AT,
+        first.clone(),
+    )
+    .unwrap();
+
+    // The next student on this phone, teardown having failed.
+    let other = crate::Session::new(
+        crate::Account {
+            username: "22BCE0002".into(),
+            password: mmate_domain::foundations::secret::SecretString::from("pw".to_string()),
+            registration_number: None,
+        },
+        &core.shared,
+    )
+    .unwrap();
+    core.install(other);
+    let epoch = core.erp_gate_epoch(CacheNamespace::Real).unwrap();
+
+    let mut theirs = first;
+    theirs.summary.percent = Some(82.0);
+    let outcome = core
+        .erp_cache_ingest_parsed_epoch(
+            CacheNamespace::Real,
+            epoch,
+            &ATTENDANCE,
+            &query,
+            SyncGeneration(2),
+            FETCHED_AT + 60,
+            theirs,
+        )
+        .unwrap();
+    assert!(matches!(outcome, IngestOutcome::Store { .. }));
+    assert!(
+        core.changes("t".into()).is_empty(),
+        "no diff against the previous student's envelope"
     );
 }

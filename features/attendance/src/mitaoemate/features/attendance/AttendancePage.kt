@@ -2,6 +2,9 @@ package mitaoemate.features.attendance
 
 import androidx.compose.runtime.Composable
 import mitaoemate.core.ErpAttendance
+import mitaoemate.core.ErpAttendanceDetail
+import mitaoemate.core.ErpAttendanceStatus
+import mitaoemate.core.PageActivity
 import mitaoemate.core.PageId
 import mitaoemate.data.AppStore
 import mitaoemate.data.PageState
@@ -10,6 +13,7 @@ import mitaoemate.data.ProblemKind
 import mitaoemate.data.demo
 import mitaoemate.data.rememberPage
 import mitaoemate.data.username
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.PageScaffold
 
 /**
@@ -18,9 +22,10 @@ import mitaoemate.ui.PageScaffold
  * page watch (`rememberPage<ErpAttendance>` → Rust watch row →
  * bridge cache envelope under the stored current term), rendered
  * through the 1:1 adapter below. Fictional demo figures appear
- * only on the explicit demo account (standing or identity, as the
- * shell judges it — the account can name DEMO2026 before its
- * standing flips), read from its seeded demo-namespace envelope
+ * only on the explicit demo account (identity first, as the shell
+ * judges it — the account can name DEMO2026 before its standing
+ * flips; any real identity named anywhere wins over a stale Demo
+ * standing), read from its seeded demo-namespace envelope
  * through the same watch and labelled demo data on screen; a real
  * account with no cached envelope yet gets the watch's honest
  * Loading/Failed state, never demo data and never the legacy page
@@ -32,8 +37,9 @@ import mitaoemate.ui.PageScaffold
  * planner verdicts (`skippable` / `classesNeeded`) stay null
  * while MITAOE's threshold and OD-counting rule are unmeasured —
  * unknown rule means no verdict, and no threshold is hard-coded
- * on this path. The class-by-class history has no bridge record
- * yet, so the detail page is the honest Failed state below.
+ * on this path. One course's class-by-class history is the
+ * detail page below: the same watch pattern over
+ * `ErpAttendanceDetail`, keyed by the raw course code.
  */
 
 /** Which bundle feeds the attendance screen; see the file doc. */
@@ -42,20 +48,32 @@ internal enum class AttendanceDataSource { DemoBundle, Bridge }
 /**
  * Demo only for the explicit demo account: Demo standing, or the
  * DEMO2026 identity (trimmed, any case) named before the standing
- * flips. A real username, and a signed-out account, are Bridge.
- * Both read the watch; this only decides the demo label.
+ * flips. A real identity in either slice ([username] from the
+ * account, [localUser] from the shell) wins over a stale Demo
+ * standing, so the fictional figures are never shown to a real
+ * student. Standing decides only when nobody is named (null/blank
+ * is transition noise, not a real account); a signed-out account
+ * is Bridge. Both read the watch; this judgement is what drives
+ * the demo label.
  */
-internal fun attendanceDataSource(demoStanding: Boolean, username: String?): AttendanceDataSource =
-    if (demoStanding || username?.trim().equals("DEMO2026", ignoreCase = true)) {
-        AttendanceDataSource.DemoBundle
-    } else {
-        AttendanceDataSource.Bridge
-    }
+internal fun attendanceDataSource(
+    demoStanding: Boolean,
+    username: String?,
+    localUser: String? = null,
+): AttendanceDataSource {
+    val identities = listOf(username, localUser)
+        .mapNotNull { it?.trim()?.takeIf { name -> name.isNotEmpty() } }
+    val demoAccount = identities.none { !it.equals(DEMO_USERNAME, ignoreCase = true) } &&
+        (demoStanding || identities.any { it.equals(DEMO_USERNAME, ignoreCase = true) })
+    return if (demoAccount) AttendanceDataSource.DemoBundle else AttendanceDataSource.Bridge
+}
+
+private const val DEMO_USERNAME = "DEMO2026"
 
 @Composable
 fun AttendancePage() {
     val account = AppStore.view.account
-    val demoAccount = attendanceDataSource(account.demo, account.username) ==
+    val demoAccount = attendanceDataSource(account.demo, account.username, LocalUser.current) ==
         AttendanceDataSource.DemoBundle
     val page = rememberPage<ErpAttendance>(PageId.ATTENDANCE)
     PageScaffold(
@@ -72,34 +90,103 @@ fun AttendancePage() {
 }
 
 /**
- * The class-history state until a bridge history record exists:
- * not wired, not retryable (a retry cannot conjure the record),
- * and never demo or legacy figures in its place.
+ * Honest remap for a class-history problem, wherever the watch
+ * surfaces it ([attendanceDetailState]). The ERP popup's
+ * postback mechanics are unverified, so until that fetch is
+ * captured only an already-stored envelope (or a seeded demo one)
+ * can answer; where nothing can, the watch fails UNEXPECTED.
+ * That one kind becomes the plain not-available state — not
+ * retryable, because a retry cannot conjure the record, and with
+ * demo/real copy kept apart so neither account is told the
+ * other's story. Every other kind passes through untouched: a
+ * SIGN_IN_NEEDED (or offline, or ERP-down) failure is never
+ * masked as "not available yet", because signing in (or waiting)
+ * is exactly what would fix it.
  */
-internal fun attendanceHistoryProblem(): Problem = Problem(
-    ProblemKind.UNEXPECTED,
-    "Class history isn't wired yet",
-    "Your per-class attendance history can't be shown in the app yet. Nothing here is demo data — check the ERP for now.",
-    "attendance.history",
-    retryable = false,
-    userInitiated = false,
-    scope = null,
-)
+internal fun attendanceDetailProblem(problem: Problem, demo: Boolean): Problem =
+    if (problem.kind != ProblemKind.UNEXPECTED) {
+        problem
+    } else {
+        problem.copy(
+            title = "Class history isn't available yet",
+            message = if (demo) {
+                "The demo data has no class-by-class history for this course yet. " +
+                    "Nothing here is your ERP data."
+            } else {
+                "Your per-class attendance history can't be shown in the app yet. " +
+                    "Nothing here is demo data — check the ERP for now."
+            },
+            retryable = false,
+        )
+    }
 
 /**
- * One course's history. The bridge has no attendance-history
- * record yet (see the file doc), so every account gets the same
- * honest Failed state; the guide is static text and stays
- * reachable for everyone.
+ * [attendanceDetailProblem] over the whole watch state, so the
+ * remap reaches every problem `PageScaffold` can surface: the
+ * full-screen [PageState.Failed] when nothing is cached, and the
+ * stale-refresh toast when a cached envelope kept the history on
+ * screen ([PageState.Ready] + [PageActivity.Stale] after a pull
+ * whose fetch the transport still refuses). Without the stale
+ * arm that toast kept the raw generic UNEXPECTED copy and its
+ * retry action, though the history rendered and a retry cannot
+ * conjure a fresher one. Data, counts and `updatedAt` ride
+ * through verbatim; only the problem is rewritten, and a problem
+ * the remap leaves alone (every kind but UNEXPECTED) keeps the
+ * state itself untouched.
+ */
+internal fun attendanceDetailState(
+    state: PageState<ErpAttendanceDetail>,
+    demo: Boolean,
+): PageState<ErpAttendanceDetail> = when (state) {
+    is PageState.Failed ->
+        PageState.Failed(attendanceDetailProblem(state.problem, demo))
+    is PageState.Ready -> {
+        val activity = state.activity
+        if (activity is PageActivity.Stale) {
+            val problem = attendanceDetailProblem(activity.problem, demo)
+            if (problem === activity.problem) {
+                state
+            } else {
+                state.copy(activity = PageActivity.Stale(problem))
+            }
+        } else {
+            state
+        }
+    }
+    is PageState.Loading -> state
+}
+
+/**
+ * One course's class-by-class history, on the same source rule as
+ * [AttendancePage]: identity-first demo judgement
+ * ([attendanceDataSource]) drives the demo label, and both
+ * accounts read the watch — `ATTENDANCE_DETAIL` keyed by [item],
+ * the raw ERP course code the course row opened with, no prefix.
+ * A real account with no envelope yet gets the watch's honest
+ * Loading/Failed state, never demo or legacy figures; with a
+ * cached envelope the history renders and a failed pull lands
+ * Ready+Stale. Either way an UNEXPECTED problem is remapped by
+ * [attendanceDetailState] before `PageScaffold` shows it; the
+ * guide is static text and stays reachable for everyone.
  */
 @Composable
-fun AttendanceDetailPage() {
-    PageScaffold<AttendanceRecord>(
-        PageState.Failed(attendanceHistoryProblem()),
-        onRefresh = {},
+fun AttendanceDetailPage(item: String) {
+    val account = AppStore.view.account
+    val demoAccount = attendanceDataSource(account.demo, account.username, LocalUser.current) ==
+        AttendanceDataSource.DemoBundle
+    val page = rememberPage<ErpAttendanceDetail>(PageId.ATTENDANCE_DETAIL, item)
+    val state = attendanceDetailState(page.state, demoAccount)
+    PageScaffold(
+        state,
+        { page.refresh("pull") },
+        // AttendanceDetailScreen owns its empty state (a history
+        // with no entries still shows its header, counts and the
+        // demo label).
         isEmpty = { false },
         empty = {},
-    ) {}
+    ) { data ->
+        AttendanceDetailScreen(data.toAttendanceDetailRecord(), demo = demoAccount)
+    }
 }
 
 /** FFI record → display record: a 1:1 field copy, absent stays absent. */
@@ -204,3 +291,76 @@ internal fun AttendanceRecord.toBridgeRecord(): AttendanceBridgeRecord = Attenda
         )
     },
 )
+
+/**
+ * One class-history status, classified from the ERP's printed
+ * label. [Other] is a printed label the ERP did not define as
+ * present/absent/OD (leave, holiday, …): it rides verbatim in
+ * [AttendanceDetailEntryRecord.label] and is never guessed into
+ * a known status.
+ */
+internal enum class AttendanceDetailStatus { Present, Absent, Od, Other }
+
+/**
+ * One date-wise class-history row of [AttendanceDetailRecord]
+ * (`ErpAttendanceDetailEntry`). [date] is ISO `YYYY-MM-DD` when
+ * parseable, else the raw ERP text — rendered verbatim either
+ * way. [slot] / [sessionType] are the popup's Slot+type cell
+ * verbatim, null when the ERP printed none, never invented.
+ * [label] is the ERP's own status label verbatim, null when
+ * unprinted (the screen then falls back to the canonical word
+ * for [status]).
+ */
+internal data class AttendanceDetailEntryRecord(
+    val date: String,
+    val slot: String?,
+    val sessionType: String?,
+    val status: AttendanceDetailStatus,
+    val label: String?,
+)
+
+/**
+ * Kotlin-side mirror of the bridge record `ErpAttendanceDetail`
+ * (rust/mmate-domain/src/erp_pages.rs), field for field: entries
+ * in the ERP's printed order, duplicate rows included, and the
+ * bridge-derived `*Count` figures as given — never recounted
+ * here, and no percent, streak or planner verdict is derived
+ * from them. An absent optional stays null.
+ */
+internal data class AttendanceDetailRecord(
+    val courseCode: String,
+    /** Null when the popup printed no course name. */
+    val courseName: String?,
+    val entries: List<AttendanceDetailEntryRecord>,
+    val presentCount: UInt,
+    val absentCount: UInt,
+    val odCount: UInt,
+    val otherCount: UInt,
+    val fetchedAtUnix: ULong,
+)
+
+/** FFI record → display record: a 1:1 field copy, absent stays absent. */
+internal fun ErpAttendanceDetail.toAttendanceDetailRecord(): AttendanceDetailRecord =
+    AttendanceDetailRecord(
+        courseCode = courseCode,
+        courseName = courseName,
+        entries = entries.map { entry ->
+            AttendanceDetailEntryRecord(
+                date = entry.date,
+                slot = entry.slot,
+                sessionType = entry.sessionType,
+                status = when (entry.status) {
+                    ErpAttendanceStatus.PRESENT -> AttendanceDetailStatus.Present
+                    ErpAttendanceStatus.ABSENT -> AttendanceDetailStatus.Absent
+                    ErpAttendanceStatus.OD -> AttendanceDetailStatus.Od
+                    ErpAttendanceStatus.OTHER -> AttendanceDetailStatus.Other
+                },
+                label = entry.label,
+            )
+        },
+        presentCount = presentCount,
+        absentCount = absentCount,
+        odCount = odCount,
+        otherCount = otherCount,
+        fetchedAtUnix = fetchedAtUnix,
+    )

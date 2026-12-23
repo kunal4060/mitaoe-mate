@@ -13,6 +13,21 @@ dependencies:
   # with Compose 1.13.0-rc01.
   - org.jetbrains.compose.material3:material3:1.13.0-rc01: exported
   - com.composables:icons-lucide-cmp:2.2.1: exported
+  # Imported directly across design (androidx.compose.animation[.core].*,
+  # androidx.compose.ui.*, androidx.compose.runtime.*); previously reached
+  # only transitively through foundation/material3's api deps, so a Compose
+  # bump reshaping those could break design alone. Catalog entries take
+  # Compose 1.13.0-rc01 from the template settings.
+  - $compose.animation
+  - $compose.ui
+  - $compose.runtime
+  # ShellNav.kt imports androidx.compose.runtime.saveable.listSaver, which
+  # lives in runtime-saveable, not runtime; likewise transitive-only before.
+  - $compose.runtimeSaveable
+  # kotlinx.coroutines.* is imported across design (launch/delay/flow/...);
+  # previously only transitive through core's exported coroutines.
+  # Same 1.11.0 core declares.
+  - org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0
   # ResolvedDesign.kt imports androidx.lifecycle.* (Lifecycle,
   # LifecycleEventObserver, compose.LocalLifecycleOwner) in common code.
   # Declared directly: it previously arrived only transitively via Compose,

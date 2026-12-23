@@ -1450,6 +1450,96 @@ fn demo_flag_sync_neither_shows_nor_clobbers_the_invite_message() {
 }
 
 #[test]
+fn padded_demo_identity_is_demo_at_init_gate_and_server_change() {
+    assert!(super::is_demo_identity(" \tDeMo2026\n"));
+    assert!(!super::is_demo_identity(" DEMO2026x "));
+    let fs = Arc::new(InMemoryFs::new());
+    let clock = Arc::new(ManualClock::at(1_700_000_000_000));
+    // Saved identity padded and lower-cased; the cached verdict is even
+    // keyed by the padded form, so only trimming before the demo compare
+    // (not a mismatch against the cache) keeps it from being treated real.
+    seed_account(&fs, " demo2026 ", "DEMO2026");
+    seed_access(
+        &fs,
+        json!({
+            "flags_server": TEST_SERVER,
+            "allowed_regno": " demo2026 ",
+            "global_allowed": true,
+            "allowed": false,
+            "invite_message": "Ask in Discord."
+        }),
+    );
+    let backend = FlagBackend::new(true, true, None);
+    backend.set_message(Some("Demo sync message."));
+    let (core, runtime) = sim_core(fs, clock, Some(backend.clone()), Some(TEST_SERVER));
+    // `access::init` (inside open) refused the cached verdict/message.
+    assert_eq!(core.feature_flags(), FeatureFlags::server_only());
+    assert_eq!(core.events.shell.view().invite_message, None);
+
+    core.step_phase(SessionEvent::Account {
+        user: Some(" demo2026 ".into()),
+    });
+    core.app_shown("f".into(), true);
+    futures_lite::future::block_on(core.clone().run_access_gate(" demo2026 ".into()));
+    runtime.step_all();
+    // Demo flag-only sync: no regno ever sent, no message shown or clobbered.
+    assert!(
+        backend
+            .calls()
+            .iter()
+            .filter(|(path, _)| path == "access:check")
+            .all(|(_, args)| args.get("regno").is_none())
+    );
+    assert_eq!(core.events.shell.view().invite_message, None);
+    assert_eq!(
+        core.read_access().invite_message.as_deref(),
+        Some("Ask in Discord.")
+    );
+
+    // Server change re-reads the cache with the padded student still tracked.
+    core.on_access_server_changed();
+    assert_eq!(core.feature_flags(), FeatureFlags::server_only());
+    assert_eq!(core.events.shell.view().invite_message, None);
+}
+
+#[test]
+fn padded_real_identity_keeps_its_regno_at_init_and_gate() {
+    let fs = Arc::new(InMemoryFs::new());
+    let clock = Arc::new(ManualClock::at(1_700_000_000_000));
+    seed_account(&fs, " john.doe ", " 22bce0001 ");
+    seed_access(
+        &fs,
+        json!({
+            "flags_server": TEST_SERVER,
+            "allowed_regno": "22BCE0001",
+            "global_allowed": true,
+            "allowed": true
+        }),
+    );
+    let backend = FlagBackend::new(true, true, None);
+    backend.allow_regno("22BCE0001");
+    let (core, runtime) = sim_core(fs, clock, Some(backend.clone()), Some(TEST_SERVER));
+    // Cached admission for the trimmed, upper-cased regno survives init.
+    assert_eq!(core.feature_flags(), FeatureFlags::all_enabled());
+
+    core.step_phase(SessionEvent::Account {
+        user: Some(" john.doe ".into()),
+    });
+    core.app_shown("f".into(), true);
+    futures_lite::future::block_on(core.clone().run_access_gate(" john.doe ".into()));
+    runtime.step_all();
+    assert_eq!(core.feature_flags(), FeatureFlags::all_enabled());
+    assert_eq!(core.events.shell.view().invite_message, None);
+    assert!(
+        backend
+            .calls()
+            .iter()
+            .filter(|(path, _)| path == "access:check")
+            .any(|(_, args)| args.get("regno").and_then(Value::as_str) == Some("22BCE0001"))
+    );
+}
+
+#[test]
 fn a_queued_gate_run_never_reruns_for_a_signed_out_student() {
     let fs = Arc::new(InMemoryFs::new());
     let clock = Arc::new(ManualClock::at(1_700_000_000_000));

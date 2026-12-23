@@ -5,10 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,6 +16,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import mitaoemate.platform.PlatformLock
 import mitaoemate.platform.withPlatformLock
+import mitaoemate.ui.AppDialog
 import mitaoemate.ui.Space
 
 /**
@@ -36,9 +34,11 @@ import mitaoemate.ui.Space
  * false and send nothing. There is no retry transition: an unknown
  * outcome is checked in the ERP, never resent from here.
  *
- * Nothing in the hub reaches this yet — every action is
- * form-capture-pending — so the pattern is exercised by tests only
- * until the first action's capture and wiring land.
+ * Nothing in the hub reaches this yet — OD's form is captured,
+ * Feedback is half-captured and Grievance blank-bodied
+ * (docs/WRITE-FORM-CAPTURE-22DEC.md), and real submit stays
+ * disabled until Kunal's order — so the pattern is exercised by
+ * tests only until an action's wiring lands on that order.
  */
 
 /** One summary line: served label, exact value that will be sent. */
@@ -212,14 +212,19 @@ fun ConfirmationSummaryContent(
                 // push the exact value off the dialog edge (or clip
                 // it), so the student would confirm a payload they
                 // could not fully read. Both sides wrap instead.
+                // Explicit onSurface: AppDialog's content slot
+                // provides onSurfaceVariant, which would mute the
+                // exact payload lines the student is confirming.
                 Text(
                     line.label,
                     style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
                     line.displayValue,
                     style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.End,
                     modifier = Modifier.weight(1f).padding(start = Space.sm),
                 )
@@ -248,10 +253,14 @@ fun ConfirmationSummaryContent(
 }
 
 /**
- * The mandatory confirmation dialog. Confirm carries the served
- * submit label verbatim and is enabled only while [gate] can still
- * confirm and no submit is in flight; dismiss is inert while
- * submitting, so a stray tap cannot abandon a sent POST's outcome.
+ * The mandatory confirmation dialog, on the design system's
+ * [AppDialog] so the theme pack's dialog surface and controls
+ * render it (raw Material dialog/buttons bypassed both).
+ * Confirm carries the served submit label verbatim and is enabled
+ * only while [gate] can still confirm and no submit is in flight;
+ * dismiss is inert while submitting, so a stray tap cannot abandon
+ * a sent POST's outcome. AppDialog's dismissEnabled locks every
+ * exit (Cancel, scrim, back), matching the old inert-dismiss rule.
  */
 @Composable
 fun ConfirmationSummaryDialog(
@@ -261,41 +270,31 @@ fun ConfirmationSummaryDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        // Scrim/back dismiss is a cancel, exactly like the Cancel
-        // button: leaving the gate armed after the student dismissed
-        // the dialog would let a later recomposition confirm a
-        // summary they already turned away from.
-        onDismissRequest = {
-            if (!submitting) {
-                gate.cancel()
-                onDismiss()
-            }
+    // Scrim/back dismiss is a cancel, exactly like the Cancel
+    // button: leaving the gate armed after the student dismissed
+    // the dialog would let a later recomposition confirm a
+    // summary they already turned away from.
+    val cancelAndDismiss = {
+        if (!submitting) {
+            gate.cancel()
+            onDismiss()
+        }
+    }
+    AppDialog(
+        onDismiss = cancelAndDismiss,
+        title = "Confirm ${summary.actionTitle}",
+        confirm = summary.submitLabel,
+        onConfirm = {
+            // Re-check at tap time, not just in confirmEnabled: the
+            // armed summary must be the displayed one, atomically.
+            if (!submitting && gate.confirmFor(summary)) onConfirm()
         },
-        title = { Text("Confirm ${summary.actionTitle}") },
-        text = { ConfirmationSummaryContent(summary) },
-        confirmButton = {
-            Button(
-                // Re-check at tap time, not just in enabled: the armed
-                // summary must be the displayed one, atomically.
-                onClick = { if (!submitting && gate.confirmFor(summary)) onConfirm() },
-                enabled = gate.canConfirmFor(summary) && !submitting,
-                modifier = Modifier.testTag("write.confirmation_confirm"),
-            ) {
-                Text(summary.submitLabel)
-            }
-        },
-        dismissButton = {
-            OutlinedButton(
-                onClick = {
-                    gate.cancel()
-                    onDismiss()
-                },
-                enabled = !submitting,
-                modifier = Modifier.testTag("write.confirmation_cancel"),
-            ) {
-                Text("Cancel")
-            }
-        },
-    )
+        confirmEnabled = gate.canConfirmFor(summary) && !submitting,
+        dismissEnabled = !submitting,
+        confirmTag = "write.confirmation_confirm",
+        dismissTag = "write.confirmation_cancel",
+        onDismissButton = cancelAndDismiss,
+    ) {
+        ConfirmationSummaryContent(summary)
+    }
 }

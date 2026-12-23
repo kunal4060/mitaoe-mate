@@ -4,7 +4,8 @@ package mitaoemate.features.notices
  * Obviously fictional demo notices, in the exact bridge-record shape
  * ([NoticesRecord]) so list and detail render demo and ERP data
  * through the same adapter: optional fields optional, body one
- * printed string, attachment as label/url. 9 notices, 2 attachments.
+ * printed string, attachment as label only (no URL is ever stored).
+ * 9 notices, 2 attachments.
  * Unread is app-side state, so the fictional unread set rides beside
  * the record, never inside it. [NoticesRecord.fetchedAtUnix] is 0:
  * demo data was never fetched. Demo notices render only on the demo
@@ -25,7 +26,6 @@ internal val demoNoticesRecord = NoticesRecord(
             expiresOn = null,
             hasAttachment = true,
             attachmentLabel = "Exam timetable (PDF)",
-            attachmentUrl = null,
         ),
         NoticeRecord(
             id = "n2",
@@ -39,7 +39,6 @@ internal val demoNoticesRecord = NoticesRecord(
             expiresOn = null,
             hasAttachment = false,
             attachmentLabel = null,
-            attachmentUrl = null,
         ),
         NoticeRecord(
             id = "n3",
@@ -52,7 +51,6 @@ internal val demoNoticesRecord = NoticesRecord(
             expiresOn = null,
             hasAttachment = false,
             attachmentLabel = null,
-            attachmentUrl = null,
         ),
         NoticeRecord(
             id = "n4",
@@ -65,7 +63,6 @@ internal val demoNoticesRecord = NoticesRecord(
             expiresOn = null,
             hasAttachment = true,
             attachmentLabel = "Admit card instructions (PDF)",
-            attachmentUrl = null,
         ),
         NoticeRecord(
             id = "n5",
@@ -79,7 +76,6 @@ internal val demoNoticesRecord = NoticesRecord(
             expiresOn = null,
             hasAttachment = false,
             attachmentLabel = null,
-            attachmentUrl = null,
         ),
         NoticeRecord(
             id = "n6",
@@ -92,7 +88,6 @@ internal val demoNoticesRecord = NoticesRecord(
             expiresOn = null,
             hasAttachment = false,
             attachmentLabel = null,
-            attachmentUrl = null,
         ),
         NoticeRecord(
             id = "n7",
@@ -105,7 +100,6 @@ internal val demoNoticesRecord = NoticesRecord(
             expiresOn = null,
             hasAttachment = false,
             attachmentLabel = null,
-            attachmentUrl = null,
         ),
         NoticeRecord(
             id = "n9",
@@ -118,7 +112,6 @@ internal val demoNoticesRecord = NoticesRecord(
             expiresOn = null,
             hasAttachment = false,
             attachmentLabel = null,
-            attachmentUrl = null,
         ),
         NoticeRecord(
             id = "n8",
@@ -131,7 +124,6 @@ internal val demoNoticesRecord = NoticesRecord(
             expiresOn = null,
             hasAttachment = false,
             attachmentLabel = null,
-            attachmentUrl = null,
         ),
     ),
     fetchedAtUnix = 0uL,

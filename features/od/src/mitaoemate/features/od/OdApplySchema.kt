@@ -2,11 +2,22 @@ package mitaoemate.features.od
 
 /**
  * OD Apply form schema as discovered from the served ERP form
- * (Rust: `erp-client/src/od_apply.rs`). The real form's fields were
- * never captured, so nothing here names a field: the screen renders
- * whatever schema discovery returns, and values map back by the
- * discovered field name only. Capture checklist:
- * docs/OD-APPLY-CAPTURE-CHECKLIST.md.
+ * (Rust: `erp-client/src/od_apply.rs`). The form was captured whole
+ * from the real ERP on 22 Dec 2026 (docs/WRITE-FORM-CAPTURE-22DEC.md):
+ * Session (dropdown, current session preset), OD / Leave Type
+ * (Normal OD | Special OD), OD Leave Type (Seek Leave |
+ * Event/Sports | Family Function/Rituals), OD Event (dropdown,
+ * options empty), From Date / To Date (dd/mm/yyyy), Reason (text),
+ * Upload Document (file, not required); Submit | Cancel, no record
+ * table. Nothing here hardcodes that list: the screen renders
+ * whatever schema discovery returns and values map back by the
+ * discovered field name only, so a changed ERP form is served
+ * verbatim. The captured shape is pinned by a fixture test
+ * (OdApplyFormTest.capturedFormIsBlockedByEmptyOdEventOptions): with
+ * OD Event required and option-less, submit stays
+ * BlockedUnknownRequired naming it — the honest state until the ERP
+ * serves options. Real submit additionally stays behind
+ * [OD_APPLY_ENABLED] (off) until Kunal's test order.
  */
 
 /** Control kind of one discovered field, mirroring the Rust schema. */

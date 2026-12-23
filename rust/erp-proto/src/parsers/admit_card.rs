@@ -38,7 +38,9 @@
 //! credential or personal field is ever stored.
 
 use crate::error::{ErpError, ErpResult};
-use crate::parsers::mock_html::{MAX_BODY_BYTES, MockRow, PageBudget, mock_page_bool, mock_rows};
+use crate::parsers::mock_html::{
+    MAX_BODY_BYTES, MockRow, PageBudget, has_mock_marker, mock_page_bool, mock_rows,
+};
 use crate::types::{AdmitCardData, AdmitCardRow, LabelValue};
 
 pub const PAGE: &str = "admit_card";
@@ -50,7 +52,7 @@ pub fn parse_admit_card(html: &str, fetched_at_unix: u64) -> ErpResult<AdmitCard
             format!("body exceeds {MAX_BODY_BYTES} byte parser cap"),
         ));
     }
-    if html.contains("MOCK FIXTURE") {
+    if has_mock_marker(html) {
         parse_mock(html, fetched_at_unix)
     } else {
         parse_real(html, fetched_at_unix)

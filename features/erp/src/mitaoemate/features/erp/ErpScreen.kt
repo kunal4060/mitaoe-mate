@@ -414,11 +414,21 @@ internal fun ErpScreen() {
                 showToast("Couldn't open that page", "That ERP page link isn't one MITAOE Mate can open.")
                 return@ErpSearch
             }
+            // A recent's url is only the safe route (Rust strips the enc
+            // segment before storing): rebase it onto the current menu item
+            // when the sidebar is in hand, and pass the label either way so
+            // the live menu can be matched by label + safe route. The enc
+            // segment itself is never logged or stored from here.
+            val target = sidebar?.let { resolveErpMenuPage(page, it) } ?: page
+            if (isBlockedErpPage(target)) {
+                showToast("Payment stopped", ERP_PAYMENT_NOTICE)
+                return@ErpSearch
+            }
             scope.launch {
                 flow("erp.open_page") { id ->
                     // The menu data-url is an opaque, session-bound href: never logged.
                     Log.info(SRC, "open page", id, mapOf("title" to page.title, "recent" to (page in recent).toString()))
-                    controller.openMenu(page.url)
+                    controller.openMenu(target.url, target.title)
                 }
             }
         }, onDismiss = { searching = false })

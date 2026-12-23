@@ -54,17 +54,18 @@ import mitaoemate.ui.tappable
  * absent: a field the ERP did not print draws no row.
  */
 @Composable
-internal fun ProfileScreen(data: ProfileRecord, isDemo: Boolean) {
+internal fun ProfileScreen(data: ProfileRecord, isDemo: Boolean, erpPhoto: String? = null) {
     // Presence counts only: never a name, PRN or enrolment value.
-    LaunchedEffect(data) {
+    LaunchedEffect(data, erpPhoto != null) {
         StateRegistry.report(
             "ui.profile",
             mapOf(
-                "prn" to (data.prn != null),
-                "programme" to (data.programme != null),
-                "branch" to (data.branch != null),
-                "semester" to (data.semester != null),
+                "prn" to !data.prn.isNullOrBlank(),
+                "programme" to !data.programme.isNullOrBlank(),
+                "branch" to !data.branch.isNullOrBlank(),
+                "semester" to !data.semester.isNullOrBlank(),
                 "photo_pattern" to (data.photoPattern != null),
+                "erp_photo" to (erpPhoto != null),
             ),
         )
     }
@@ -101,7 +102,7 @@ internal fun ProfileScreen(data: ProfileRecord, isDemo: Boolean) {
         ) {
             item("hero") {
                 Segmented {
-                    Hero(data)
+                    Hero(data, erpPhoto)
                 }
             }
             if (enrolment.isNotEmpty()) {
@@ -128,7 +129,7 @@ internal fun ProfileScreen(data: ProfileRecord, isDemo: Boolean) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Hero(data: ProfileRecord) {
+private fun Hero(data: ProfileRecord, erpPhoto: String?) {
     // Keyed on the profile: a menu opened for one student must not
     // stay open over the next one's photo after an account switch.
     var menu by remember(data.prn, data.name) { mutableStateOf(false) }
@@ -150,10 +151,14 @@ private fun Hero(data: ProfileRecord) {
                         style = MaterialTheme.typography.displaySmallEmphasized,
                     )
                     CameraBadge(32.dp, Modifier.align(Alignment.BottomEnd).offset(x = 2.dp))
-                    // No ERP photo bytes ride the clean record (the
-                    // pattern is metadata only), so no ERP photo is
-                    // offered here; a picked photo still works.
-                    AvatarMenu(menu, { menu = false })
+                    // The avatar itself renders the account-owned
+                    // avatar file (ERP photo once applied, or a
+                    // picked photo; initials until then). The ERP
+                    // photo bytes ride the account-bound fetch in
+                    // ProfilePhoto.kt, never the clean record (its
+                    // pattern is metadata only); null on demo /
+                    // absent, so no ERP item is offered there.
+                    AvatarMenu(menu, { menu = false }, erpPhoto)
                 }
                 Spacer(Modifier.weight(1f))
                 data.prn?.takeIf { it.isNotBlank() }?.let { RegnoPill(it) }

@@ -168,33 +168,68 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
     'epay', 'mpay', 'quickpay', 'instapay', 'payfee', 'feepay', 'feespay', 'onlinepay',
     'hostelpay', 'payhostel', 'billpay', 'paybill', 'paylink', 'gpay', 'googlepay',
     'upi', 'paytm', 'phonepe', 'razorpay', 'billdesk', 'ccavenue', 'easebuzz',
-    'cashfree', 'juspay']);
+    'cashfree', 'juspay', 'applyforexamfees', 'applyforexamfee',
+    'applyexamfee', 'applyexamfees', 'examfee', 'examfees', 'examinationfee',
+    'examinationfees', 'feeexam', 'feesexam', 'feeexamination', 'feesexamination']);
   // Mirrors isBlockedErpTitle: exact labels, any "payment", a standalone/camel-case
   // pay word ("Proceed to Pay Fees", "PayHostel", "Proceed to Checkout"), concatenated
-  // pay prefixes, and "Paying Fees". "Payroll"/"Fees Payable"/"Paying Guest" are
-  // information, not an action, and stay clickable: a label ending exactly in
-  // "...payable" after a fee/bill/hostel/online prefix is exempt from that prefix
-  // ("feespay"/"feespaynow" still block), mirroring PAYABLE_PREFIXES natively.
+  // pay prefixes, flat compounds ("pleasepaynow", "viapaytm"), the fee-office names
+  // (challan, remittance, net banking, NEFT/RTGS/IMPS), "Paying Fees", and the
+  // exam-fee application ("Apply for Exam Fees", by needle and by word pair).
+  // "Payroll"/"Fees Payable"/"Paying Guest" are information, not an action, and stay
+  // clickable: "...payable" after a fee/bill/hostel/online prefix, with only a
+  // benign amount/details suffix ("Fees Payable Details", "Bill Payable Amount"),
+  // is exempt from that prefix ("feespay"/"feespayablenow" still block), mirroring
+  // PAYABLE_PREFIXES natively. The challan/remit/flat-compound rules once lived only
+  // natively, so a "Generate Challan" button passed here and rendered its payment
+  // content in place with no navigation for native code to judge.
   const mateIsPayLabel = text => {
     const label = mateNorm(text);
     if (!label) return false;
+    // "Exam Feedback" starts with the exam-fee letters; it is not an exam fee.
+    const examLabel = label.replace(/examinationfeedback/g, '')
+      .replace(/examfeedback/g, '');
     if (matePayLabels.has(label) || label.includes('payment') ||
-        label.includes('checkout')) return true;
+        label.includes('checkout') || examLabel.includes('examfee') ||
+        examLabel.includes('examinationfee') || examLabel.includes('feeexam') ||
+        examLabel.includes('feesexam') || examLabel.includes('feeexamination') ||
+        examLabel.includes('feesexamination')) return true;
     if (['paynow', 'payonline', 'payfees', 'proceedtopay', 'makepayment', 'checkout',
       'epay', 'mpay', 'quickpay', 'instapay', 'payingfee', 'payfee', 'feepay', 'feespay',
       'onlinepay', 'hostelpay', 'payhostel', 'billpay', 'paybill', 'paylink', 'gpay',
       'googlepay', 'paytm', 'phonepe', 'razorpay', 'billdesk', 'ccavenue',
-      'easebuzz', 'cashfree', 'juspay'].some(prefix => label.startsWith(prefix) &&
+      'easebuzz', 'cashfree', 'juspay', 'remit', 'challan', 'echallan']
+      .some(prefix => label.startsWith(prefix) &&
       !(['feepay', 'feespay', 'onlinepay', 'hostelpay', 'billpay'].includes(prefix) &&
-        label.slice(prefix.length) === 'able'))) return true;
-    const words = mateFold(text).replace(/([a-z])([A-Z])/g, '$1 $2')
-      .split(/[^a-z0-9]+/i).map(word => word.toLowerCase());
+        /^able(information|details?|amounts?|balance|status|summary|history|statement|total|info)*$/
+          .test(label.slice(prefix.length))))) return true;
+    if (label.length > 3 && (label.endsWith('pay') || label.endsWith('upi') ||
+        label.endsWith('remit'))) return true;
+    if (['paynow', 'payonline', 'payfee', 'payfees', 'payhostel', 'paybill',
+      'paylink', 'payingfee', 'googlepay', 'paytm', 'phonepe', 'billdesk',
+      'ccavenue', 'easebuzz', 'cashfree'].some(token => label.includes(token))) return true;
+    if (label.includes('challan') || label.includes('netbanking') ||
+        label.includes('internetbanking')) return true;
+    // Word boundaries as native titleWords splits them: camel-case, acronym
+    // ("UPIPay") and letter/digit ("Pay123", "123Pay"), or the verb hides
+    // inside one alphanumeric token here while native refuses the title.
+    const words = mateFold(text).normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '').replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .replace(/([a-zA-Z])([0-9])/g, '$1 $2')
+      .replace(/([0-9])([a-zA-Z])/g, '$1 $2')
+      .split(/[^a-z0-9]+/i).map(word => word.toLowerCase()).filter(Boolean);
     if (words.some(word => ['pay', 'payments', 'checkout', 'epay', 'mpay', 'quickpay',
       'instapay', 'billpay', 'paybill', 'paylink', 'gpay', 'googlepay', 'upi',
       'paytm', 'phonepe', 'razorpay', 'billdesk', 'ccavenue', 'easebuzz',
-      'cashfree', 'juspay'].includes(word))) return true;
-    return words.some((word, i) => word === 'paying' &&
-      (words[i + 1] === 'fee' || words[i + 1] === 'fees'));
+      'cashfree', 'juspay', 'remit', 'remittance', 'challan', 'echallan',
+      'neft', 'rtgs', 'imps'].includes(word))) return true;
+    if (words.some((word, i) => word === 'paying' &&
+        (words[i + 1] === 'fee' || words[i + 1] === 'fees'))) return true;
+    // The exam fee with its words apart or reversed ("Fees for Exam");
+    // "Fees Details"/"Exam Feedback" carry one side only and stay clickable.
+    return (words.includes('exam') || words.includes('examination')) &&
+      (words.includes('fee') || words.includes('fees'));
   };
   // Every name an element carries is checked, not just the first non-empty one: a
   // "Proceed" button whose value/aria-label says "Pay Now" is still a pay action.
@@ -244,15 +279,37 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
     const path = mateDecode(url.pathname);
     const hostAndPath = url.hostname + path;
     const segments = hostAndPath.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-    const squashed = hostAndPath.replace(/[^a-z0-9]/gi, '').toLowerCase();
+    // Squashed from the segments, a read-only payable segment
+    // ("billpayableamount") neutralised so its billpay/feepay letters do
+    // not trip the token scan ("billpayablenow" still does), as natively.
+    const squashed = segments.map(segment =>
+      /^(fee|fees|bill|online|hostel)payable(information|details?|amounts?|balance|status|summary|history|statement|total|info)*$/
+        .test(segment) ? 'amountdue' : segment).join('');
+    // The exam-fee route ("applyForExamFees", "exam/fees", "fees/exam"),
+    // mirroring native isExamFeeErpRoute; "examFeedback" is not it.
+    const examSquashed = squashed.replace(/examinationfeedback/g, '')
+      .replace(/examfeedback/g, '');
+    if (examSquashed.includes('examfee') ||
+      examSquashed.includes('examinationfee') ||
+      examSquashed.includes('feeexam') || examSquashed.includes('feesexam') ||
+      examSquashed.includes('feeexamination') ||
+      examSquashed.includes('feesexamination')) return true;
+    if ((segments.includes('exam') || segments.includes('examination')) &&
+      (segments.includes('fee') || segments.includes('fees'))) return true;
     // Mirrors isPaymentLikeHostAndPath (ExternalOpen.kt), the one native token list:
     // segment-exact short words, long gateway names anywhere in the squashed
     // host+path, short ones (hdfc, payu, paytm) only at a segment start/end, so
     // company/university is not a gateway while hdfcbank.com still is.
     if (segments.some(s => ['pay', 'payment', 'payments', 'checkout', 'gateway', 'upi',
-      'gpay', 'stripe', 'paypal', 'adyen', 'bharatpe', 'mobikwik'].includes(s) ||
+      'gpay', 'stripe', 'paypal', 'adyen', 'bharatpe', 'mobikwik',
+      'challan', 'echallan', 'remit', 'remittance', 'netbanking',
+      'internetbanking', 'neft', 'rtgs', 'imps'].includes(s) ||
       (s.length > 3 && s.endsWith('pay')))) return true;
-    if (/(onlinepayment|paynow|billdesk|razorpay|ccavenue|easebuzz|sabpaisa|eazypay|cashfree|juspay|phonepe|instamojo|worldline|pinelabs|payment|checkout|googlepay|billpay|paybill|paylink|feepay|payfee|payonline|payfees|proceedtopay|paygateway|freecharge|sbiepay)/.test(squashed)) return true;
+    // Bank-transfer acronyms at a segment edge ("nefttransfer",
+    // "transferneft"), never inside an ordinary word ("glimpses").
+    if (segments.some(s => ['neft', 'rtgs', 'imps']
+      .some(t => s.startsWith(t) || s.endsWith(t)))) return true;
+    if (/(onlinepayment|paynow|billdesk|razorpay|ccavenue|easebuzz|sabpaisa|eazypay|cashfree|juspay|phonepe|instamojo|worldline|pinelabs|payment|checkout|googlepay|billpay|paybill|paylink|feepay|payfee|payonline|payfees|proceedtopay|paygateway|freecharge|sbiepay|challan|remit|netbanking)/.test(squashed)) return true;
     if (segments.some(s => ['hdfc', 'payu', 'paytm'].some(t => s.startsWith(t) || s.endsWith(t)))) return true;
     // Mirrors isPaymentLikeUrlTail (ExternalOpen.kt): the query/fragment tail is
     // segment-scanned only, so an SPA '#/checkout' or '?next=/payonline' click is
@@ -265,10 +322,29 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
       'hdfc', 'billdesk', 'razorpay', 'payu', 'ccavenue', 'easebuzz', 'sabpaisa',
       'eazypay', 'cashfree', 'juspay', 'paytm', 'phonepe', 'instamojo', 'worldline',
       'pinelabs', 'googlepay', 'billpay', 'paybill', 'paylink', 'feepay', 'payfee',
-      'payonline', 'payfees', 'proceedtopay', 'paygateway', 'freecharge', 'sbiepay'];
+      'payonline', 'payfees', 'proceedtopay', 'paygateway', 'freecharge', 'sbiepay',
+      'examfee', 'examfees', 'applyforexamfee', 'applyforexamfees', 'applyexamfee',
+      'applyexamfees', 'examinationfee', 'examinationfees', 'feeexam', 'feesexam',
+      'feeexamination', 'feesexamination', 'challan', 'echallan', 'remit',
+      'remittance', 'netbanking', 'internetbanking', 'neft', 'rtgs', 'imps'];
+    // Adjacent exam/fee tail segments are the exam-fee route in the tail
+    // ("#/apply/exam/fee", "?next=/fees/exam"), as natively.
+    if (tailSegments.some((s, at) =>
+        ((s === 'exam' || s === 'examination') &&
+          (tailSegments[at + 1] === 'fee' || tailSegments[at + 1] === 'fees')) ||
+        ((s === 'fee' || s === 'fees') &&
+          (tailSegments[at + 1] === 'exam' || tailSegments[at + 1] === 'examination')))) return true;
+    const tailExamNeedle = s => {
+      const clean = s.replace(/examinationfeedback/g, '').replace(/examfeedback/g, '');
+      return clean.includes('examfee') || clean.includes('examinationfee') ||
+        clean.includes('feeexam') || clean.includes('feesexam') ||
+        clean.includes('feeexamination') || clean.includes('feesexamination');
+    };
     return tailSegments.some(s => tailExact.includes(s) || (s.length > 3 && s.endsWith('pay')) || s.includes('payment') ||
       s.includes('checkout') || s.includes('payonline') || s.includes('payfees') ||
-      s.includes('proceedtopay') ||
+      s.includes('proceedtopay') || s.includes('challan') || s.includes('remit') ||
+      s.includes('netbanking') || tailExamNeedle(s) ||
+      ['neft', 'rtgs', 'imps'].some(t => s.startsWith(t) || s.endsWith(t)) ||
       ['paynow', 'payonline', 'payfees', 'proceedtopay', 'makepayment']
         .some(p => s.startsWith(p)));
   }
@@ -297,8 +373,8 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
       const href = link.getAttribute('href') || '';
       let payRoute = false;
       try {
-        payRoute = (!!menu && matePayUrl(new URL(menu, location.href))) ||
-          (!!href && !href.startsWith('#') && matePayUrl(new URL(link.href, location.href)));
+        payRoute = (!!menu && matePayUrl(new URL(menu, document.baseURI))) ||
+          (!!href && !href.startsWith('#') && matePayUrl(new URL(link.href, document.baseURI)));
       } catch (_) {}
       if (mateHasPayLabel(link) || matePayHandler(link) || payRoute || matePingPay(link)) return mateBlockPayment(event);
     } else {
@@ -307,7 +383,7 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
         let payLink = false;
         try {
           // Same-origin too: ERP's own payment page is still a payment page.
-          payLink = matePayUrl(new URL(anchor.href, location.href));
+          payLink = matePayUrl(new URL(anchor.href, document.baseURI));
         } catch (_) {}
         if (mateHasPayLabel(anchor) || matePayHandler(anchor) || payLink || matePingPay(anchor)) return mateBlockPayment(event);
       }
@@ -348,19 +424,27 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
     const form = event.target;
     if (!(form instanceof HTMLFormElement)) return;
     // method=dialog closes the dialog and navigates nowhere; it is not a
-    // hand-off wherever its action points.
-    const method = (event.submitter?.getAttribute?.('formmethod') ||
-      form.getAttribute('method') || 'get').toLowerCase();
+    // hand-off wherever its action points. A present-but-empty (or otherwise
+    // invalid) formmethod is not absent: its invalid-value default is GET,
+    // so it must not fall through to the form's dialog and bypass the check.
+    const submitterMethod = event.submitter?.getAttribute?.('formmethod');
+    const rawMethod = (submitterMethod ?? form.getAttribute('method') ?? 'get').toLowerCase();
+    const method = ['get', 'post', 'dialog'].includes(rawMethod) ? rawMethod : 'get';
     if (method === 'dialog') return;
     // The submitter can override the form's action (formaction): that is the real target.
     // getAttribute, never the action property: a control named "action"
     // shadows it with the element itself, and the real target went unjudged.
-    const action = event.submitter?.getAttribute?.('formaction') ||
-      form.getAttribute('action') || location.href;
+    // A present-but-empty formaction is not absent either: it submits to the
+    // document URL, not to the form's action. A non-empty relative action
+    // resolves against document.baseURI (<base href>), as the browser does,
+    // never against location.href.
+    const submitterAction = event.submitter?.getAttribute?.('formaction');
+    const action = submitterAction !== null && submitterAction !== undefined
+      ? submitterAction : form.getAttribute('action');
     let offErp = false;
     let payAction = false;
     try {
-      const url = new URL(action, location.href);
+      const url = action ? new URL(action, document.baseURI) : new URL(location.href);
       offErp = url.origin !== location.origin;
       payAction = matePayUrl(url);
     } catch (_) { offErp = true; }
@@ -379,12 +463,15 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
   // wraps it and calls through, so that still happens.)
   const mateFormSubmit = HTMLFormElement.prototype.submit;
   HTMLFormElement.prototype.submit = function() {
-    if ((this.getAttribute('method') || 'get').toLowerCase() === 'dialog') {
+    const rawMethod = (this.getAttribute('method') ?? 'get').toLowerCase();
+    const method = ['get', 'post', 'dialog'].includes(rawMethod) ? rawMethod : 'get';
+    if (method === 'dialog') {
       return mateFormSubmit.call(this);
     }
     let blocked = false;
     try {
-      const url = new URL(this.getAttribute('action') || location.href, location.href);
+      const action = this.getAttribute('action');
+      const url = action ? new URL(action, document.baseURI) : new URL(location.href);
       blocked = url.origin !== location.origin || matePayUrl(url);
     } catch (_) { blocked = true; }
     if (blocked || matePayAttr(this.getAttribute('onsubmit')) ||
@@ -407,7 +494,7 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
   function sameOrigin(input) {
     try {
       return new URL(input instanceof Request ? input.url : input,
-        location.href).origin === location.origin;
+        document.baseURI).origin === location.origin;
     } catch (_) { return false; }
   }
   function begin() {
@@ -456,7 +543,7 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
   function matePayRequest(input) {
     try {
       return matePayUrl(new URL(input instanceof Request ? input.url : input,
-        location.href));
+        document.baseURI));
     } catch (_) { return false; }
   }
   function mateRefusePayRequest() {
@@ -533,11 +620,99 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
 })();
 """
 
-    fun waitForMenu(url: String, requestId: String) = """
+    fun waitForMenu(url: String, requestId: String, title: String = "") = """
 (function() {
   if (location.origin !== 'https://mitaoe.mastersofterp.in') return;
   if (window.__mateMenuObserver) window.__mateMenuObserver();
   const target = ${jsStringLiteral(url)};
+  const targetTitle = ${jsStringLiteral(title)};
+  // A stored recent is label + safe route only: Rust strips the enc segment
+  // before storing, so its url never exact-matches this session's menu item.
+  // Rebase it here, against the live menu: same label, and the item's own
+  // safe route (the same stripping) equal to the target's. The enc segment
+  // is read from the link being clicked and goes nowhere else — never
+  // reported to native, logged or stored. Mirrors erpSafeRoute
+  // (ErpRecentRoute.kt) and Rust's sanitized_url/enc_shaped_segment.
+${MATE_FOLD_JS}  const mateNormLabel = text =>
+    mateFold(text).normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const matePercentDecoded = segment => {
+    let out = segment;
+    for (let i = 0; i < 3; i++) {
+      const next = out.replace(/%([0-9a-f]{2})/gi, (match, hex) => {
+        const code = parseInt(hex, 16);
+        return code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : match;
+      });
+      if (next === out) break;
+      out = next;
+    }
+    return out;
+  };
+  const mateEncShaped = segment => {
+    const token = matePercentDecoded(segment.split(';')[0]).replace(/=+$/, '');
+    if (token.length < 20) return false;
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) return true;
+    if (!/^[A-Za-z0-9+\/._=-]+$/.test(token)) return false;
+    const upper = /[A-Z]/.test(token);
+    const lower = /[a-z]/.test(token);
+    const digit = /[0-9]/.test(token);
+    if (upper && lower && digit) return true;
+    if (token.length >= 32 && /^[0-9a-f]+$/i.test(token)) return true;
+    return token.length >= 32 && digit && (upper || lower) &&
+      /^[A-Za-z0-9+\/]+$/.test(token);
+  };
+  const mateSafeRoute = value => {
+    const trimmed = (value || '').replace(/[\t\r\n]/g, '')
+      .replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
+    const main = trimmed.split(/[?#]/)[0];
+    let prefix = '';
+    let path = main;
+    const colon = main.indexOf(':');
+    const schemeText = colon > 0 ? main.slice(0, colon) : '';
+    let authorityAt = -1;
+    if (/^[A-Za-z][A-Za-z0-9+.-]*$/.test(schemeText)) {
+      const slashes = main.slice(colon + 1).match(/^[/\\]*/)[0].length;
+      if (['http', 'https', 'ws', 'wss', 'ftp'].includes(schemeText.toLowerCase()) ||
+          slashes >= 2) authorityAt = colon + 1 + slashes;
+    } else {
+      const slashes = main.match(/^[/\\]*/)[0].length;
+      if (slashes >= 2) authorityAt = slashes;
+    }
+    if (authorityAt >= 0) {
+      const rest = main.slice(authorityAt);
+      const authority = rest.split(/[/\\]/)[0];
+      const host = authority.split('@').pop().split(':')[0];
+      if (!host.includes('.') && mateEncShaped(host)) return '';
+      const at = authority.lastIndexOf('@');
+      const noUserinfo = at >= 0
+        ? main.slice(0, authorityAt) + rest.slice(at + 1) : main;
+      const pathAt = noUserinfo.slice(authorityAt).search(/[/\\]/);
+      if (pathAt < 0) return noUserinfo;
+      prefix = noUserinfo.slice(0, authorityAt + pathAt);
+      path = noUserinfo.slice(authorityAt + pathAt);
+    }
+    const kept = [];
+    let changed = false;
+    for (const segment of path.split(/[/\\]/)) {
+      if (!segment || segment === '.' || segment === '..') {
+        kept.push(segment);
+        continue;
+      }
+      const core = segment.split(';')[0];
+      if (core.length !== segment.length) changed = true;
+      if (!core || mateEncShaped(core)) {
+        changed = true;
+        continue;
+      }
+      kept.push(core);
+    }
+    if (!changed) return prefix + path;
+    const segments = kept.filter(Boolean);
+    if (!segments.some(segment => segment !== '.' && segment !== '..')) return '';
+    let route = (path.startsWith('/') || path.startsWith('\\') ? path[0] : '') +
+      segments.join('/');
+    if ((path.endsWith('/') || path.endsWith('\\')) && !route.endsWith('/')) route += '/';
+    return prefix + route;
+  };
   let finished = false;
   let timer;
   const observer = new MutationObserver(attempt);
@@ -556,47 +731,95 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
   }
   function attempt() {
     if (finished) return;
-    const links = Array.from(document.querySelectorAll('a[data-url]'))
-      .filter(link => link.getAttribute('data-url') === target);
+    const allLinks = Array.from(document.querySelectorAll('a[data-url]'));
+    const exact = allLinks.filter(link => link.getAttribute('data-url') === target);
+    // No exact data-url: a stored recent's safe route, rebased onto the
+    // current menu item carrying this session's enc segment — label and
+    // safe-route suffix must both match, so an innocent recent can never
+    // land on a same-route item under a payment label (or any other label).
+    const targetSafe = mateSafeRoute(target);
+    const targetLabel = mateNormLabel(targetTitle);
+    const links = exact.length ? exact : (targetSafe && targetLabel
+      ? allLinks.filter(link =>
+          mateSafeRoute(link.getAttribute('data-url') || '') === targetSafe &&
+          mateNormLabel(link.textContent) === targetLabel)
+      : []);
     if (!links.length) return;
+    // Every link that could be this page is judged below, not only the one
+    // clicked: any link with the same safe route (whatever its label) or
+    // the same exact data-url as a match. The data-url is opaque, so an
+    // innocent duplicate label cannot prove a different page from the
+    // payment one sharing its route.
+    const judged = allLinks.filter(link => links.includes(link) ||
+      (targetSafe && mateSafeRoute(link.getAttribute('data-url') || '') === targetSafe) ||
+      links.some(match => match.getAttribute('data-url') === link.getAttribute('data-url')));
     // A disabled link click()s to nothing: reporting it found would clear the
     // wait with no page opened and no failure notice. Keep waiting (it may
     // enable) and let the timer answer honestly. The payment check below
-    // still judges every link carrying this URL, disabled or not.
+    // still judges every judged link, disabled or not.
     const enabled = links.filter(link =>
       link.getAttribute('aria-disabled') !== 'true' &&
       !link.classList.contains('disabled') && !link.hasAttribute('disabled'));
     // Payment pages are never opened, even when asked for by URL (a recent page recorded
     // before the exclusion, say): found, refused with the notice, not a failure to open.
-    // Every link carrying this URL is checked: the data-url is opaque, so an innocent
-    // duplicate label cannot prove this is a different page from the payment one.
-    // Mirrors isBlockedErpTitle, standalone pay words included; every name the
+    // Mirrors isBlockedErpTitle, standalone pay words and the exam-fee
+    // application ("Apply for Exam Fees") included; every name the
     // link carries is checked, as in ACTIVITY (alt included).
-${MATE_FOLD_JS}    const payLabel = text => {
+    const payLabel = text => {
       const label = mateFold(text).normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
       if (!label) return false;
-      if (label.includes('payment') || label.includes('checkout') ||
+      // "Exam Feedback" starts with the exam-fee letters; it is not an exam fee.
+      const examLabel = label.replace(/examinationfeedback/g, '')
+        .replace(/examfeedback/g, '');
+      if (examLabel.includes('examfee') || examLabel.includes('examinationfee') ||
+        examLabel.includes('feeexam') || examLabel.includes('feesexam') ||
+        examLabel.includes('feeexamination') || examLabel.includes('feesexamination') ||
+        label.includes('payment') || label.includes('checkout') ||
         ['pay', 'paynow', 'payonline', 'payfees', 'makepayment', 'proceedtopay',
         'onlinepayment', 'onlinepaymenthostel', 'feepayment', 'checkout', 'epay',
         'mpay', 'quickpay', 'instapay', 'payfee', 'feepay', 'feespay', 'onlinepay',
         'hostelpay', 'payhostel', 'billpay', 'paybill', 'paylink', 'gpay',
         'googlepay', 'upi', 'paytm', 'phonepe', 'razorpay', 'billdesk', 'ccavenue',
-        'easebuzz', 'cashfree', 'juspay'].includes(label)) return true;
+        'easebuzz', 'cashfree', 'juspay', 'applyforexamfees', 'applyforexamfee',
+        'applyexamfee', 'applyexamfees', 'examfee', 'examfees', 'examinationfee',
+        'examinationfees', 'feeexam', 'feesexam', 'feeexamination',
+        'feesexamination'].includes(label)) return true;
       if (['paynow', 'payonline', 'payfees', 'proceedtopay', 'makepayment', 'checkout',
         'epay', 'mpay', 'quickpay', 'instapay', 'payingfee', 'payfee', 'feepay', 'feespay',
         'onlinepay', 'hostelpay', 'payhostel', 'billpay', 'paybill', 'paylink', 'gpay',
         'googlepay', 'paytm', 'phonepe', 'razorpay', 'billdesk', 'ccavenue',
-        'easebuzz', 'cashfree', 'juspay'].some(prefix => label.startsWith(prefix) &&
+        'easebuzz', 'cashfree', 'juspay', 'remit', 'challan', 'echallan']
+        .some(prefix => label.startsWith(prefix) &&
       !(['feepay', 'feespay', 'onlinepay', 'hostelpay', 'billpay'].includes(prefix) &&
-        label.slice(prefix.length) === 'able'))) return true;
-      const words = mateFold(text).replace(/([a-z])([A-Z])/g, '$1 $2')
-        .split(/[^a-z0-9]+/i).map(word => word.toLowerCase());
+        /^able(information|details?|amounts?|balance|status|summary|history|statement|total|info)*$/
+          .test(label.slice(prefix.length))))) return true;
+      // Flat compounds and fee-office names, mirroring ACTIVITY/isBlockedErpTitle:
+      // this copy once lacked them, so a "Fee Challan" link was clicked here
+      // while search and native refused it.
+      if (label.length > 3 && (label.endsWith('pay') || label.endsWith('upi') ||
+          label.endsWith('remit'))) return true;
+      if (['paynow', 'payonline', 'payfee', 'payfees', 'payhostel', 'paybill',
+        'paylink', 'payingfee', 'googlepay', 'paytm', 'phonepe', 'billdesk',
+        'ccavenue', 'easebuzz', 'cashfree'].some(token => label.includes(token))) return true;
+      if (label.includes('challan') || label.includes('netbanking') ||
+          label.includes('internetbanking')) return true;
+      const words = mateFold(text).normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '').replace(/([a-z])([A-Z])/g, '$1 $2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+        .replace(/([a-zA-Z])([0-9])/g, '$1 $2')
+        .replace(/([0-9])([a-zA-Z])/g, '$1 $2')
+        .split(/[^a-z0-9]+/i).map(word => word.toLowerCase()).filter(Boolean);
       if (words.some(word => ['pay', 'payments', 'checkout', 'epay', 'mpay', 'quickpay',
         'instapay', 'billpay', 'paybill', 'paylink', 'gpay', 'googlepay', 'upi',
       'paytm', 'phonepe', 'razorpay', 'billdesk', 'ccavenue', 'easebuzz',
-      'cashfree', 'juspay'].includes(word))) return true;
-      return words.some((word, i) => word === 'paying' &&
-        (words[i + 1] === 'fee' || words[i + 1] === 'fees'));
+      'cashfree', 'juspay', 'remit', 'remittance', 'challan', 'echallan',
+      'neft', 'rtgs', 'imps'].includes(word))) return true;
+      if (words.some((word, i) => word === 'paying' &&
+          (words[i + 1] === 'fee' || words[i + 1] === 'fees'))) return true;
+      // The exam fee with its words apart or reversed ("Fees for Exam");
+      // "Fees Details"/"Exam Feedback" carry one side only and stay clickable.
+      return (words.includes('exam') || words.includes('examination')) &&
+        (words.includes('fee') || words.includes('fees'));
     };
     const payName = link => [
       link.textContent, link.getAttribute('aria-label'), link.getAttribute('title'),
@@ -630,15 +853,37 @@ ${MATE_FOLD_JS}    const payLabel = text => {
       let parsed;
       let hostAndPath;
       try {
-        parsed = new URL(value, location.href);
+        parsed = new URL(value, document.baseURI);
         hostAndPath = parsed.hostname + payDecode(parsed.pathname);
       } catch (_) { return false; }
       const segments = hostAndPath.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-      const squashed = hostAndPath.replace(/[^a-z0-9]/gi, '').toLowerCase();
+      // Squashed from the segments, a read-only payable segment
+      // ("billpayableamount") neutralised so its billpay/feepay letters do
+      // not trip the token scan ("billpayablenow" still does), as natively.
+      const squashed = segments.map(segment =>
+        /^(fee|fees|bill|online|hostel)payable(information|details?|amounts?|balance|status|summary|history|statement|total|info)*$/
+          .test(segment) ? 'amountdue' : segment).join('');
+      // The exam-fee route ("applyForExamFees", "exam/fees", "fees/exam"),
+      // mirroring native isExamFeeErpRoute; "examFeedback" is not it.
+      const examSquashed = squashed.replace(/examinationfeedback/g, '')
+        .replace(/examfeedback/g, '');
+      if (examSquashed.includes('examfee') ||
+        examSquashed.includes('examinationfee') ||
+        examSquashed.includes('feeexam') || examSquashed.includes('feesexam') ||
+        examSquashed.includes('feeexamination') ||
+        examSquashed.includes('feesexamination')) return true;
+      if ((segments.includes('exam') || segments.includes('examination')) &&
+        (segments.includes('fee') || segments.includes('fees'))) return true;
       if (segments.some(s => ['pay', 'payment', 'payments', 'checkout', 'gateway', 'upi',
-        'gpay', 'stripe', 'paypal', 'adyen', 'bharatpe', 'mobikwik'].includes(s) ||
+        'gpay', 'stripe', 'paypal', 'adyen', 'bharatpe', 'mobikwik',
+        'challan', 'echallan', 'remit', 'remittance', 'netbanking',
+        'internetbanking', 'neft', 'rtgs', 'imps'].includes(s) ||
         (s.length > 3 && s.endsWith('pay')))) return true;
-      if (/(onlinepayment|paynow|billdesk|razorpay|ccavenue|easebuzz|sabpaisa|eazypay|cashfree|juspay|phonepe|instamojo|worldline|pinelabs|payment|checkout|googlepay|billpay|paybill|paylink|feepay|payfee|payonline|payfees|proceedtopay|paygateway|freecharge|sbiepay)/.test(squashed)) return true;
+      // Bank-transfer acronyms at a segment edge ("nefttransfer",
+      // "transferneft"), never inside an ordinary word ("glimpses").
+      if (segments.some(s => ['neft', 'rtgs', 'imps']
+        .some(t => s.startsWith(t) || s.endsWith(t)))) return true;
+      if (/(onlinepayment|paynow|billdesk|razorpay|ccavenue|easebuzz|sabpaisa|eazypay|cashfree|juspay|phonepe|instamojo|worldline|pinelabs|payment|checkout|googlepay|billpay|paybill|paylink|feepay|payfee|payonline|payfees|proceedtopay|paygateway|freecharge|sbiepay|challan|remit|netbanking)/.test(squashed)) return true;
       if (segments.some(s => ['hdfc', 'payu', 'paytm'].some(t => s.startsWith(t) || s.endsWith(t)))) return true;
       const tail = payDecode(parsed.search + parsed.hash);
       const tailSegments = tail.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -647,14 +892,34 @@ ${MATE_FOLD_JS}    const payLabel = text => {
         'hdfc', 'billdesk', 'razorpay', 'payu', 'ccavenue', 'easebuzz', 'sabpaisa',
         'eazypay', 'cashfree', 'juspay', 'paytm', 'phonepe', 'instamojo', 'worldline',
         'pinelabs', 'googlepay', 'billpay', 'paybill', 'paylink', 'feepay', 'payfee',
-        'payonline', 'payfees', 'proceedtopay', 'paygateway', 'freecharge', 'sbiepay'];
+        'payonline', 'payfees', 'proceedtopay', 'paygateway', 'freecharge', 'sbiepay',
+        'examfee', 'examfees', 'applyforexamfee', 'applyforexamfees', 'applyexamfee',
+        'applyexamfees', 'examinationfee', 'examinationfees', 'feeexam', 'feesexam',
+        'feeexamination', 'feesexamination', 'challan', 'echallan', 'remit',
+        'remittance', 'netbanking', 'internetbanking', 'neft', 'rtgs', 'imps'];
+      // Adjacent exam/fee tail segments are the exam-fee route in the tail
+      // ("#/apply/exam/fee", "?next=/fees/exam"), as natively.
+      if (tailSegments.some((s, at) =>
+          ((s === 'exam' || s === 'examination') &&
+            (tailSegments[at + 1] === 'fee' || tailSegments[at + 1] === 'fees')) ||
+          ((s === 'fee' || s === 'fees') &&
+            (tailSegments[at + 1] === 'exam' || tailSegments[at + 1] === 'examination')))) return true;
+      const tailExamNeedle = s => {
+        const clean = s.replace(/examinationfeedback/g, '').replace(/examfeedback/g, '');
+        return clean.includes('examfee') || clean.includes('examinationfee') ||
+          clean.includes('feeexam') || clean.includes('feesexam') ||
+          clean.includes('feeexamination') || clean.includes('feesexamination');
+      };
       return tailSegments.some(s => tailExact.includes(s) || (s.length > 3 && s.endsWith('pay')) || s.includes('payment') ||
         s.includes('checkout') || s.includes('payonline') || s.includes('payfees') ||
-        s.includes('proceedtopay') ||
+        s.includes('proceedtopay') || s.includes('challan') || s.includes('remit') ||
+        s.includes('netbanking') || tailExamNeedle(s) ||
+        ['neft', 'rtgs', 'imps'].some(t => s.startsWith(t) || s.endsWith(t)) ||
         ['paynow', 'payonline', 'payfees', 'proceedtopay', 'makepayment']
           .some(p => s.startsWith(p)));
     };
-    if (payRoute(target) || links.some(link => payName(link) ||
+    if (payRoute(target) || judged.some(link => payName(link) ||
+        payRoute(link.getAttribute('data-url')) ||
         payRoute(link.getAttribute('href')))) {
       try { window.flutter_inappwebview?.callHandler('erpPaymentBlocked'); } catch (_) {}
       finish(true);
@@ -684,33 +949,63 @@ ${MATE_FOLD_JS}    const payLabel = text => {
   const seen = new Set();
   // The ERP payment menu items are never listed: normalised-label exclusion mirroring Rust's
   // EXCLUDED_MENU_LABELS (ASCII alphanumerics, lower-cased), so no search result can open one.
-  // Mirrors isBlockedErpTitle, standalone "pay" word included.
+  // Mirrors isBlockedErpTitle, standalone "pay" word and the exam-fee
+  // application ("Apply for Exam Fees", by needle and by word pair) included.
   const excluded = new Set(['onlinepayment', 'onlinepaymenthostel', 'pay', 'paynow',
     'payonline', 'payfees', 'feepayment', 'makepayment', 'proceedtopay', 'checkout',
     'epay', 'mpay', 'quickpay', 'instapay', 'payfee', 'feepay', 'feespay', 'onlinepay',
     'hostelpay', 'payhostel', 'billpay', 'paybill', 'paylink', 'gpay', 'googlepay',
     'upi', 'paytm', 'phonepe', 'razorpay', 'billdesk', 'ccavenue', 'easebuzz',
-    'cashfree', 'juspay']);
+    'cashfree', 'juspay', 'applyforexamfees', 'applyforexamfee',
+    'applyexamfee', 'applyexamfees', 'examfee', 'examfees', 'examinationfee',
+    'examinationfees', 'feeexam', 'feesexam', 'feeexamination', 'feesexamination']);
 ${MATE_FOLD_JS}  const payLabel = text => {
     const label = mateFold(text).normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
     if (!label) return false;
+    // "Exam Feedback" starts with the exam-fee letters; it is not an exam fee.
+    const examLabel = label.replace(/examinationfeedback/g, '')
+      .replace(/examfeedback/g, '');
     if (excluded.has(label) || label.includes('payment') ||
-        label.includes('checkout')) return true;
+        label.includes('checkout') || examLabel.includes('examfee') ||
+        examLabel.includes('examinationfee') || examLabel.includes('feeexam') ||
+        examLabel.includes('feesexam') || examLabel.includes('feeexamination') ||
+        examLabel.includes('feesexamination')) return true;
     if (['paynow', 'payonline', 'payfees', 'proceedtopay', 'makepayment', 'checkout',
       'epay', 'mpay', 'quickpay', 'instapay', 'payingfee', 'payfee', 'feepay', 'feespay',
       'onlinepay', 'hostelpay', 'payhostel', 'billpay', 'paybill', 'paylink', 'gpay',
       'googlepay', 'paytm', 'phonepe', 'razorpay', 'billdesk', 'ccavenue',
-      'easebuzz', 'cashfree', 'juspay'].some(prefix => label.startsWith(prefix) &&
+      'easebuzz', 'cashfree', 'juspay', 'remit', 'challan', 'echallan']
+      .some(prefix => label.startsWith(prefix) &&
       !(['feepay', 'feespay', 'onlinepay', 'hostelpay', 'billpay'].includes(prefix) &&
-        label.slice(prefix.length) === 'able'))) return true;
-    const words = mateFold(text).replace(/([a-z])([A-Z])/g, '$1 $2')
-      .split(/[^a-z0-9]+/i).map(word => word.toLowerCase());
+        /^able(information|details?|amounts?|balance|status|summary|history|statement|total|info)*$/
+          .test(label.slice(prefix.length))))) return true;
+    // Flat compounds and fee-office names, mirroring ACTIVITY/isBlockedErpTitle:
+    // this copy once lacked them, so a "Fee Challan" item was listed here
+    // while native search filtering refused it.
+    if (label.length > 3 && (label.endsWith('pay') || label.endsWith('upi') ||
+        label.endsWith('remit'))) return true;
+    if (['paynow', 'payonline', 'payfee', 'payfees', 'payhostel', 'paybill',
+      'paylink', 'payingfee', 'googlepay', 'paytm', 'phonepe', 'billdesk',
+      'ccavenue', 'easebuzz', 'cashfree'].some(token => label.includes(token))) return true;
+    if (label.includes('challan') || label.includes('netbanking') ||
+        label.includes('internetbanking')) return true;
+    const words = mateFold(text).normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '').replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .replace(/([a-zA-Z])([0-9])/g, '$1 $2')
+      .replace(/([0-9])([a-zA-Z])/g, '$1 $2')
+      .split(/[^a-z0-9]+/i).map(word => word.toLowerCase()).filter(Boolean);
     if (words.some(word => ['pay', 'payments', 'checkout', 'epay', 'mpay', 'quickpay',
       'instapay', 'billpay', 'paybill', 'paylink', 'gpay', 'googlepay', 'upi',
       'paytm', 'phonepe', 'razorpay', 'billdesk', 'ccavenue', 'easebuzz',
-      'cashfree', 'juspay'].includes(word))) return true;
-    return words.some((word, i) => word === 'paying' &&
-      (words[i + 1] === 'fee' || words[i + 1] === 'fees'));
+      'cashfree', 'juspay', 'remit', 'remittance', 'challan', 'echallan',
+      'neft', 'rtgs', 'imps'].includes(word))) return true;
+    if (words.some((word, i) => word === 'paying' &&
+        (words[i + 1] === 'fee' || words[i + 1] === 'fees'))) return true;
+    // The exam fee with its words apart or reversed ("Fees for Exam");
+    // "Fees Details"/"Exam Feedback" carry one side only and stay clickable.
+    return (words.includes('exam') || words.includes('examination')) &&
+      (words.includes('fee') || words.includes('fees'));
   };
   const payName = link => [
     link.textContent, link.getAttribute('aria-label'), link.getAttribute('title'),
@@ -742,15 +1037,37 @@ ${MATE_FOLD_JS}  const payLabel = text => {
     let parsed;
     let hostAndPath;
     try {
-      parsed = new URL(value, location.href);
+      parsed = new URL(value, document.baseURI);
       hostAndPath = parsed.hostname + payDecode(parsed.pathname);
     } catch (_) { return false; }
     const segments = hostAndPath.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-    const squashed = hostAndPath.replace(/[^a-z0-9]/gi, '').toLowerCase();
+    // Squashed from the segments, a read-only payable segment
+    // ("billpayableamount") neutralised so its billpay/feepay letters do
+    // not trip the token scan ("billpayablenow" still does), as natively.
+    const squashed = segments.map(segment =>
+      /^(fee|fees|bill|online|hostel)payable(information|details?|amounts?|balance|status|summary|history|statement|total|info)*$/
+        .test(segment) ? 'amountdue' : segment).join('');
+    // The exam-fee route ("applyForExamFees", "exam/fees", "fees/exam"),
+    // mirroring native isExamFeeErpRoute; "examFeedback" is not it.
+    const examSquashed = squashed.replace(/examinationfeedback/g, '')
+      .replace(/examfeedback/g, '');
+    if (examSquashed.includes('examfee') ||
+      examSquashed.includes('examinationfee') ||
+      examSquashed.includes('feeexam') || examSquashed.includes('feesexam') ||
+      examSquashed.includes('feeexamination') ||
+      examSquashed.includes('feesexamination')) return true;
+    if ((segments.includes('exam') || segments.includes('examination')) &&
+      (segments.includes('fee') || segments.includes('fees'))) return true;
     if (segments.some(s => ['pay', 'payment', 'payments', 'checkout', 'gateway', 'upi',
-      'gpay', 'stripe', 'paypal', 'adyen', 'bharatpe', 'mobikwik'].includes(s) ||
+      'gpay', 'stripe', 'paypal', 'adyen', 'bharatpe', 'mobikwik',
+      'challan', 'echallan', 'remit', 'remittance', 'netbanking',
+      'internetbanking', 'neft', 'rtgs', 'imps'].includes(s) ||
       (s.length > 3 && s.endsWith('pay')))) return true;
-    if (/(onlinepayment|paynow|billdesk|razorpay|ccavenue|easebuzz|sabpaisa|eazypay|cashfree|juspay|phonepe|instamojo|worldline|pinelabs|payment|checkout|googlepay|billpay|paybill|paylink|feepay|payfee|payonline|payfees|proceedtopay|paygateway|freecharge|sbiepay)/.test(squashed)) return true;
+    // Bank-transfer acronyms at a segment edge ("nefttransfer",
+    // "transferneft"), never inside an ordinary word ("glimpses").
+    if (segments.some(s => ['neft', 'rtgs', 'imps']
+      .some(t => s.startsWith(t) || s.endsWith(t)))) return true;
+    if (/(onlinepayment|paynow|billdesk|razorpay|ccavenue|easebuzz|sabpaisa|eazypay|cashfree|juspay|phonepe|instamojo|worldline|pinelabs|payment|checkout|googlepay|billpay|paybill|paylink|feepay|payfee|payonline|payfees|proceedtopay|paygateway|freecharge|sbiepay|challan|remit|netbanking)/.test(squashed)) return true;
     if (segments.some(s => ['hdfc', 'payu', 'paytm'].some(t => s.startsWith(t) || s.endsWith(t)))) return true;
     const tail = payDecode(parsed.search + parsed.hash);
     const tailSegments = tail.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -759,10 +1076,29 @@ ${MATE_FOLD_JS}  const payLabel = text => {
       'hdfc', 'billdesk', 'razorpay', 'payu', 'ccavenue', 'easebuzz', 'sabpaisa',
       'eazypay', 'cashfree', 'juspay', 'paytm', 'phonepe', 'instamojo', 'worldline',
       'pinelabs', 'googlepay', 'billpay', 'paybill', 'paylink', 'feepay', 'payfee',
-      'payonline', 'payfees', 'proceedtopay', 'paygateway', 'freecharge', 'sbiepay'];
+      'payonline', 'payfees', 'proceedtopay', 'paygateway', 'freecharge', 'sbiepay',
+      'examfee', 'examfees', 'applyforexamfee', 'applyforexamfees', 'applyexamfee',
+      'applyexamfees', 'examinationfee', 'examinationfees', 'feeexam', 'feesexam',
+      'feeexamination', 'feesexamination', 'challan', 'echallan', 'remit',
+      'remittance', 'netbanking', 'internetbanking', 'neft', 'rtgs', 'imps'];
+    // Adjacent exam/fee tail segments are the exam-fee route in the tail
+    // ("#/apply/exam/fee", "?next=/fees/exam"), as natively.
+    if (tailSegments.some((s, at) =>
+        ((s === 'exam' || s === 'examination') &&
+          (tailSegments[at + 1] === 'fee' || tailSegments[at + 1] === 'fees')) ||
+        ((s === 'fee' || s === 'fees') &&
+          (tailSegments[at + 1] === 'exam' || tailSegments[at + 1] === 'examination')))) return true;
+    const tailExamNeedle = s => {
+      const clean = s.replace(/examinationfeedback/g, '').replace(/examfeedback/g, '');
+      return clean.includes('examfee') || clean.includes('examinationfee') ||
+        clean.includes('feeexam') || clean.includes('feesexam') ||
+        clean.includes('feeexamination') || clean.includes('feesexamination');
+    };
     return tailSegments.some(s => tailExact.includes(s) || (s.length > 3 && s.endsWith('pay')) || s.includes('payment') ||
       s.includes('checkout') || s.includes('payonline') || s.includes('payfees') ||
-      s.includes('proceedtopay') ||
+      s.includes('proceedtopay') || s.includes('challan') || s.includes('remit') ||
+      s.includes('netbanking') || tailExamNeedle(s) ||
+      ['neft', 'rtgs', 'imps'].some(t => s.startsWith(t) || s.endsWith(t)) ||
       ['paynow', 'payonline', 'payfees', 'proceedtopay', 'makepayment']
         .some(p => s.startsWith(p)));
   };

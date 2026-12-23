@@ -3,7 +3,38 @@
 How parsed ERP data reaches app screens, what was missing on 22 Dec 2026,
 the clean bridge increments that landed that day, and the exact gaps
 still open (gap list at the end — that list, not the audit snapshot
-below it, is the current truth). Companion to
+below it, is the current truth).
+
+**Current truth (23 Dec 2026):** `REAL_ERP_LOGIN_ENABLED = true` with **manual captcha only**; real ERP wiring is done (fetch / sweep / term discovery / owner stamp); demo stays separate and labelled; **payment never, fees read-only**; auto-captcha is uncalibrated/off; branch `wiring-real-erp` push is pending. Earlier demo-only / hard-disabled status lines below are dated history, not current truth. The 22 Dec audit snapshot below ("no transport", "not wired",
+mock-fed screens) is history where it conflicts with this.
+
+**Post-wiring update (23 Dec 2026, local tree — not pushed):** the
+11 implemented pages (Dashboard, Exam registration, Registered
+courses, Placement, Mentor, Grievance, Feedback, Student detail,
+Admit card, Assignments, OD) now have their bridge converters,
+cached/fetch accessors and watch rows done, so real-account data and
+the labelled demo bundle read through the same watch → envelope →
+record path. Demo seeding covers the bundle's **26 keys** (demo
+namespace + demo owner stamp only, never a real account's cache).
+Demo-vs-real judgement is the **predicate-guarded multi-identity**
+rule everywhere it is judged: any real identity in either slice wins,
+blank/padded identities judge nothing, and the standing/demo signal
+counts only when nobody is named — demo data must never render under
+a real identity, or vice versa. The **exam-fee guard** is in:
+"Apply for Exam Fees" (and its spelling/route variants) is refused
+everywhere Online Payment is — menu, search, recents, navigation,
+external open and form submit — while read-only Fees Details / Exam
+Feedback stay listed; **payment never, fees read-only** (unchanged).
+**Security F1/F2 fixes are in.** Theme packs carry their Material 3
+**Fixed** colour roles (identical in light/dark/pure-black, per the
+M3 definition) and per-pack **icon** overrides; whether themes /
+Wrapped ship in v1 is still Kunal's pending decision, not settled
+by this work. Local test snapshot (23 Dec 2026, pre-push tree; counts only, not a green claim): Kotlin 906/848/58 discovered @Test methods; mmate-core demo-filter 24, erp_recent 22; last recorded full mmate-core run 442 pass / 1 fail — failing test, run time and command not recorded, and no re-run is recorded after the 05:48 IST erp_recent.rs/demo.rs edits, so treat the 442/1 figure as stale until re-run. Manual captcha only; auto-captcha uncalibrated. No push, CI-green or APK claimed for this state. Those proofs come only after the branch is pushed and CI runs on that head, and
+live ERP proof still needs the student-present manual-captcha
+sitting. Pending decisions stay pending (flagged, not decided):
+backup/data-extraction scope, D2 name/distribution, D3 MCP
+hosting/credential custody, themes/Wrapped in v1 (full register in
+docs/COORDINATION.md "Open decisions"). Companion to
 `docs/ERP-DATA-LAYER.md` (ERP structure/pages) and
 `docs/PHASE-F-AUTH-DESIGN.md` (login/session). **Payment is permanently
 out** — fees are read-only display in app and MCP, no pay/gateway/
@@ -454,16 +485,16 @@ replaced (not beside it):
   and the GPA planner are gone: MITAOE's grade-point scale and
   CGPA rules are unverified, so results are display-only printed
   figures, never recomputed or planned from.
-- **Fees receipt/cancelled — proto done, bridge gap**: `erp-proto`
-  fee rows carry `receipt_date` / `receipt_no` / `cancelled`
-  (`is_cancelled()`; ledger sums and cleared-verdict already exclude
-  cancelled rows). The FFI record `ErpFeeRow` does **not** yet carry
-  receipt/cancelled fields, so screens cannot show receipt rows or a
-  cancelled marker — gap 3 below, not done. (Receipt No is a link on
-  the real page; the href is session-shaped and must never be cached
-  or shown as a URL — display text only.)
+- **Fees receipt/cancelled — done (post-wiring)**: `erp-proto` fee
+  rows carry `receipt_date` / `receipt_no` / `cancelled`
+  (`is_cancelled()`; ledger sums and cleared-verdict exclude cancelled
+  rows), and the FFI record `ErpFeeRow` now carries the same fields
+  (receipt number as link *text* only — the session href is never
+  stored or shown as a URL), so the earlier bridge gap here is closed.
+  Fees stay read-only; the exam-fee application route is guarded out
+  everywhere Online Payment is (see current truth above).
 
-## Gap list (in dependency order) — exact remaining, 22 Dec 2026
+## Gap list (in dependency order) — 22 Dec 2026, post-wiring closures marked 23 Dec
 
 1. **FFI + screens increment** — Rust side for fees/notices done
    (FFI increment above: domain records + `boltffi::data`,
@@ -475,7 +506,10 @@ replaced (not beside it):
    the demo envelopes from the bundle, and Fees/Notices screens
    show demo data only on the explicit demo account. Remaining:
    the other 9 records page by page (FFI move + watch row + screen
-   each). Kotlin compile proof is CI-only (bindings regen there).
+   each) — **closed post-wiring (23 Dec 2026)**: all 11 implemented
+   pages have converters, cached/fetch accessors and watch rows, and
+   demo seeding covers the bundle's 26 keys. Kotlin compile proof is
+   still CI-only (bindings regen there); no push/green/APK claimed.
    Calendar swapped 22 Dec 2026 (evening): `ErpHolidays` moved to
    `mmate-domain`, and the light `ErpAcademicCalendar` merges it
    with `ErpExamSchedule` at read — holidays + sittings only, no
@@ -508,26 +542,26 @@ replaced (not beside it):
    seeded from its bundle.
    Demo-bundle seeding of demo-namespace envelopes landed with the
    watch rows (gap 1), so demo mode exercises the real read path.
-3. **Domain records for the remaining active pages** — of the 22
-   active pages, records exist for 11 (attendance, timetable, fees,
-   notices, internal marks + detail, results, exam schedule,
-   holidays, placements, course registered, profile). Still missing:
-   dashboard, attendance history, exam registration, admit card,
-   student detail, OD records, assignments, mentor, feedback,
-   grievance history. Plus two record completions on existing pages:
-   `ErpResults.summaries` and `ErpFeeRow` receipt/cancelled (proto
-   done, bridge drops them — see increment 4 above).
+3. **Domain records for the remaining active pages — closed
+   post-wiring (23 Dec 2026).** Records/converters/accessors/watch
+   rows now exist for the 11 implemented pages on top of the earlier
+   11 (attendance, timetable, fees, notices, internal marks + detail,
+   results, exam schedule, holidays, placements, course registered,
+   profile): dashboard, exam registration, admit card, student
+   detail, OD records, assignments, mentor, feedback and grievance
+   history included, with attendance history seeded per course from
+   the demo bundle. `ErpResults.summaries` and `ErpFeeRow`
+   receipt/cancelled are carried through the bridge (above).
    `marks_details`/`disciplinary`/`revaluation_details` need no
    record: disabled, no real page (delete-vs-keep is Kunal's call).
-4. **Transport/session** — `erp-client` crate + login/menu/write seams
-   exist (22 Dec), but real login stays hard-disabled
-   (`REAL_ERP_LOGIN_ENABLED = false`), captcha calibration is pending
-   (`AUTO_CAPTCHA_CALIBRATED = false`, manual fallback meanwhile), and
-   uncaptured request builders still return `ReconPending` page by
-   page. Remaining: login-mechanics verification, label→href
-   discovery against the real menu, builders un-stubbed per captured
-   page. Needs a student-present capture session; credentials never
-   in repo/chat.
+4. **Transport/session** — `erp-client` + real ERP wiring done
+   (23 Dec): `REAL_ERP_LOGIN_ENABLED = true`, manual captcha only,
+   fetch/sweep/term discovery/owner stamp wired; auto-captcha
+   calibration pending/off (`AUTO_CAPTCHA_CALIBRATED = false`).
+   Remaining: live-session sitting verification (student-present,
+   manual captcha; credentials never in repo/chat), and any
+   uncaptured request builders still returning `ReconPending` page
+   by page. Branch `wiring-real-erp` push pending.
 5. **Real-layout parser extraction** — mock `data-*` scanning replaced
    per page as redacted captures land; typed outputs unchanged.
    Assumption audit (`docs/REAL-STRUCTURE-ASSUMPTIONS.md`): 19/158
@@ -544,16 +578,14 @@ replaced (not beside it):
 
 ## Pending decisions (flag-only, not decided here)
 
-- **D1 legacy delete-vs-freeze** (8 server crates + legacy ERP client
-  graph): the bridge does not depend on the outcome — it lives in
-  `mmate-core` beside the legacy path and survives either way; if D1
-  deletes, `erp_bridge` + `erp-proto` are the keepers and the legacy
-  `pages/` modules are what goes. Full bridge completion (screens on
-  ERP data, legacy screens removed) is what D1 gates, not this
-  increment.
-- **D3** (remote MCP hosting/credential custody), **targetSdk**,
-  **cloud backup**, **themes/Wrapped in v1**, **font**, **icon
-  variant**: untouched by this increment, still Kunal's call.
+- **D1 legacy delete-vs-freeze — settled, leave as-is** (Kunal,
+  23 Dec 2026 01:25 IST): not pending; do not spend work removing the
+  legacy crates or re-raise it. The bridge lives in `mmate-core`
+  beside the legacy path either way.
+- **D3** (remote MCP hosting/credential custody), **backup /
+  data-extraction scope**, **D2 name/distribution**, **themes/Wrapped
+  in v1**, **font**, **icon variant**: untouched by this increment,
+  still Kunal's pending call. (targetSdk is settled, pinned 37.)
 - OD-counts-as-present rule, instalment/hostel-fee read source, SGPA
   schema: capture questions (`docs/ERP-DATA-LAYER.md`), not decisions;
   the bridge withholds planner verdicts until measured.

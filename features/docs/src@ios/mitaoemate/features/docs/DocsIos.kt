@@ -43,7 +43,7 @@ import mitaoemate.platform.deleteFileIfExists
 import mitaoemate.platform.topViewController
 import mitaoemate.ui.showToast
 
-private const val MAX_IMAGE_SIDE = 4096
+private const val MAX_IMAGE_SIDE = 2048
 
 /** Pixel ceiling for the UIImage fallback draw, as the avatar decode: a tiny file claiming huge dimensions must not allocate width*height*4. */
 private const val MAX_SOURCE_PIXELS = 64_000_000.0
@@ -186,7 +186,7 @@ internal actual fun loadDocImage(doc: Doc): ImageBitmap = decodeImage(Docs.readB
 
 /**
  * UIImage first: it applies EXIF orientation and shrinks large ones, where
- * the Skia-first path showed a camera JPEG at most 4096px a side sideways
+ * the Skia-first path showed a camera JPEG at most 2048px a side sideways
  * (only larger ones, and HEIC, ever reached UIImage). Skia remains the
  * fallback for formats UIImage cannot read.
  */

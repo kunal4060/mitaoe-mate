@@ -31,7 +31,7 @@ import mitaoemate.ui.Space
 internal fun DemoDataLabel(
     modifier: Modifier = Modifier,
     text: String =
-        "Demo data — not your ERP data. ERP sync isn't wired yet, so this OD data is fictional.",
+        "Demo data — not your ERP data. These OD records are fictional.",
 ) {
     val tone = AppTheme.tones.warning
     Row(

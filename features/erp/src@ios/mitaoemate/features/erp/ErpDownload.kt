@@ -79,7 +79,7 @@ internal class ErpDownload private constructor(private val source: String, priva
         }
         val status = (decideDestinationUsingResponse as? NSHTTPURLResponse)?.statusCode
         if (!erpDownloadStatusAllowed(status)) {
-            Log.warn(ERP_LOG_SRC, "download refused", flow, mapOf("path" to decideDestinationUsingResponse.URL?.path.orEmpty(), "status" to status.toString()))
+            Log.warn(ERP_LOG_SRC, "download refused", flow, mapOf("route" to erpLogRoute(decideDestinationUsingResponse.URL?.absoluteString.orEmpty()), "status" to status.toString()))
             showToast("Download failed", "Please try the download again.", tone = ToastTone.Error)
             completionHandler(null)
             end()
@@ -93,7 +93,7 @@ internal class ErpDownload private constructor(private val source: String, priva
         name = erpDownloadName(suggestedFilename)
         mime = decideDestinationUsingResponse.MIMEType
         destinationDecided = true
-        Log.info(ERP_LOG_SRC, "download started", flow, mapOf("path" to decideDestinationUsingResponse.URL?.path.orEmpty(), "mime" to mime.orEmpty()))
+        Log.info(ERP_LOG_SRC, "download started", flow, mapOf("route" to erpLogRoute(decideDestinationUsingResponse.URL?.absoluteString.orEmpty()), "mime" to mime.orEmpty()))
         showToast("Downloading", "$name is saving to your download folder.")
         completionHandler(NSURL.fileURLWithPath(path))
     }

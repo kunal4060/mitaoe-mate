@@ -24,268 +24,267 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.FileText
-import com.composables.icons.lucide.GraduationCap
-import com.composables.icons.lucide.Hash
 import com.composables.icons.lucide.IdCard
 import com.composables.icons.lucide.Lucide
-import mitaoemate.data.AppStore
-import mitaoemate.data.demo
-import mitaoemate.data.username
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.EmptyView
 import mitaoemate.ui.GroupItem
 import mitaoemate.ui.ListGroup
 import mitaoemate.ui.LocalContentPadding
-import mitaoemate.ui.LocalUser
 import mitaoemate.ui.Space
 import mitaoemate.ui.StatusChip
 import mitaoemate.ui.Surface
 import mitaoemate.ui.ThemeBadge
-import mitaoemate.ui.TrailingValue
 import mitaoemate.ui.heroCookie
-import mitaoemate.ui.neutralTone
-import mitaoemate.ui.nums
 import mitaoemate.ui.system.BadgeRole
 import mitaoemate.ui.system.SurfaceRole
 
 /**
- * Admit card (docs/SCREENS.md, "Admit card"): student hero, seat number and registration
- * status, Exam TT mini-timeline with Reg/Backlog chips. Mirrors printed fields only — no
- * venue or room unless ERP prints it. [data] is mock until ERP sync lands: the demo
- * card is gated to the demo account and labelled at the top when shown; PDF actions
- * stay disabled rather than faking a download.
+ * Admit card (docs/SCREENS.md, "Admit card"), the bridge record
+ * rendered as printed ([AdmitCardRecord]): the ADMIT CARD table rows
+ * verbatim — Course / Exam Type, with Session, Registration Type and
+ * Semester as the ERP printed them — and whether the ERP offers the
+ * hall-ticket download. No student name, identifier or seat number
+ * is shown: the real page prints none of them (personal columns are
+ * dropped by the parser, there is no Seat No column), and none is
+ * invented here. [data] comes from AdmitCardPage: the bridge record
+ * for a real account, the labelled demo bundle only on the explicit
+ * demo account. PDF actions stay disabled rather than faking a
+ * download: the document is a host download through the ERP session
+ * and that path is not wired yet.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun AdmitCardScreen(data: AdmitCardData? = mockAdmitCard) {
+internal fun AdmitCardScreen(data: AdmitCardRecord, isDemo: Boolean) {
     val tones = AppTheme.tones
-    // Demo by identity as well as standing, any real identity winning, as
-    // the shell's gate judges it: standing alone hid the demo card from
-    // the demo account while its standing had not flipped yet (flashing
-    // "only appears on the demo account" at it), and a stale Demo standing
-    // must never show the fictional card to a real identity.
-    val identities = listOf(AppStore.view.account.username.orEmpty(), LocalUser.current.orEmpty())
-        .filter { it.isNotBlank() }
-    val demoAccount = identities.none { !it.equals(DEMO_USERNAME, ignoreCase = true) } &&
-        (AppStore.view.account.demo ||
-            identities.any { it.equals(DEMO_USERNAME, ignoreCase = true) })
-    val visible = data.visibleAdmitCard(demoAccount)
-    if (visible == null) {
-        val gatedDemo = data?.isDemo == true
-        // Scrollable with the list's bottom padding: at large font scales the
-        // empty state is taller than the space above the floating nav bar,
-        // and a plain Column clipped its message with no way to reach it.
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            EmptyView(
-                Lucide.IdCard,
-                if (gatedDemo) "Admit card isn't synced yet" else "No admit card yet",
-                Modifier.testTag("admit-card.empty"),
-                message = if (gatedDemo) {
-                    "ERP sync isn't wired yet, so there is no real admit card to show. " +
-                        "The demo admit card only appears on the demo account."
-                } else {
-                    "Your admit card from ERP will appear here once it is issued."
-                },
-            )
+    val rows = data.rows.distinctAdmitRows()
+    if (rows.isEmpty() && !data.downloadAvailable) {
+        Column(Modifier.fillMaxSize()) {
+            if (isDemo) {
+                DemoDataLabel(
+                    Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.xs),
+                )
+            }
+            // Scrollable with the list's bottom padding: at large font
+            // scales the empty state is taller than the space above
+            // the floating nav bar, and a plain Column clipped its
+            // message with no way to reach it.
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    .padding(bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                EmptyView(
+                    Lucide.IdCard,
+                    "No admit card yet",
+                    Modifier.testTag("admit-card.empty"),
+                    message = if (isDemo) {
+                        "This is the demo account — a fictional admit card would appear here."
+                    } else {
+                        "Your admit card from ERP will appear here once it is issued."
+                    },
+                )
+            }
         }
         return
     }
-    // Every ERP-printed field goes through cleanAdmitField, not just the
-    // hero's semester/programme/identifier: the display* helpers only
-    // collapse ASCII whitespace, so a name/status/seat/course carrying a
-    // U+2028 line separator or a bidi format control could still fake a
-    // second line of UI copy or reorder its line. A field that is nothing
-    // but such characters cleans to blank and states its absence instead.
-    val statusText = cleanAdmitField(visible.displayStatus()).ifBlank { "Status not printed" }
-    // Judged on the cleaned value: a seat of nothing but control/format
-    // characters is no seat, and its supporting line must not claim one.
-    val seatText = cleanAdmitField(visible.displaySeat())
-    val statusTone = when (registrationTone(visible.registrationStatus)) {
-        RegistrationTone.Success -> tones.success
-        RegistrationTone.Warning -> tones.warning
-        RegistrationTone.Danger -> tones.danger
-        RegistrationTone.Neutral -> neutralTone
-    }
-    LazyColumn(
-        Modifier.fillMaxSize().testTag("admit-card.list"),
-        contentPadding = PaddingValues(bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
-    ) {
-        if (visible.isDemo) item("demo_label") {
-            DemoDataLabel(Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.xs))
+    Column(Modifier.fillMaxSize()) {
+        // First, above the list, not its first item: the label must
+        // stay visible however far the fictional data is scrolled
+        // (as Placement/Dashboard do).
+        if (isDemo) {
+            DemoDataLabel(
+                Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.xs),
+            )
         }
-        item("admit-card.hero") {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("admit-card.hero"),
-                padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                color = tones.accentTone.subtle,
-                role = SurfaceRole.Card,
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().heroCookie(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+        LazyColumn(
+            Modifier.fillMaxSize().testTag("admit-card.list"),
+            contentPadding = PaddingValues(bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg),
+        ) {
+            item("admit-card.hero") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("admit-card.hero"),
+                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    color = tones.accentTone.subtle,
+                    role = SurfaceRole.Card,
                 ) {
-                    ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(54.dp)) {
-                        Icon(Lucide.IdCard, null, Modifier.size(24.dp), tint = tones.onAccent)
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            cleanAdmitField(visible.displayName()).ifBlank { "Name not printed in ERP" },
-                            style = MaterialTheme.typography.titleLargeEmphasized,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        listOf(cleanAdmitField(visible.semester), cleanAdmitField(visible.programme))
-                            .filter { it.isNotEmpty() }.joinToString(" · ")
-                            .takeIf { it.isNotEmpty() }?.let { line ->
-                                Text(
-                                    line,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = tones.accentTone.onSubtle,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        val identifier = cleanAdmitField(visible.identifier)
-                        if (identifier.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().heroCookie(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(54.dp)) {
+                            Icon(Lucide.IdCard, null, Modifier.size(24.dp), tint = tones.onAccent)
+                        }
+                        Column(Modifier.weight(1f)) {
                             Text(
-                                // The identifier's label (PRN vs roll number) is
-                                // unverified, so only the demo card names it;
-                                // a real card prints the value bare rather
-                                // than mislabelling it "Student ID".
-                                if (visible.isDemo) {
-                                    "Student ID $identifier"
-                                } else {
-                                    identifier
-                                },
-                                style = MaterialTheme.typography.bodyMedium.nums(),
+                                "Exam hall ticket",
+                                style = MaterialTheme.typography.titleLargeEmphasized,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                admitHeroSupporting(rows.size, data.downloadAvailable, isDemo),
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = tones.accentTone.onSubtle,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        // Capped like TrailingValue: an unbounded chip
+                        // measured first in the row could squeeze the
+                        // title column to nothing.
+                        StatusChip(
+                            if (data.downloadAvailable) "Download offered" else "Not issued yet",
+                            if (data.downloadAvailable) tones.success else tones.warning,
+                            Modifier.widthIn(max = 160.dp),
+                        )
                     }
-                    // Capped like TrailingValue: the status is free ERP text,
-                    // and an unbounded chip measured first in the row could
-                    // squeeze the name column to nothing.
-                    StatusChip(statusText, statusTone, Modifier.widthIn(max = 160.dp))
                 }
             }
-        }
-        item("admit-card.facts") {
-            ListGroup(
-                "Exam details",
-                footer = if (visible.isDemo) {
-                    "Fictional demo seat number and status — not printed in ERP."
-                } else {
-                    "Seat number, status and identifier as printed in ERP."
-                },
-            ) {
-                GroupItem(
-                    "Seat number",
-                    "admit-card.seat",
-                    Lucide.Hash,
-                    supporting = when {
-                        seatText.isBlank() -> "No seat number printed in ERP yet"
-                        // No papers below to share the seat with yet.
-                        visible.papers.isEmpty() -> "Seat number as printed in ERP"
-                        else -> "Same seat for every paper below"
+            item("admit-card.rows") {
+                ListGroup(
+                    "Admit card",
+                    footer = if (isDemo) {
+                        "Fictional demo rows — not printed in ERP."
+                    } else {
+                        "Course, exam type, session and semester as printed in ERP."
                     },
-                    trailing = { TrailingValue(seatText.ifBlank { "Not printed" }) },
-                )
-                GroupItem(
-                    "Exam registration",
-                    "admit-card.registration",
-                    Lucide.GraduationCap,
-                    supporting = listOf(cleanAdmitField(visible.semester), cleanAdmitField(visible.academicYear))
-                        .filter { it.isNotEmpty() }.joinToString(" · ")
-                        .ifBlank { "Semester not printed in ERP" },
-                    tone = statusTone,
-                    trailing = { StatusChip(statusText, statusTone, Modifier.widthIn(max = 160.dp)) },
-                )
-            }
-        }
-        item("admit-card.papers") {
-            ListGroup("Papers") {
-                val papers = visible.papers.sortedAdmitPapers()
-                if (papers.isEmpty()) {
-                    GroupItem(
-                        "No papers printed yet",
-                        "admit-card.papers.empty",
-                        supporting = "Papers appear here once ERP prints the exam timetable",
-                    )
+                ) {
+                    if (rows.isEmpty()) {
+                        GroupItem(
+                            "No rows printed yet",
+                            "admit-card.rows.empty",
+                            supporting = "ERP offers a hall-ticket download, but printed no rows",
+                        )
+                    }
+                    rows.forEachIndexed { index, row ->
+                        GroupItem(
+                            row.displayTitle(),
+                            // Index included: two rows can share a course
+                            // (regular + backlog semesters), and duplicate
+                            // test tags make the rows indistinguishable.
+                            "admit-card.row.$index",
+                            supporting = row.displaySupporting(),
+                        )
+                    }
                 }
-                papers.forEachIndexed { index, paper ->
+            }
+            item("admit-card.actions") {
+                ListGroup(
+                    null,
+                    footer = "Carry the ERP-issued admit card to the exam hall.",
+                ) {
                     GroupItem(
-                        cleanAdmitField(paper.displayCourse()).ifBlank { "Paper" },
-                        // Index included: the same course code can sit on
-                        // two dates (regular + backlog), and duplicate
-                        // test tags make the rows indistinguishable.
-                        "admit-card.paper.${cleanAdmitField(paper.code)}.$index",
-                        supporting = cleanAdmitField(paper.displaySupporting())
-                            .ifBlank { "Date not printed in ERP" },
-                        trailing = {
-                            StatusChip(
-                                if (paper.backlog) "Backlog" else "Regular",
-                                if (paper.backlog) tones.warning else tones.accentTone,
-                            )
+                        "Open PDF",
+                        "admit-card.open_pdf",
+                        Lucide.FileText,
+                        supporting = admitDownloadNote(data.downloadAvailable, isDemo),
+                        enabled = false,
+                    )
+                    GroupItem(
+                        "Save to Docs",
+                        "admit-card.save_docs",
+                        Lucide.Download,
+                        supporting = if (isDemo) {
+                            // Like Open PDF above: this row is disabled
+                            // and there is no real document behind the
+                            // demo card to save.
+                            "Demo only — no real document to save"
+                        } else {
+                            "Saving to Docs isn't wired yet"
                         },
+                        enabled = false,
                     )
                 }
-            }
-        }
-        item("admit-card.actions") {
-            ListGroup(
-                null,
-                footer = "Carry the ERP-issued admit card to the exam hall.",
-            ) {
-                GroupItem(
-                    "Open PDF",
-                    "admit-card.open_pdf",
-                    Lucide.FileText,
-                    supporting = if (visible.isDemo) {
-                        "Available once ERP sync lands"
-                    } else {
-                        "PDF download isn't wired yet — use the ERP-issued card"
-                    },
-                    enabled = false,
-                )
-                GroupItem(
-                    "Save to Docs",
-                    "admit-card.save_docs",
-                    Lucide.Download,
-                    supporting = if (visible.isDemo) {
-                        // Future tense like Open PDF above: this row is
-                        // disabled and saving is not wired, so it must not
-                        // describe a working offline copy in the present.
-                        "Available once ERP sync lands"
-                    } else {
-                        "Saving to Docs isn't wired yet"
-                    },
-                    enabled = false,
-                )
             }
         }
     }
 }
 
-// The demo account's username, as AccountScreen and the shell's demo gate name it.
-private const val DEMO_USERNAME = "DEMO2026"
+/** Hero subline: row count and download state, never a seat or status the page does not print. */
+internal fun admitHeroSupporting(rowCount: Int, downloadAvailable: Boolean, isDemo: Boolean): String {
+    val rows = when (rowCount) {
+        0 -> "No rows printed in ERP"
+        1 -> "1 row as printed in ERP"
+        else -> "$rowCount rows as printed in ERP"
+    }
+    val download = if (downloadAvailable) {
+        "hall-ticket download offered by ERP"
+    } else {
+        "no download offered yet"
+    }
+    return if (isDemo) "$rows · $download (demo)" else "$rows · $download"
+}
 
 /**
- * One printed field on one line: whitespace collapsed like the display*
- * helpers in MockAdmitCard.kt, and control/format characters neutralised
- * as AccountScreen does for the username. These fields were trim()-only,
- * so an ERP value carrying a newline, a U+2028 line separator or a bidi
- * format control could fake a second line of UI copy or reorder the line
- * into saying something else.
+ * Why Open PDF is disabled, in words that never claim a download the
+ * ERP withholds or one the app cannot perform yet.
  */
-private fun cleanAdmitField(value: String): String {
+internal fun admitDownloadNote(downloadAvailable: Boolean, isDemo: Boolean): String = when {
+    isDemo -> "Demo only — no real hall ticket to open"
+    downloadAvailable -> "ERP offers the download — opening it in the app isn't wired yet, use ERP for now"
+    else -> "ERP hasn't offered a hall-ticket download yet"
+}
+
+/**
+ * Duplicate sync rows collapsed, recognised after whitespace/case
+ * normalisation of every printed field — a row repeated with padded
+ * cells is the same hall ticket, not a second one. Printed order is
+ * kept: the ERP table's own order (newest semester first as served)
+ * is not second-guessed.
+ */
+internal fun List<AdmitCardRowRecord>.distinctAdmitRows(): List<AdmitCardRowRecord> =
+    distinctBy { row ->
+        fun normalized(value: String?) =
+            value.orEmpty().trim().replace(Regex("\\s+"), " ").lowercase()
+        listOf(
+            normalized(row.courseCode),
+            normalized(row.courseName),
+            normalized(row.examName),
+            normalized(row.seatNo),
+        ) + row.extra.map { "${normalized(it.label)}=${normalized(it.value)}" }
+    }
+
+/** Row headline: course, else exam, else code, else stated — cleaned like every printed field. */
+internal fun AdmitCardRowRecord.displayTitle(): String =
+    listOf(courseName, examName, courseCode)
+        .map { cleanAdmitField(it.orEmpty()) }
+        .firstOrNull { it.isNotEmpty() }
+        ?: "Admit card row"
+
+/**
+ * Row subline from whichever fields ERP printed: exam type (when it
+ * is not already the headline), code, then the verbatim extra
+ * columns. No seat number is ever shown: the real page has no Seat
+ * No column, so a value on the record could only be stale or
+ * invented, and a wrong seat is worse than none. Blank label/value
+ * extras are dropped, never rendered as empty claims.
+ */
+internal fun AdmitCardRowRecord.displaySupporting(): String {
+    val title = displayTitle()
+    val parts = buildList {
+        cleanAdmitField(examName.orEmpty()).takeIf { it.isNotEmpty() && it != title }?.let(::add)
+        cleanAdmitField(courseCode.orEmpty()).takeIf { it.isNotEmpty() && it != title }
+            ?.let { add(it) }
+        extra.forEach { field ->
+            val label = cleanAdmitField(field.label)
+            val value = cleanAdmitField(field.value)
+            if (label.isNotEmpty() && value.isNotEmpty()) add("$label: $value")
+        }
+    }
+    return parts.joinToString(" · ").ifBlank { "Details not printed in ERP" }
+}
+
+/**
+ * One printed field on one line: whitespace collapsed, and
+ * control/format characters neutralised as AccountScreen does for
+ * the username. An ERP value carrying a newline, a U+2028 line
+ * separator or a bidi format control could otherwise fake a second
+ * line of UI copy or reorder the line into saying something else.
+ */
+internal fun cleanAdmitField(value: String): String {
     val out = StringBuilder(value.length)
     var i = 0
     while (i < value.length) {

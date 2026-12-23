@@ -1,5 +1,22 @@
 # ERP mechanics — MITAOE Mate (no-probe record)
 
+> **Current truth — 23 Dec 2026 (supersedes the present-tense framing
+> below).** Real ERP page structure was captured on 22 Dec 2026, and
+> manual-captcha login wiring is done locally; that work is **push
+> pending** — it is not yet on the remote. A live sitting is still
+> **unproven**: no end-to-end login by the student, with the student
+> filling the captcha himself, has yet been shown to return real ERP
+> data matching the website, so nothing here claims live login works.
+> **Payment is never in the app or MCP; fees are read-only display.**
+> Only uncaptured popup/postback mechanics remain `ReconPending` —
+> not every builder, as the head below states. Everything below this
+> banner is preserved as dated history (the 21 Dec 2026 no-probe
+> record, with later dated notes inline): its present-tense
+> `ReconPending`/mock-fixture head and the §8 "what remains
+> unverified / Phase 2" framing describe the state when they were
+> written, not the current state. Where they conflict with this
+> banner, this banner governs.
+
 What can be stated about the MasterSoft/IITMS ERP at
 `mitaoe.mastersofterp.in` **without probing it**. Written 21 Dec 2026 from
 repo sources only (`docs/ERP-DATA-LAYER.md`, `docs/ARCHITECTURE.md`,
@@ -11,7 +28,7 @@ below invents them: every builder in `erp-proto` still returns
 `ErpError::ReconPending`, and all 26 fixtures are invented MOCK values
 encoding verified columns, not real pages.
 
-**No payment in app (decision: Kunal, 21 Dec 2026 — like MITAOE Mate;
+**No payment in app (decision: Kunal, 21 Dec 2026 — like Vitap Mate;
 PLAN §4d).** The Online Payment / Online Payment Hostel pages exist in
 the ERP [V] but are **OUT OF SCOPE — not parsed, not navigated to, not
 captured**: no HDFC gateway, no pay button, no payment WebView, in app
@@ -27,7 +44,7 @@ verified.
 - **[V] verified** — seen in the 21 Dec 2026 read-only recon, or present in
   repo code/docs as recon output.
 - **[I] inferred** — design consequence or assumption drawn from [V] facts
-  (e.g. the MITAOE Mate technique applied to this ERP); not observed.
+  (e.g. the Vitap Mate technique applied to this ERP); not observed.
 - **[O] open** — unknown until Phase 2 capture (§8); must not be coded as fact.
 
 ## 1. Login and session: verified vs assumed
@@ -179,7 +196,7 @@ submit, Course/Backlog/Re-Medial Registration, Revaluation Form, Feedback
 submit and Grievance filing change ERP state. None runs in background
 sync; each needs explicit user confirmation on the exact payload
 (two-step confirm + read-back). **Payment is not a write action here**:
-no payment in app or MCP (Kunal, 21 Dec 2026, like MITAOE Mate; PLAN
+no payment in app or MCP (Kunal, 21 Dec 2026, like Vitap Mate; PLAN
 §4d) — no gateway hand-off, pay button or payment WebView; the Online
 Payment pages are not parsed, captured or navigated to.
 
@@ -225,7 +242,7 @@ trade-off, it does not pick one:
 | Option | How it would work | Costs / risks |
 |---|---|---|
 | **A. Manual entry (student solves)** [I] | App fetches login page, shows the captcha image, student types the answer, one user-initiated POST. `ErpError::CaptchaRequired` already models it. Cookie jar + Remember Me [O effect] make this rare if sessions are long. | Friction every fresh login; background sync impossible while expired; but simplest, most defensible posture (student's own login, solved by the student), no ToS/Play circumvention question. |
-| **B. On-device model (MITAOE Mate style)** [I] | A small OCR/classifier model in the app reads the captcha image locally and fills the answer; student confirms. MITAOE Mate does this for ERP. | [V, repo] Upstream's solver (767 LOC + model + 40 sample JPEGs) is trained on **ERP's** captcha and does not transfer; a MasterSoft model needs a labelled sample set that can only be gathered in Phase 2 with consent, plus training/maintenance as the captcha changes. [O] Accuracy on this captcha unknown. Circumvents a deliberate control — ToS/Play deceptive-behaviour risk must be read before adopting; prior docs (PLAN F6, ARCHITECTURE §5) ruled automated solving **out**, so adopting B needs Kunal's explicit reversal with that reading in hand. |
+| **B. On-device model (Vitap Mate style)** [I] | A small OCR/classifier model in the app reads the captcha image locally and fills the answer; student confirms. Vitap Mate does this for VTOP. | [V, repo] Upstream's solver (767 LOC + model + 40 sample JPEGs) is trained on **VTOP's** captcha and does not transfer; a MasterSoft model needs a labelled sample set that can only be gathered in Phase 2 with consent, plus training/maintenance as the captcha changes. [O] Accuracy on this captcha unknown. Circumvents a deliberate control — ToS/Play deceptive-behaviour risk must be read before adopting; prior docs (PLAN F6, ARCHITECTURE §5) ruled automated solving **out**, so adopting B needs Kunal's explicit reversal with that reading in hand. |
 | **C. WebView login fallback** [I] | Student logs in inside the "Open ERP" WebView; app adopts the resulting session cookies for sync. | Escape hatch if login gains unmodelable steps; typing credentials into a WebView must never be the presented normal flow. Always available regardless of A/B. |
 | **D. Captcha-solving service** | Send image to a third-party solver. | **Not planned** [I]: credential-adjacent data leaves the device; ruled out in repo docs. |
 

@@ -57,7 +57,7 @@ import mitaoemate.ui.system.SurfaceRole
  * bridge record over the page watch for a real account, the labelled
  * demo bundle only on the explicit demo account. The due-date
  * reminder row is an honest disabled state: no notification is
- * scheduled until ERP sync and local notifications are wired, so it
+ * scheduled until local notifications are wired, so it
  * never claims a reminder will arrive.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

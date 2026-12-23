@@ -20,11 +20,11 @@ import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Space
 
 /**
- * Mock-honesty label (docs/PLAN.md section 3c: demo mode is labelled on every screen).
+ * Demo-honesty label (docs/PLAN.md section 3c: demo mode is labelled on every screen).
  * Unconditional: the caller shows this whenever the data itself is demo (isDemo),
  * never gated on the account. Demo data is gated to the demo account before it
  * reaches a screen, so fictional admit cards are never shown unlabelled and real ERP
- * data is never mislabelled once sync lands. Features cannot depend on each
+ * data is never mislabelled. Features cannot depend on each
  * other, so each feature carries its own copy of this label.
  */
 @Composable
@@ -38,9 +38,9 @@ internal fun DemoDataLabel(modifier: Modifier = Modifier) {
     ) {
         Icon(Lucide.Info, null, Modifier.size(18.dp), tint = tone.onSubtle)
         Text(
-            "Demo data — not your ERP data. ERP sync isn't wired yet, so this admit card is fictional.",
-            // Weighted so the long label wraps in the space left by the
-            // icon instead of measuring at full row width and clipping.
+            "Demo data — not your ERP data. This admit card is fictional.",
+            // Weighted so the label uniformly fills the width left
+            // by the icon, matching the other DemoDataLabel copies.
             modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             color = tone.onSubtle,

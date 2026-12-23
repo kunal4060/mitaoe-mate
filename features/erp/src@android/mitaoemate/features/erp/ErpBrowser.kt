@@ -511,8 +511,12 @@ internal class ErpBrowser(
         }
     }
 
-    /** Opens sidebar page [url], showing a notice if ERP no longer exposes it. */
-    override fun openMenu(url: String) {
+    /**
+     * Opens sidebar page [url], showing a notice if ERP no longer exposes it. A stored
+     * recent's [url] is only the safe route, so [title] rides along and the script
+     * rebases it onto the current menu item by label + safe route.
+     */
+    override fun openMenu(url: String, title: String) {
         val view = view ?: return
         // An explicit open cancels a pending reopen: visited() only reports
         // after the click lands, so a failed or superseded open would
@@ -529,15 +533,18 @@ internal class ErpBrowser(
             return menuFailed()
         }
         // A payment page is never opened, however it was asked for: search, a recent page
-        // recorded before the exclusion, or reopening. The script refuses it by title too.
-        if (paymentLikeMenuUrl(url)) {
+        // recorded before the exclusion, or reopening. The label is judged here too, and
+        // the script refuses it by title and route again in the page.
+        if (paymentLikeMenuUrl(url) || isBlockedErpTitle(title)) {
             cancelMenuWait()
             menuRequest = null
             menuTarget = null
             return paymentBlocked("openMenu")
         }
         val known = sidebar.orEmpty() + history + listOfNotNull(page, pendingReopen)
-        if (known.any { it.url == url && isBlockedPage(it) }) {
+        // Same page by safe route counts: a payment item under its enc-carrying
+        // data-url blocks the innocent recent stored for it, and the reverse.
+        if (known.any { erpMenuUrlsSamePage(it.url, url) && isBlockedPage(it) }) {
             cancelMenuWait()
             menuRequest = null
             menuTarget = null
@@ -556,7 +563,7 @@ internal class ErpBrowser(
         val request = "${++menuSequence}"
         menuRequest = request
         menuTarget = url
-        view.evaluateJavascript(ErpScripts.waitForMenu(url, request), null)
+        view.evaluateJavascript(ErpScripts.waitForMenu(url, request, title.take(200)), null)
         // Without the bridge the result never reports back, so the timer
         // would fail an open that actually worked; only arm it with one.
         if (bridgeSupported) {
@@ -578,8 +585,8 @@ internal class ErpBrowser(
             target == null -> {}
             isBlockedPage(target) -> paymentBlocked("reopen")
             else -> {
-                Log.info(SRC, "reopen page", flow, mapOf("menu" to pathOf(target.url)))
-                openMenu(target.url)
+                Log.info(SRC, "reopen page", flow, mapOf("menu" to target.title.take(200)))
+                openMenu(target.url, target.title)
             }
         }
     }
@@ -656,7 +663,7 @@ internal class ErpBrowser(
                     home()
                 } else {
                     restoring = target.url
-                    openMenu(target.url)
+                    openMenu(target.url, target.title)
                 }
                 stepBack()
                 return@evaluateJavascript done(true)
@@ -677,11 +684,13 @@ internal class ErpBrowser(
         // reopen, so neither can yank the student to a page they have
         // already moved on from. This runs before the early returns below.
         if (menuTarget != null) {
-            if (url != menuTarget) cancelMenuWait()
+            // A rebased recent lands on the enc-carrying data-url, not the
+            // safe route asked for: that click is this wait succeeding.
+            if (!erpMenuUrlsSamePage(url, menuTarget.orEmpty())) cancelMenuWait()
             menuRequest = null
             menuTarget = null
         }
-        if (reopen != null && reopen?.url != url) reopen = null
+        if (reopen != null && !erpMenuUrlsSamePage(reopen?.url.orEmpty(), url)) reopen = null
         if (isErpDownloadMenuUrl(url)) return
         // Menu urls are ERP-relative ('' is Home). An absolute off-ERP or
         // non-web url is not a menu page and is never recorded, reopened
@@ -692,8 +701,14 @@ internal class ErpBrowser(
         // recents — so it can never be stepped back to, reopened or offered again. The click
         // is refused in the page first; this is the native refusal if one slips through.
         val sidebarTitle = sidebar?.firstOrNull { it.url == url }?.title.orEmpty()
+        // A sidebar payment item sharing this page's safe route blocks it too:
+        // the enc spelling differs across sessions, the page does not.
+        val sidebarBlocked = sidebar.orEmpty().any {
+            erpMenuUrlsSamePage(it.url, url) && isBlockedPage(it)
+        }
         if (url.isNotEmpty() &&
-            (isBlockedErpTitle(title) || isBlockedErpTitle(sidebarTitle) || paymentLikeMenuUrl(url))
+            (isBlockedErpTitle(title) || isBlockedErpTitle(sidebarTitle) ||
+                sidebarBlocked || paymentLikeMenuUrl(url))
         ) {
             purgeBlockedPages()
             // The payment content may already be on screen (loaded in place):
@@ -706,16 +721,19 @@ internal class ErpBrowser(
         purgeBlockedPages()
         val restored = restoring
         restoring = null
-        if (restored != null && restored == url) return
+        if (restored != null && erpMenuUrlsSamePage(restored, url)) return
         val visit = ErpPage(
             url,
             title.take(200).ifEmpty { "ERP" },
-            sidebar?.firstOrNull { it.url == url }?.section.orEmpty().take(200),
+            (sidebar?.firstOrNull { it.url == url }
+                ?: sidebar?.let { resolveErpMenuPage(ErpPage(url, title), it) })
+                ?.section.orEmpty().take(200),
         )
         when {
             // Home is the root; nothing before it is worth returning to.
             url.isEmpty() -> history.clear().also { history += visit }
-            history.lastOrNull()?.url == url -> history[history.lastIndex] = visit
+            history.lastOrNull()?.let { erpMenuUrlsSamePage(it.url, url) } == true ->
+                history[history.lastIndex] = visit
             else -> {
                 history += visit
                 // Cap the chain without evicting the Home root at index 0:
@@ -729,7 +747,7 @@ internal class ErpBrowser(
         stepBack()
         innerAtTop = true
         if (url.isNotEmpty()) onVisit(visit)
-        Log.info(SRC, "page", flow, mapOf("menu" to pathOf(url), "depth" to history.size.toString()))
+        Log.info(SRC, "page", flow, mapOf("menu" to visit.title, "depth" to history.size.toString()))
     }
 
     private fun download(context: Context, url: String, userAgent: String?, disposition: String?, mime: String?) {
@@ -769,7 +787,7 @@ internal class ErpBrowser(
         val cookie = if (erp) CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotEmpty() } else null
         val referer = view?.url?.takeIf { erp && isErp(Uri.parse(it)) }
             ?.let { Uri.parse(it).buildUpon().clearQuery().fragment(null).build().toString() }
-        Log.info(SRC, "download started", flow, mapOf("path" to pathOf(url), "mime" to mime.orEmpty(), "erp" to erp.toString()))
+        Log.info(SRC, "download started", flow, mapOf("route" to erpLogRoute(url), "mime" to mime.orEmpty(), "erp" to erp.toString()))
         showToast("Downloading", "$name is saving to your download folder.")
         AppScope.launch {
             // The hop gate also refuses plain-http/unsafe hops; only a
@@ -789,7 +807,7 @@ internal class ErpBrowser(
                     if (e is DocDownloadBlockedException && hopPayment) {
                         paymentBlocked("download-redirect")
                     } else {
-                        Log.warn(SRC, "download failed: ${e::class.simpleName}", flow, mapOf("path" to pathOf(url)))
+                        Log.warn(SRC, "download failed: ${e::class.simpleName}", flow, mapOf("route" to erpLogRoute(url)))
                         showToast("Download failed", "Please try the download again.", tone = ToastTone.Error)
                     }
                 },
@@ -1047,10 +1065,10 @@ internal class ErpBrowser(
             val path = uri.path.orEmpty()
             val files = assets?.summary().orEmpty()
             if (isLoginPath(path)) {
-                Log.info(SRC, "login page", flow, mapOf("path" to path))
+                Log.info(SRC, "login page", flow, mapOf("route" to erpLogRoute(url)))
                 return onLoginPage()
             }
-            Log.info(SRC, "page loaded", flow, mapOf("path" to path, "ms" to (SystemClock.elapsedRealtime() - pageStart).toString()) + files)
+            Log.info(SRC, "page loaded", flow, mapOf("route" to erpLogRoute(url), "ms" to (SystemClock.elapsedRealtime() - pageStart).toString()) + files)
             inject(view)
             view.evaluateJavascript(ErpScripts.AUTHENTICATED) { signedIn ->
                 // The result belongs to the document that just finished: if
@@ -1084,7 +1102,7 @@ internal class ErpBrowser(
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (this@ErpBrowser.view !== view) return
-            Log.warn(SRC, "load failed", flow, mapOf("path" to pathOf(request.url), "code" to error.errorCode.toString(), "main" to request.isForMainFrame.toString()))
+            Log.warn(SRC, "load failed", flow, mapOf("route" to erpLogRoute(request.url.toString()), "code" to error.errorCode.toString(), "main" to request.isForMainFrame.toString()))
             // No aborted-load check is needed (or possible) here: WebViewClient
             // has no ERROR_ABORTED constant, and WebView itself never delivers
             // an aborted load — our own stopLoading, a superseding navigation,
@@ -1104,7 +1122,7 @@ internal class ErpBrowser(
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
             if (this@ErpBrowser.view !== view) return
-            Log.warn(SRC, "http error", flow, mapOf("path" to pathOf(request.url), "status" to response.statusCode.toString(), "main" to request.isForMainFrame.toString()))
+            Log.warn(SRC, "http error", flow, mapOf("route" to erpLogRoute(request.url.toString()), "status" to response.statusCode.toString(), "main" to request.isForMainFrame.toString()))
             if (request.isForMainFrame && !blockedPage(request.url.toString())) {
                 error = erpHttpErrorMessage(response.statusCode)
             }
@@ -1158,10 +1176,6 @@ internal class ErpBrowser(
          */
         fun isLoginPath(path: String?): Boolean =
             path == "/erp/login" || path?.startsWith("/erp/login/") == true
-
-        /** A URL for logs: its path only, never the query (ERP puts tokens there). */
-        fun pathOf(url: String): String = Uri.parse(url).path.orEmpty()
-        fun pathOf(uri: Uri): String = uri.path.orEmpty()
 
         private fun hasValidatedInternet(context: Context): Boolean {
             val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false

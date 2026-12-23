@@ -83,7 +83,7 @@ impl MockTransport {
 }
 
 impl ErpTransport for MockTransport {
-    fn fetch(&mut self, request: &FetchRequest) -> Result<String, ErpError> {
+    fn fetch(&mut self, request: &FetchRequest) -> Result<FetchedPage, ErpError> {
         let course = request
             .args
             .iter()
@@ -99,9 +99,9 @@ impl ErpTransport for MockTransport {
                     .get(&(request.page.to_string(), String::new()))
             })
         {
-            return outcome.clone();
+            return outcome.clone().map(FetchedPage::Body);
         }
-        Ok(fixture(request.page).to_string())
+        Ok(FetchedPage::Body(fixture(request.page).to_string()))
     }
 }
 

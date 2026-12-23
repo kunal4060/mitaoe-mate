@@ -671,3 +671,25 @@ fn a_noop_pending_finish_still_persists_the_dedupe() {
     assert_eq!(raw.matches("\"id\"").count(), 1, "{raw}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sign_out_tears_down_docs_library_and_memory() {
+    // HIGH-1: docs/index.json + downloads + pending are the
+    // student's; sign-out deletes the folder and the in-memory
+    // index so the next account never inherits the library list.
+    let dir = scratch("teardown");
+    let core = Core::for_test(&dir);
+    core.doc_add("f".into(), doc("a", "Syllabus", 1, None, DocKind::Pdf, 10))
+        .unwrap();
+    let docs_dir = dir.join("docs");
+    fs::write(docs_dir.join("downloads.json"), "[]").unwrap();
+    fs::write(docs_dir.join("pending.json"), "[]").unwrap();
+    assert_eq!(core.docs("f".into()).len(), 1);
+    assert!(docs_dir.join("index.json").exists());
+
+    core.sign_out_here("sign-out");
+
+    assert!(!docs_dir.exists(), "docs folder deleted on sign-out");
+    assert!(core.docs("f".into()).is_empty(), "in-memory index reset");
+    let _ = fs::remove_dir_all(&dir);
+}

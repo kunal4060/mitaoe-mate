@@ -15,6 +15,20 @@
 > below as historical until re-verified against the current tree and
 > `docs/PLAN.md`; do not act on a claim here without that check. Findings
 > not listed above are not thereby declared fixed.
+>
+> **Current truth (23 Dec 2026):** real ERP login is enabled
+> (`REAL_ERP_LOGIN_ENABLED = true`) with **manual captcha only**;
+> auto-captcha is uncalibrated/off; real-ERP wiring is in progress on the
+> `wiring-real-erp` branch (fetch / sweep / term discovery / owner stamp
+> wired locally, push pending); demo stays separate and labelled;
+> **payment never, fees read-only**. Demo-only / hard-disabled wording
+> below is the dated audit state, not current truth.
+>
+> **Attribution correction (23 Dec 2026):** upstream is **Vitap Mate** by
+> itsAster0 (`itsAster0/vitap-mate`); "Built by Aster0" / Aster0-infra
+> strings below are rename-corrupted evidence from the 21 Dec tree,
+> preserved as dated history — not current credit. D1/targetSdk pending
+> wording below is superseded: D1 settled leave-as-is, targetSdk pinned 37.
 
 21 Dec 2026. Kunal's order: like the design review caught mistakes, hunt what
 else could be wrong that nobody has checked yet, in 3–4 loops. Previous

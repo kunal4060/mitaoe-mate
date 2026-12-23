@@ -83,15 +83,18 @@ macro_rules! row {
 
 /// The page watch, sync and sweep read and fetch each page through here.
 #[rustfmt::skip]
-const ROWS: [PageRow; 10] = [
+const ROWS: [PageRow; 21] = [
     // Attendance swapped to the bridge record (fees/notices pattern):
     // envelope under the stored current term, no legacy spec name.
     row!(None, Attendance, |c, f, _i|
         c.cached_attendance(f), c.fetch_attendance(f),
         |v| data(unix_i64(v.fetched_at_unix), v.courses.len())),
+    // Class history swapped to the bridge record: term+course
+    // envelope under the stored current term; fetch refuses
+    // honestly until the popup postback is verified.
     row!(None, AttendanceDetail, |c, f, i|
         c.cached_attendance_detail(f, i), c.fetch_attendance_detail(f, i),
-        |v| data(v.updated_at, v.classes.len())),
+        |v| data(unix_i64(v.fetched_at_unix), v.entries.len())),
     // Timetable swapped to the bridge record (fees/notices pattern):
     // envelope under the stored current term, no legacy spec name.
     row!(None, Timetable, |c, f, _i|
@@ -137,6 +140,51 @@ const ROWS: [PageRow; 10] = [
     row!(None, Notices, |c, f, _i|
         c.cached_notices(f), c.fetch_notices(f),
         |v| data(unix_i64(v.fetched_at_unix), v.notices.len())),
+    // The eleven converter-increment bridge pages, on the same
+    // fees/notices pattern: cached from the bridge envelope
+    // (term-scoped pages under the stored current term, student
+    // detail / placement / mentor global), fetch through the
+    // signed-in session (the demo account answers from its seeded
+    // envelope, unavailable when unseeded — never invented data).
+    // No payment, download-target or submit surface on any row.
+    row!(None, Dashboard, |c, f, _i|
+        c.cached_dashboard(f), c.fetch_dashboard(f),
+        // One summary record is the page's single row.
+        |v| data(unix_i64(v.fetched_at_unix), 1)),
+    row!(None, ExamRegistration, |c, f, _i|
+        c.cached_exam_registration(f), c.fetch_exam_registration(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.rows.len())),
+    row!(None, AdmitCard, |c, f, _i|
+        c.cached_admit_card(f), c.fetch_admit_card(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.rows.len())),
+    row!(None, StudentDetail, |c, f, _i|
+        c.cached_student_detail(f), c.fetch_student_detail(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.sections.len())),
+    row!(None, CourseRegistered, |c, f, _i|
+        c.cached_course_registered(f), c.fetch_course_registered(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.courses.len())),
+    row!(None, OdRecords, |c, f, _i|
+        c.cached_od_records(f), c.fetch_od_records(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.records.len())),
+    row!(None, Placement, |c, f, _i|
+        c.cached_placements(f), c.fetch_placements(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.drives.len())),
+    row!(None, Assignments, |c, f, _i|
+        c.cached_assignments(f), c.fetch_assignments(f),
+        // `count: None` is "the ERP showed no count", never 0.
+        |v| PageData {
+            updated_at: unix_i64(v.fetched_at_unix),
+            count: v.count.and_then(|n| i32::try_from(n).ok()),
+        }),
+    row!(None, Mentor, |c, f, _i|
+        c.cached_mentor(f), c.fetch_mentor(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.sections.len())),
+    row!(None, Feedback, |c, f, _i|
+        c.cached_feedback(f), c.fetch_feedback(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.rows.len())),
+    row!(None, GrievanceHistory, |c, f, _i|
+        c.cached_grievance_history(f), c.fetch_grievance_history(f),
+        |v| data(unix_i64(v.fetched_at_unix), v.history.len())),
 ];
 
 /// Envelope fetch time as the watch's `updated_at`: clamped, never
@@ -149,15 +197,14 @@ fn unix_i64(unix: u64) -> i64 {
 // MITAOE ERP bridge pages beyond fees/notices: the same watch-row
 // pattern (bridge-envelope cache read + honest fetch refusal, demo
 // answers only from its seeded demo-namespace envelope), dispatched
-// by [`ErpBridgePage`] until the FFI increment gives these pages
-// `PageId`/`PageContent` variants in `mmate-domain` — holidays /
-// placements / course-registered have no id yet, so no legacy row
-// above is repointed at bridge data it cannot type. (Internal
+// by [`ErpBridgePage`] as the term-taking dispatch. (Internal
 // marks, results, exam schedule and profile have since landed as
-// `row!` entries above; their bridge rows stay as the term-taking
-// dispatch.) When the remaining domain variants land, each becomes
-// one `row!` entry delegating here; nothing in the cache/fetch
-// behaviour changes. Term-scoped pages take the
+// `row!` entries above, as have placements / course-registered
+// (their accessors return the domain records since the converter
+// increment deleted the bridge-local duplicates; this dispatch
+// remains the term-taking form of the same cache/fetch pair).
+// Holidays still has no id of its own; it rides the
+// calendar row.) Term-scoped pages take the
 // caller's term explicitly (session discovery owns the current
 // term; without one they read as absent, never another term's
 // envelope). No payment surface exists on any of these pages.
@@ -353,7 +400,7 @@ pub(crate) fn fetch_erp_page(
 }
 
 /// Every [`PageId`] without payload fields (for [`of_spec`] lookup).
-const STATIC_PAGES: [PageId; 10] = [
+const STATIC_PAGES: [PageId; 21] = [
     PageId::Attendance,
     PageId::AttendanceDetail,
     PageId::Timetable,
@@ -364,6 +411,17 @@ const STATIC_PAGES: [PageId; 10] = [
     PageId::Profile,
     PageId::Fees,
     PageId::Notices,
+    PageId::Dashboard,
+    PageId::ExamRegistration,
+    PageId::AdmitCard,
+    PageId::StudentDetail,
+    PageId::CourseRegistered,
+    PageId::OdRecords,
+    PageId::Placement,
+    PageId::Assignments,
+    PageId::Mentor,
+    PageId::Feedback,
+    PageId::GrievanceHistory,
 ];
 
 fn row(page: &PageId) -> Option<&'static PageRow> {
@@ -379,6 +437,18 @@ fn row(page: &PageId) -> Option<&'static PageRow> {
         // MITAOE ERP pages: bridge-envelope cache rows (see ROWS).
         PageId::Fees => &ROWS[8],
         PageId::Notices => &ROWS[9],
+        // Converter-increment bridge pages (see ROWS).
+        PageId::Dashboard => &ROWS[10],
+        PageId::ExamRegistration => &ROWS[11],
+        PageId::AdmitCard => &ROWS[12],
+        PageId::StudentDetail => &ROWS[13],
+        PageId::CourseRegistered => &ROWS[14],
+        PageId::OdRecords => &ROWS[15],
+        PageId::Placement => &ROWS[16],
+        PageId::Assignments => &ROWS[17],
+        PageId::Mentor => &ROWS[18],
+        PageId::Feedback => &ROWS[19],
+        PageId::GrievanceHistory => &ROWS[20],
     })
 }
 
@@ -1694,10 +1764,17 @@ mod erp_bridge_tests {
     use crate::erp_bridge::cache_io::CacheNamespace;
     use crate::runtime::ManualClock;
     use erp_proto::pagespec::{
-        ATTENDANCE, COURSE_REGISTERED, EXAM_SCHEDULE, HOLIDAYS, INTERNAL_MARKS, PLACEMENT, PROFILE,
-        Query, RESULTS,
+        ADMIT_CARD, ASSIGNMENTS, ATTENDANCE, COURSE_REGISTERED, DASHBOARD, EXAM_REGISTRATION,
+        EXAM_SCHEDULE, FEEDBACK, GRIEVANCE_HISTORY, HOLIDAYS, INTERNAL_MARKS, MENTOR, OD_RECORDS,
+        PLACEMENT, PROFILE, Query, RESULTS, STUDENT_DETAIL,
     };
     use erp_proto::term::TermKey;
+    use erp_proto::types::{
+        AdmitCardData, AdmitCardRow, AssignmentsData, CourseRegisteredData, DashboardData,
+        DetailSection, ExamRegistrationData, ExamRegistrationRow, FeedbackData, GrievanceData,
+        LabelValue, MentorData, OdRecord, OdRecordsData, PlacementData, PlacementDrive, RecordRow,
+        RegisteredCourse, StudentDetailData,
+    };
     use mmate_domain::policy::problem::CoreError;
 
     #[test]
@@ -1742,7 +1819,7 @@ mod erp_bridge_tests {
     fn erp_bridge_pages_read_envelopes_and_refuse_fetch_for_a_real_account() {
         // The fees/notices watch behaviour for the other 7 bridge
         // pages: nothing stored reads as nothing, a real account's
-        // fetch refuses by spec name (never mock/legacy data), and
+        // fetch refuses for the dead ERP session (never mock/legacy data), and
         // a stored envelope is served with its stamp as updated_at.
         let clock = ManualClock::default();
         let (core, _erp) = crate::test_erp::signed_in("erp-bridge-watch", &clock);
@@ -1762,7 +1839,7 @@ mod erp_bridge_tests {
             assert_eq!(
                 err,
                 CoreError::Other {
-                    reason: format!("erp transport not wired yet: {}", page.name()),
+                    reason: "Your ERP sign-in expired. Sign in again to continue.".into(),
                 },
                 "{page:?}"
             );
@@ -1827,5 +1904,273 @@ mod erp_bridge_tests {
         assert_eq!(data.updated_at, 1_700_000_060);
         assert!(data.count.is_some_and(|count| count > 0));
         assert!(matches!(content, ErpBridgeContent::Holidays { .. }));
+    }
+    #[test]
+    fn converter_increment_pages_read_envelopes_and_refuse_fetch_for_a_real_account() {
+        // The eleven converter-increment rows on the fees/notices
+        // pattern: nothing stored reads as nothing, a real
+        // account's fetch refuses for the dead ERP session (never
+        // mock data), a stored envelope serves through its row
+        // with the prepared count, and a wrong stored term hides
+        // the eight term-scoped pages while the three global ones
+        // (student detail, placement, mentor) still serve.
+        let clock = ManualClock::default();
+        let (core, _erp) = crate::test_erp::signed_in("converter-watch", &clock);
+        let term = TermKey::new("2026-27", "Sem 5").unwrap();
+        core.erp_store_current_term(CacheNamespace::Real, &term)
+            .unwrap();
+        let pages = [
+            PageId::Dashboard,
+            PageId::ExamRegistration,
+            PageId::AdmitCard,
+            PageId::StudentDetail,
+            PageId::CourseRegistered,
+            PageId::OdRecords,
+            PageId::Placement,
+            PageId::Assignments,
+            PageId::Mentor,
+            PageId::Feedback,
+            PageId::GrievanceHistory,
+        ];
+        for page in &pages {
+            assert!(
+                super::cached_with_content(page, &core, "f", "").is_none(),
+                "{page:?}"
+            );
+            let err = block_on(super::fetch_with_content(
+                page.clone(),
+                core.clone(),
+                "f".into(),
+                String::new(),
+            ))
+            .unwrap_err();
+            assert_eq!(
+                err,
+                CoreError::Other {
+                    reason: "Your ERP sign-in expired. Sign in again to continue.".into(),
+                },
+                "{page:?}"
+            );
+        }
+
+        let lv = |label: &str, value: &str| LabelValue {
+            label: label.into(),
+            value: value.into(),
+        };
+        let generation = core
+            .erp_cache_reserve_generation(CacheNamespace::Real)
+            .unwrap();
+        let stamp = 1_700_000_060;
+        macro_rules! seed {
+            ($spec:expr, $query:expr, $payload:expr) => {
+                core.erp_cache_store(
+                    CacheNamespace::Real,
+                    &$spec,
+                    &$query,
+                    generation,
+                    stamp,
+                    &$payload,
+                )
+                .unwrap()
+            };
+        }
+        let term_query = Query::for_term(&term);
+        seed!(
+            DASHBOARD,
+            term_query,
+            DashboardData {
+                institute: vec![lv("Institute", "Mock Institute")],
+                attendance_overall_percent: None,
+                assignments_count: None,
+                announcements: Vec::new(),
+                notifications: Vec::new(),
+                today_timetable: Vec::new(),
+                class_timetable: Vec::new(),
+                attendance_by_subject: Vec::new(),
+                exam_timetable: Vec::new(),
+                placement: Vec::new(),
+                holidays: Vec::new(),
+                notices: Vec::new(),
+                fetched_at_unix: 1_700_000_000,
+            }
+        );
+        seed!(
+            EXAM_REGISTRATION,
+            term_query,
+            ExamRegistrationData {
+                semester: None,
+                session: None,
+                rows: vec![ExamRegistrationRow {
+                    course_code: Some("MOCK301".into()),
+                    course_name: None,
+                    semester: None,
+                    status: Some("REGISTERED".into()),
+                    extra: Vec::new(),
+                }],
+                fetched_at_unix: 1_700_000_000,
+            }
+        );
+        seed!(
+            ADMIT_CARD,
+            term_query,
+            AdmitCardData {
+                rows: vec![AdmitCardRow {
+                    course_code: Some("MOCK301".into()),
+                    course_name: None,
+                    exam_name: None,
+                    seat_no: None,
+                    extra: Vec::new(),
+                }],
+                download_available: false,
+                fetched_at_unix: 1_700_000_000,
+            }
+        );
+        seed!(
+            STUDENT_DETAIL,
+            Query::NONE,
+            StudentDetailData {
+                sections: vec![DetailSection {
+                    title: "Personal".into(),
+                    fields: vec![lv("City", "Mock City")],
+                }],
+                fetched_at_unix: 1_700_000_000,
+            }
+        );
+        seed!(
+            COURSE_REGISTERED,
+            term_query,
+            CourseRegisteredData {
+                session: None,
+                semester: None,
+                courses: vec![RegisteredCourse {
+                    course_code: "MOCK301".into(),
+                    course_name: "Mock DS".into(),
+                    credits: Some(4.0),
+                    is_audit: false,
+                    is_honor: false,
+                    is_backlog: false,
+                    course_type: None,
+                    session: None,
+                    semester: None,
+                    section: None,
+                    course_status: None,
+                    exam_type: None,
+                    registration_type: None,
+                }],
+                registration_slip_available: false,
+                fetched_at_unix: 1_700_000_000,
+            }
+        );
+        seed!(
+            OD_RECORDS,
+            term_query,
+            OdRecordsData {
+                records: vec![OdRecord {
+                    id: None,
+                    from_date: None,
+                    to_date: None,
+                    reason: None,
+                    status: Some("Pending".into()),
+                    extra: Vec::new(),
+                }],
+                fetched_at_unix: 1_700_000_000,
+            }
+        );
+        seed!(
+            PLACEMENT,
+            Query::NONE,
+            PlacementData {
+                drives: vec![PlacementDrive {
+                    company: "MockSoft".into(),
+                    date: None,
+                    salary: None,
+                    eligibility: None,
+                    degree_branch: None,
+                }],
+                fetched_at_unix: 1_700_000_000,
+            }
+        );
+        // An unshown count: the row serves, its count stays absent.
+        seed!(
+            ASSIGNMENTS,
+            term_query,
+            AssignmentsData {
+                count: None,
+                fetched_at_unix: 1_700_000_000,
+            }
+        );
+        seed!(
+            MENTOR,
+            Query::NONE,
+            MentorData {
+                mentor_name: Some("Mock Mentor".into()),
+                sections: vec![DetailSection {
+                    title: "Mentor-Mentee".into(),
+                    fields: vec![lv("Mentor Name", "Mock Mentor")],
+                }],
+                fetched_at_unix: 1_700_000_000,
+            }
+        );
+        seed!(
+            FEEDBACK,
+            term_query,
+            FeedbackData {
+                rows: vec![RecordRow::new(vec![lv("Status", "Submitted")])],
+                fetched_at_unix: 1_700_000_000,
+            }
+        );
+        seed!(
+            GRIEVANCE_HISTORY,
+            term_query,
+            GrievanceData {
+                history: vec![RecordRow::new(vec![lv("Status", "Pending")])],
+                fetched_at_unix: 1_700_000_000,
+            }
+        );
+
+        // Every row serves its envelope with the prepared count
+        // (assignments: absent count, never 0).
+        let expected_counts = [
+            (PageId::Dashboard, Some(1)),
+            (PageId::ExamRegistration, Some(1)),
+            (PageId::AdmitCard, Some(1)),
+            (PageId::StudentDetail, Some(1)),
+            (PageId::CourseRegistered, Some(1)),
+            (PageId::OdRecords, Some(1)),
+            (PageId::Placement, Some(1)),
+            (PageId::Assignments, None),
+            (PageId::Mentor, Some(1)),
+            (PageId::Feedback, Some(1)),
+            (PageId::GrievanceHistory, Some(1)),
+        ];
+        for (page, count) in &expected_counts {
+            let (data, _content) = super::cached_with_content(page, &core, "f", "")
+                .unwrap_or_else(|| panic!("seeded envelope for {page:?}"));
+            assert_eq!(data.updated_at, 1_700_000_060, "{page:?}");
+            assert_eq!(data.count, *count, "{page:?}");
+        }
+        // Content variants ride the rows unchanged.
+        let (_data, content) = super::cached_with_content(&PageId::Mentor, &core, "f", "").unwrap();
+        assert!(matches!(content, PageContent::Mentor { .. }));
+        let (_data, content) =
+            super::cached_with_content(&PageId::Assignments, &core, "f", "").unwrap();
+        let PageContent::Assignments { data } = content else {
+            panic!("assignments content variant");
+        };
+        assert_eq!(data.count, None);
+
+        // Wrong stored term: term-scoped envelopes are not served
+        // under it; the three global pages still are.
+        let other = TermKey::new("2026-27", "Sem 6").unwrap();
+        core.erp_store_current_term(CacheNamespace::Real, &other)
+            .unwrap();
+        for page in &pages {
+            let served = super::cached_with_content(page, &core, "f", "").is_some();
+            let global = matches!(
+                page,
+                PageId::StudentDetail | PageId::Placement | PageId::Mentor
+            );
+            assert_eq!(served, global, "{page:?}");
+        }
     }
 }

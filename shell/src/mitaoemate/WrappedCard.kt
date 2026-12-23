@@ -29,6 +29,7 @@ import mitaoemate.observability.Log
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.LocalNav
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.Route
 import mitaoemate.ui.formatDay
 import mitaoemate.ui.heroCookie
@@ -48,6 +49,7 @@ fun WrappedCard() {
     // arrivals, and the second must re-read too.
     val selected = SemesterChoice.selected
     val user = AppStore.view.account.username
+    val localUser = LocalUser.current
     val lastRun = Activity.latestFinished?.id
     // The report is paired with the account+semester it was read for. produceState keeps
     // the old value while a keyed re-read runs, so without the pair a semester (or account)
@@ -71,10 +73,11 @@ fun WrappedCard() {
     // Same gate as the Wrapped screen's badge (DemoDataLabel.kt): only the demo account
     // is labelled, so a real ERP account is never mislabelled once sync lands. This build
     // is demo-only, so the label shows; the card itself stays (Kunal's ship decision).
-    // Identity first, standing only when nobody is named: DEMO2026 named before its
-    // standing flips must still be labelled fictional, and a real username must never
-    // be labelled demo on a stale standing.
-    val demo = wrappedCardDemo(user, AppStore.view.account.demo)
+    // Guarded multi-identity, standing only when nobody is named: DEMO2026 named
+    // before its standing flips must still be labelled fictional, and any real
+    // identity (account or shell slice) must never be labelled demo on a stale
+    // standing.
+    val demo = wrappedCardDemo(user, AppStore.view.account.demo, localUser)
     val demoSuffix = if (demo) ", demo data, fictional" else ""
     val semesterName = wrappedSemesterName(r.semesterName)
     val open = { nav.push(Route.Screen(wrappedFeature.id)) }
@@ -135,16 +138,22 @@ private fun WrappedDemoLabel(modifier: Modifier = Modifier) {
 }
 
 /**
- * The card's demo gate, matching the Wrapped screen's badge exactly: identity first,
- * standing only when nobody is named. A blank username is nobody named, not a real
- * account — judging it as one suppressed the fictional label on the card while the
- * Wrapped screen (which trims) still showed it — and a padded DEMO2026 is still the
- * demo account. A real username is never labelled demo on a stale standing.
+ * The card's demo gate, matching the Wrapped screen's badge exactly: guarded
+ * multi-identity, standing only when nobody is named. DEMO2026 (trimmed, any
+ * case) in either slice — [user] from the account, [localUser] from the shell —
+ * is demo before its standing flips, but any real identity named anywhere wins
+ * over a stale Demo standing. A blank name in both slices is nobody named, not
+ * a real account — judging it as one suppressed the fictional label on the card
+ * while the Wrapped screen (which trims) still showed it.
  */
-internal fun wrappedCardDemo(user: String?, standingDemo: Boolean): Boolean {
-    val named = user?.trim()?.takeIf { it.isNotEmpty() }
-    return named?.equals("DEMO2026", ignoreCase = true) ?: standingDemo
+internal fun wrappedCardDemo(user: String?, standingDemo: Boolean, localUser: String? = null): Boolean {
+    val identities = listOf(user, localUser)
+        .mapNotNull { it?.trim()?.takeIf { name -> name.isNotEmpty() } }
+    return identities.none { !it.equals(DEMO_USERNAME, ignoreCase = true) } &&
+        (standingDemo || identities.any { it.equals(DEMO_USERNAME, ignoreCase = true) })
 }
+
+private const val DEMO_USERNAME = "DEMO2026"
 
 /**
  * Untrusted display text (an ERP semester name, the manifest version name) with its

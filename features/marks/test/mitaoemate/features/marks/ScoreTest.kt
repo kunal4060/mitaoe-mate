@@ -3,6 +3,7 @@ package mitaoemate.features.marks
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import mitaoemate.core.ScoreBand
 
 class ScoreTest {
     @Test
@@ -83,5 +84,82 @@ class ScoreTest {
         val zeroMax = MarksComponentRecord("Quiz 1", obtained = 5f, max = 0f, isDeclared = true)
         assertNull(zeroMax.percent)
         assertNull(zeroMax.validMax)
+    }
+
+    @Test
+    fun undeclaredComponentWithFiguresHasNoPercent() {
+        // Figures on an undeclared component are not a declared
+        // result: no percent chip/bar/TalkBack percent may be
+        // derived from them, and the label stays "Not declared".
+        val component = MarksComponentRecord("Quiz 1", obtained = 18f, max = 20f, isDeclared = false)
+        assertNull(component.percent)
+        assertEquals("Not declared", component.scoreLabel)
+        assertEquals(ScoreBand.NOT_POSTED, component.displayBand)
+    }
+
+    // Printed obtained fallback: the tab prints an obtained figure
+    // before the detail popup joins any components, and with no
+    // components the bridge resolves no total — the figure must
+    // still render, figure-only, with no percent/max invented.
+
+    private fun course(
+        obtained: Float? = null,
+        components: List<MarksComponentRecord> = emptyList(),
+        obtainedTotal: Float? = null,
+        percentOfDeclaredMax: Float? = null,
+    ) = MarksCourseRecord(
+        courseCode = "CS101",
+        courseName = "Data Structures",
+        obtained = obtained,
+        components = components,
+        obtainedTotal = obtainedTotal,
+        declaredCount = components.count { it.isDeclared }.toUInt(),
+        componentCount = components.size.toUInt(),
+        percentOfDeclaredMax = percentOfDeclaredMax,
+    )
+
+    @Test
+    fun printedObtainedFallsBackFigureOnlyWhenComponentsEmpty() {
+        val course = course(obtained = 24f)
+        assertEquals(24f, course.obtainedFallback)
+        assertEquals(24f, course.displayObtained)
+        assertNull(course.displayPercent)
+        assertEquals(ScoreBand.NOT_POSTED, course.displayBand)
+    }
+
+    @Test
+    fun fallbackWithholdsPercentEvenIfRecordCarriesOne() {
+        // No components joined means no declared maximum for a
+        // percent to be of, whatever the record carries.
+        val course = course(obtained = 24f, percentOfDeclaredMax = 80f)
+        assertEquals(24f, course.displayObtained)
+        assertNull(course.displayPercent)
+        assertEquals(ScoreBand.NOT_POSTED, course.displayBand)
+    }
+
+    @Test
+    fun bridgeTotalWinsOverPrintedObtained() {
+        val course = course(obtained = 24f, obtainedTotal = 32f, percentOfDeclaredMax = 80f)
+        assertNull(course.obtainedFallback)
+        assertEquals(32f, course.displayObtained)
+        assertEquals(80f, course.displayPercent)
+    }
+
+    @Test
+    fun noFallbackOnceComponentsAreJoined() {
+        // Components present but nothing declared: the rows say
+        // "Not declared", and the printed figure is not shown
+        // alongside them as if it were their total.
+        val undeclared = MarksComponentRecord("Quiz 1", obtained = null, max = null, isDeclared = false)
+        val course = course(obtained = 24f, components = listOf(undeclared))
+        assertNull(course.obtainedFallback)
+        assertNull(course.displayObtained)
+    }
+
+    @Test
+    fun absentOrNonFinitePrintedObtainedHasNoFallback() {
+        assertNull(course().displayObtained)
+        assertNull(course(obtained = Float.NaN).displayObtained)
+        assertNull(course(obtained = Float.POSITIVE_INFINITY).displayObtained)
     }
 }

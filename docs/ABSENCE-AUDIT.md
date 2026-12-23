@@ -1,5 +1,19 @@
 # MITAOE Mate — Absence audit (PLAN §9 package C)
 
+> **Current truth (23 Dec 2026):** real ERP login is enabled
+> (`REAL_ERP_LOGIN_ENABLED = true`) with **manual captcha only**;
+> auto-captcha is uncalibrated/off; real-ERP wiring is in progress on the
+> `wiring-real-erp` branch (fetch / sweep / term discovery / owner stamp
+> wired locally, push pending); demo stays separate and labelled;
+> **payment never, fees read-only**. Demo-only / hard-disabled wording
+> below is the dated audit state, not current truth.
+> **SDK levels (23 Dec 2026):** `app/module.yaml` pins `minSdk: 28`,
+> `targetSdk: 37` and `compileSdk` 37.1 (`apiLevel: 37` +
+> `minorApiLevel: 1`) explicitly — the "targetSdk unset" findings below
+> (§4, verdict table, §7) are the dated 22 Dec audit state, superseded.
+> **D1 (23 Dec 2026): settled leave-as-is** (Kunal, 01:25 IST) — every
+> "D1 delete-vs-freeze pending" line below is dated history, not a call owed.
+
 Read-only audit, 22 Dec 2026. Scope: PLAN.md §9 package C (`docs/PLAN.md:1020`),
 the permissions absence list (`docs/PLAN.md:1083-1095`) and the never-carry-over
 list (`docs/PLAN.md:887-897`). **No code was deleted or changed for this audit;
@@ -193,10 +207,13 @@ payment in app or MCP** (PLAN §4d). Current code honours it — see §6.
 ## 4. Permissions audit
 
 One manifest in the tree: `app/src/AndroidManifest.xml`. It declares
-**9 held `<uses-permission>` entries + 1 `tools:node="remove"` entry**.
+**8 held `<uses-permission>` entries + 1 `tools:node="remove"` entry**
+(9 + 1 at audit time; `WRITE_EXTERNAL_STORAGE` was dropped 23 Dec 2026 —
+see its row below — and the table's manifest line refs predate that
+five-line shift).
 `WAKE_LOCK` is not declared in source but is merged in by WorkManager
-(manifest comment `:32-33`; dependency `androidx.work:work-runtime:2.12.0`,
-`app/module.yaml:27`) — so the merged manifest holds **10** permissions.
+(manifest comment `:26-28`; dependency `androidx.work:work-runtime:2.12.0`,
+`app/module.yaml:27`) — so the merged manifest holds **9** permissions.
 No merged manifest exists in `build/` to verify against; the merged set should
 be confirmed from the first release APK/AAB (`aapt2 dump permissions`) before
 any Play declaration. The two `android:permission="…BIND_…"` attributes
@@ -210,7 +227,7 @@ PLAN's MVP line: "`INTERNET` is the one permission the MVP does need"
 |---|---|---|---|---|
 | `INTERNET` | `:3` | ERP/public fetches — the app's purpose | **Yes** | **Keep.** The one MVP permission. |
 | `ACCESS_NETWORK_STATE` | `:8` | `ConnectivityManager.activeNetwork`/`getNetworkCapabilities` (`core/src@android/mitaoemate/host/AndroidSystemPort.kt:47-49`), default-proxy read (`AndroidHttp.kt:109`), Developer HttpEngine (`AndroidHttpEngine.kt:57-64`, developer-only) | No, per PLAN | **Remove with code change, or keep with written justification.** Manifest comment (`:4-7`) warns `connectivity()` throws `SecurityException` unwrapped without it — so this is not a manifest-only deletion: the connectivity check must be dropped or guarded in the clean core, and HttpEngine is developer-only. If the clean core keeps a validated-internet check, keeping this normal (non-dangerous) permission is defensible, but it is then a stated deviation from PLAN's INTERNET-only line. |
-| `WRITE_EXTERNAL_STORAGE` (`maxSdkVersion=28`) | `:13` | Public Downloads folder on API 28 only; never requested at runtime; fallback to app-external Downloads (`core/src@android/mitaoemate/data/Downloads.android.kt:227,578`) | No | **Remove.** `minSdk` is 28 (`app/module.yaml:35`), so this covers exactly one API level, is never requested (works only if the student grants Storage manually in Settings), and a fallback already exists. Manifest comment (`:9-12`) itself calls request-vs-drop undecided; audit recommendation is drop. |
+| `WRITE_EXTERNAL_STORAGE` (`maxSdkVersion=28`) | `:13` | Public Downloads folder on API 28 only; never requested at runtime; fallback to app-external Downloads (`core/src@android/mitaoemate/data/Downloads.android.kt:227,578`) | No | **Remove.** `minSdk` is 28 (`app/module.yaml:35`), so this covers exactly one API level, is never requested (works only if the student grants Storage manually in Settings), and a fallback already exists. Manifest comment (`:9-12`) itself calls request-vs-drop undecided; audit recommendation is drop. **Done 23 Dec 2026:** declaration and comment removed; API 28 default folder is the app's own external Downloads (internal fallback), `list()` no longer permission-gated, public root dropped from the download/managed roots. |
 | `POST_NOTIFICATIONS` | `:18` | Live updates (`app/src/mitaoemate/LiveUpdates.kt:87`), legacy change notifications (`BackgroundSync.kt:231`), runtime request in Settings (`features/settings/src@android/…/SettingsAndroid.kt:43`) | No | **Remove for MVP, re-add with the feature.** Both consumers are post-v1/gated (PLAN E21–E23: inbox/widgets/background sync) and default off (`core/src/mitaoemate/data/AppStore.kt:364-366`); the background worker skips unconditionally (`BackgroundSync.kt:58,382-390`). |
 | `POST_PROMOTED_NOTIFICATIONS` | `:20` | Android 16+ promoted ongoing ("live update") notifications (`LiveUpdates.kt:81-87`, `supported()` = SDK ≥ 36) | No | **Remove for MVP.** Sole consumer is the same gated live-updates feature. |
 | `RECEIVE_BOOT_COMPLETED` | `:25` | `LiveUpdateReceiver` re-arms live-update/class-mode alarms after reboot (`app/src/AndroidManifest.xml:165-172`) | No | **Remove for MVP — with a caveat.** WorkManager merges this same permission (manifest comment `:21-24`), so deleting the declaration alone changes nothing in the merged manifest until WorkManager goes; then boot re-arming must be re-declared deliberately if live updates return. Verify in merged manifest. |
@@ -223,8 +240,9 @@ PLAN's MVP line: "`INTERNET` is the one permission the MVP does need"
 Net MVP target if recommendations are taken: **`INTERNET` only**
 (+ optionally `ACCESS_NETWORK_STATE` if the connectivity check survives the
 clean core, as a written deviation). Every removal above is coupled to
-removing/gating its consumer feature in Phase B — none is a safe
-manifest-only edit today except `WRITE_EXTERNAL_STORAGE`.
+removing/gating its consumer feature in Phase B — none was a safe
+manifest-only edit except `WRITE_EXTERNAL_STORAGE`, removed 23 Dec 2026
+with its API 28 fallback ungated (see its row above).
 
 **targetSdk: unset — flagged, not decided.** `app/module.yaml:31-37` sets
 `applicationId`, `minSdk: 28` and `compileSdk` (37.1) but no `targetSdk`;
@@ -235,12 +253,20 @@ data-extraction rules only bite at targetSdk ≥ 31, and Play enforces a recent
 target API (PLAN §9 release checklist, `docs/PLAN.md:1098-1103`, package L).
 The value is a release-engineering decision for Kunal/package L.
 
+**Current truth (23 Dec 2026), superseding the dated finding above:**
+`app/module.yaml` now pins all three levels explicitly — `minSdk: 28`
+(:37), `targetSdk: 37` (:41, what APK #78 shipped) and `compileSdk`
+37.1 (`apiLevel: 37` + `minorApiLevel: 1`, :44-46) — so no toolchain
+default is relied on, and at targetSdk 37 (≥ 31) the Android 12+
+data-extraction rules in `app/res/xml/data_extraction_rules.xml` do
+apply. The paragraph above stands as the 22 Dec audit record.
+
 ## 5. Legacy ERP / server / remote / OTP / Gmail inventory (Phase B excision candidates)
 
 Nothing below was deleted. D1 (delete vs freeze-as-reference for the 8 server
 crates) is **Kunal's decision** (PLAN §2c); this section is inventory +
 recommendation only. Recommendation, aligning with PLAN: **delete** — upstream
-MITAOE Mate remains readable in its own repo for inspiration, and every frozen
+Vitap Mate remains readable in its own repo for inspiration, and every frozen
 crate still costs CI time today (`.github/workflows/rust-check.yml:64,66`
 clippy/test `--workspace`, plus the dedicated `remote-server` job
 `rust-check.yml:146-186`).

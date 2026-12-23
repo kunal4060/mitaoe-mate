@@ -256,6 +256,20 @@ private fun neonNightDark(pureBlack: Boolean): ColorScheme {
         surfaceContainer = mid,
         surfaceContainerHigh = high,
         surfaceContainerHighest = highest,
+        // Fixed roles are identical in light, dark and pure-black (M3 definition):
+        // light accent tones, dark on-Fixed text, variant readable on FixedDim.
+        primaryFixed = Color(0xFFC9EAFC),
+        primaryFixedDim = Color(0xFF8FD8F8),
+        onPrimaryFixed = Color(0xFF002F4D),
+        onPrimaryFixedVariant = Color(0xFF005A94),
+        secondaryFixed = Color(0xFFFFF3B0),
+        secondaryFixedDim = Color(0xFFFFE680),
+        onSecondaryFixed = Color(0xFF2B2400),
+        onSecondaryFixedVariant = Color(0xFF6B4E00),
+        tertiaryFixed = Color(0xFFFFD9E6),
+        tertiaryFixedDim = Color(0xFFFFB3CD),
+        onTertiaryFixed = Color(0xFF5C0026),
+        onTertiaryFixedVariant = Color(0xFFA30E48),
     )
 }
 
@@ -296,6 +310,18 @@ private fun daylightChrome(): ColorScheme = lightColorScheme(
     surfaceContainer = Color(0xFFEAF2FA),
     surfaceContainerHigh = Color(0xFFDEE9F4),
     surfaceContainerHighest = Color(0xFFD2E0EE),
+    primaryFixed = Color(0xFFC9EAFC),
+    primaryFixedDim = Color(0xFF8FD8F8),
+    onPrimaryFixed = Color(0xFF002F4D),
+    onPrimaryFixedVariant = Color(0xFF005A94),
+    secondaryFixed = Color(0xFFFFF3B0),
+    secondaryFixedDim = Color(0xFFFFE680),
+    onSecondaryFixed = Color(0xFF2B2400),
+    onSecondaryFixedVariant = Color(0xFF6B4E00),
+    tertiaryFixed = Color(0xFFFFD9E6),
+    tertiaryFixedDim = Color(0xFFFFB3CD),
+    onTertiaryFixed = Color(0xFF5C0026),
+    onTertiaryFixedVariant = Color(0xFFA30E48),
 )
 
 // endregion

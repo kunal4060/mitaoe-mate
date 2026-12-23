@@ -8,6 +8,17 @@ apply:
 
 dependencies:
   - //design
+  # Imported directly in this theme (androidx.compose.animation[.core].*,
+  # androidx.compose.ui.*, androidx.compose.runtime.* and
+  # kotlinx.coroutines.{delay,launch}); previously reached only transitively
+  # through design's exported foundation/material3/core, so a Compose or
+  # core bump reshaping those could break this theme alone. Catalog entries
+  # take Compose 1.13.0-rc01 from the template; coroutines matches core's
+  # 1.11.0.
+  - $compose.animation
+  - $compose.ui
+  - $compose.runtime
+  - org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0
 
 settings:
   android:

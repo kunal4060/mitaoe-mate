@@ -16,20 +16,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
-import mitaoemate.data.AppStore
-import mitaoemate.data.demo
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Space
 
 /**
  * Mock-honesty label (docs/PLAN.md section 3c: demo mode is labelled on every screen).
- * Shown only for the demo account, whose pages are the fictional sample bundle, so a
- * real ERP account is never mislabelled once sync lands. Features cannot depend on
- * each other, so each feature carries its own copy of this label.
+ * The caller decides: [AttendanceScreen]'s `demo` flag is the identity-first judgement
+ * from `attendanceDataSource` (guarded multi-identity — DEMO2026 in either the account
+ * or the shell's LocalUser slice is demo whatever the standing, any real identity in
+ * either slice wins over a stale Demo standing, and standing decides only when nobody
+ * is named), so this label carries no second gate
+ * of its own — a standing-only check here left the identity-only demo account (named
+ * before its standing flips) showing fictional figures unlabelled, and would have
+ * labelled a real account on stale standing. Features cannot depend on each other, so
+ * each feature carries its own copy of this label.
  */
 @Composable
 internal fun DemoDataLabel(modifier: Modifier = Modifier) {
-    if (!AppStore.view.account.demo) return
     val tone = AppTheme.tones.warning
     Row(
         modifier.fillMaxWidth().background(tone.subtle, MaterialTheme.shapes.medium)
@@ -39,7 +42,7 @@ internal fun DemoDataLabel(modifier: Modifier = Modifier) {
     ) {
         Icon(Lucide.Info, null, Modifier.size(18.dp), tint = tone.onSubtle)
         Text(
-            "Demo data — not your ERP data. ERP sync isn't wired yet, so these attendance figures are fictional.",
+            "Demo data — not your ERP data. These attendance figures are fictional sample data.",
             style = MaterialTheme.typography.bodySmall,
             color = tone.onSubtle,
         )

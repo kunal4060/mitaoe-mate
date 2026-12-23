@@ -16,9 +16,25 @@ class CalendarPageTest {
     @Test
     fun demoStandingAndDemoIdentityGetTheDemoBundle() {
         assertEquals(CalendarDataSource.DemoBundle, calendarDataSource(demoStanding = true, username = "DEMO2026"))
-        // Identity named before the standing flips, padded or not.
+        // Identity named before the standing flips, padded or not,
+        // in either slice. DemoDataLabel is unconditional and the
+        // caller gates it on this judgement (isDemo), so a padded
+        // demo identity gets the fictional bundle and its label
+        // together, never one without the other.
         assertEquals(CalendarDataSource.DemoBundle, calendarDataSource(demoStanding = false, username = "DEMO2026"))
         assertEquals(CalendarDataSource.DemoBundle, calendarDataSource(demoStanding = false, username = " demo2026 "))
+        assertEquals(
+            CalendarDataSource.DemoBundle,
+            calendarDataSource(demoStanding = false, username = null, localUser = " demo2026 "),
+        )
+        assertEquals(
+            CalendarDataSource.DemoBundle,
+            calendarDataSource(demoStanding = false, username = "DEMO2026", localUser = "  "),
+        )
+        assertEquals(
+            CalendarDataSource.DemoBundle,
+            calendarDataSource(demoStanding = false, username = "  ", localUser = "DEMO2026"),
+        )
     }
 
     @Test
@@ -27,6 +43,58 @@ class CalendarPageTest {
         assertEquals(CalendarDataSource.Bridge, calendarDataSource(demoStanding = false, username = null))
         assertEquals(CalendarDataSource.Bridge, calendarDataSource(demoStanding = false, username = ""))
         assertEquals(CalendarDataSource.Bridge, calendarDataSource(demoStanding = false, username = "DEMO2027"))
+        // Identity first: a real username is never demo on a stale
+        // Demo standing (the shell's judging) — the fictional bundle
+        // must not replace a real account's bridge calendar.
+        assertEquals(CalendarDataSource.Bridge, calendarDataSource(demoStanding = true, username = "student1"))
+        assertEquals(CalendarDataSource.Bridge, calendarDataSource(demoStanding = true, username = " student1 "))
+        assertEquals(CalendarDataSource.Bridge, calendarDataSource(demoStanding = true, username = "DEMO2027"))
+        // Guarded multi-identity: a real identity in either slice
+        // wins — a real LocalUser beats a stale Demo standing and
+        // a DEMO2026 account username, and a real account username
+        // beats a DEMO2026 LocalUser.
+        assertEquals(
+            CalendarDataSource.Bridge,
+            calendarDataSource(demoStanding = true, username = "DEMO2026", localUser = "student1"),
+        )
+        assertEquals(
+            CalendarDataSource.Bridge,
+            calendarDataSource(demoStanding = true, username = null, localUser = " student1 "),
+        )
+        assertEquals(
+            CalendarDataSource.Bridge,
+            calendarDataSource(demoStanding = false, username = "DEMO2026", localUser = "student1"),
+        )
+        assertEquals(
+            CalendarDataSource.Bridge,
+            calendarDataSource(demoStanding = true, username = "student1", localUser = "DEMO2026"),
+        )
+        assertEquals(
+            CalendarDataSource.Bridge,
+            calendarDataSource(demoStanding = false, username = null, localUser = "DEMO2027"),
+        )
+    }
+
+    @Test
+    fun standingDecidesOnlyWhenNobodyIsNamed() {
+        // Null/blank is transition noise, not a real account: the
+        // Demo standing still gets its labelled bundle.
+        assertEquals(CalendarDataSource.DemoBundle, calendarDataSource(demoStanding = true, username = null))
+        assertEquals(CalendarDataSource.DemoBundle, calendarDataSource(demoStanding = true, username = ""))
+        assertEquals(CalendarDataSource.DemoBundle, calendarDataSource(demoStanding = true, username = "  "))
+        assertEquals(
+            CalendarDataSource.DemoBundle,
+            calendarDataSource(demoStanding = true, username = "  ", localUser = null),
+        )
+        assertEquals(
+            CalendarDataSource.DemoBundle,
+            calendarDataSource(demoStanding = true, username = null, localUser = "  "),
+        )
+        // Signed out in both slices is Bridge, never demo.
+        assertEquals(
+            CalendarDataSource.Bridge,
+            calendarDataSource(demoStanding = false, username = "  ", localUser = null),
+        )
     }
 
     @Test

@@ -2,7 +2,6 @@ package mitaoemate.features.settings
 
 import androidx.compose.foundation.background
 import mitaoemate.data.AppStore
-import mitaoemate.data.demo
 import mitaoemate.data.rejected
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -24,6 +23,7 @@ import mitaoemate.ui.AvatarMenu
 import mitaoemate.ui.avatarInitial
 import mitaoemate.ui.CameraBadge
 import mitaoemate.ui.heroCookie
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.StatusChip
 import mitaoemate.ui.shortSemesterName
 import mitaoemate.ui.tappable
@@ -51,10 +51,19 @@ fun ProfileHeader(user: String?, name: String?, erpPhoto: String?, registrationN
     // standing flips to Demo, and standing alone labelled the sample
     // account "Signed in". A real identity alongside a stale demo one is
     // not demo.
-    val identities = listOf(displayUser, accountUser)
-    val demo = AppStore.view.account.demo ||
-        (identities.any { it.equals("DEMO2026", ignoreCase = true) } &&
-            identities.none { it != null && !it.equals("DEMO2026", ignoreCase = true) })
+    // Shared judgement (AccountIdentity.kt): a real identity wins over a
+    // stale Demo standing too — standing alone here labelled a real
+    // account "Demo account" while AccountScreen called it signed in.
+    // LocalUser.current judges too, as on every other Settings surface
+    // (account row, sign-out, host rows, sync/semester hints): omitting
+    // the live shell identity left this chip saying "Demo account" over
+    // a real signed-in student while the rest of Settings judged live.
+    // It judges only — displayUser/accountUser (and the PRN paired with
+    // them below) stay the saved/displayed identity, never swapped for
+    // the shell's mid-transition name. The shared judgement guards the
+    // multi-identity set: blank/padded identities judge nothing and any
+    // real identity wins over a stale demo one.
+    val demo = isDemoAccount(displayUser, accountUser, LocalUser.current)
     val rejected = !demo && AppStore.view.account.rejected
     val number = cleanProfileText(registrationNumber)
         ?.takeIf { !it.equals(displayUser, ignoreCase = true) }

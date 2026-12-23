@@ -1,5 +1,30 @@
 # Branding audit — Phase D prep (read-only)
 
+> **Status update (23 Dec 2026) — read this first.** The audit body below is
+> a **22 Dec 2026 snapshot**; where it conflicts with this banner, the banner
+> wins and the body is preserved as dated evidence, not current state.
+>
+> - **In-app credit: fixed in source.** `shell/src/mitaoemate/UpdatesScreen.kt`
+>   now credits Vitap Mate by itsAster0 and contributors (MIT licensed),
+>   with footer "based on" wording ("Architecture and design based on
+>   Vitap Mate by itsAster0 and contributors (MIT licensed).") —
+>   superseding the rename-corrupted credit quoted in §1/§6. Verification
+>   in the built APK is still owed (checklist a5).
+> - **Licences screen: exists in source.** `UpdatesScreen.kt` carries an
+>   expandable open-source licences list in Credits, including a
+>   "Vitap Mate — MIT License" entry — superseding
+>   "Licences screen: absent" in the verdict table and §6.
+> - **`LICENSE.txt` packaging exclusions: removed in source.**
+>   `app/module.yaml` `resourcePackaging.excludes` no longer strips
+>   `META-INF/**/LICENSE.txt`, `META-INF/AL2.0` or `META-INF/LGPL2.1`
+>   (a comment there records they are deliberately not excluded).
+>   Verification in the built APK — green build + APK inspection that
+>   the licence texts are present (checklist a4/a5) — is still pending.
+> - **Upstream licence holder: verified, `LICENSE` restored.** The root
+>   `LICENSE` again carries the verified upstream copyright line
+>   alongside the MITAOE Mate lines — superseding the rename-suspect
+>   holder line and pending-verification warning in §6.
+
 Audited 22 Dec 2026 against `docs/PLAN.md` package **D** (`docs/PLAN.md:1021`):
 "Font swap + branding + licences (§7): Inter/Roboto Flex + licence + metrics
 pass, one icon variant, splash/shortcuts/strings, licences screen +
@@ -61,8 +86,10 @@ metrics, the one-variant icon cut, and the licences work.
   the name (see checklist b). Total "MITAOE Mate" hits excl. `rust/`: **139**
   (docs 34, features 41, app 33, design 8, shell 6, core 5, widgets 3,
   scripts 6, README 2, LICENSE 1).
-- **The one intentional Mitaoe mention in UI is the MIT credit** — correct and
-  must stay: `shell/src/mitaoemate/UpdatesScreen.kt:342` ("Design inspired by
+- **The one intentional upstream mention in UI is the MIT credit** — but as
+  quoted below it is **rename-corrupted** (upstream is Vitap Mate, not
+  MITAOE Mate; code fix owed, out of this audit's scope). Dated quote
+  preserved as evidence of the source string at audit time: `shell/src/mitaoemate/UpdatesScreen.kt:342` ("Design inspired by
   MITAOE Mate by itsAster0 and contributors (MIT licensed). MITAOE Mate is
   unofficial…"). PLAN §7 asks to verify this credit **in the built APK**, not
   just in source — still owed (checklist a).
@@ -93,7 +120,7 @@ Almost all of that is docs (mitaoe 118/129, mascot 20/22) or internal naming,
 - **Settings copy is rewritten at the render boundary** because the Rust
   settings rows still carry legacy copy:
   `features/settings/src/mitaoemate/features/settings/SettingsScreen.kt:462-471`
-  (`erpCopy()`: ERP→ERP, MITAOE→MITAOE, Backup/Backup→MITAOE Mate), plus
+  (`erpCopy()`: VTOP→ERP, VIT-AP→MITAOE, Vitap Mate→MITAOE Mate), plus
   mess/outing/server row rewrites at `:477-530`. Wrapped does the same for
   one regex: `features/wrapped/src/mitaoemate/features/wrapped/Slides.kt:475`.
   These shims can only be deleted once the Rust rows themselves are renamed —
@@ -250,12 +277,15 @@ Almost all of that is docs (mitaoe 118/129, mascot 20/22) or internal naming,
 
 ## 6. Licences (Phase D's third leg)
 
-- **Root `LICENSE` correct:** MIT with both lines — upstream
+- **Root `LICENSE` — upstream holder PENDING VERIFICATION (corrected
+  23 Dec 2026; audit originally called this "correct"):** MIT text with
   `Copyright (c) 2026 mitaoemate contributors` and
-  `Copyright (c) 2026 Kunal Ugale (MITAOE Mate)` (`LICENSE:3-4`).
+  `Copyright (c) 2026 Kunal Ugale (MITAOE Mate)` (`LICENSE:3-4`). The first
+  line is rename-suspect — upstream is Vitap Mate by itsAster0 — so it must
+  not be quoted as the upstream notice until verified verbatim against
+  upstream; do not invent a replacement holder line.
 - **Licences screen: absent.** About (`shell/src/mitaoemate/UpdatesScreen.kt:56`,
-  credits item `:74`, `Credits()` `:338-353`) has the one-line MITAOE Mate
-  credit + unofficial disclaimer + source link, but no licence texts, no
+  credits item `:74`, `Credits()` `:338-353`) has the one-line Vitap Mate credit (rename-corrupted in source, see §1) + unofficial disclaimer + source link, but no licence texts, no
   Lucide ISC credit, no dependency list. PLAN F17 (`docs/PLAN.md:845`)
   requires the screen covering MIT (upstream + this project), Lucide (ISC),
   the swapped font's licence, and every bundled dependency.
@@ -307,7 +337,7 @@ Almost all of that is docs (mitaoe 118/129, mascot 20/22) or internal naming,
    from the same geometry, so preview PNG/SVG/vectors cannot drift
    (already flagged in `docs/COORDINATION.md`).
 3. Build the licences screen content for what is already decided: MIT
-   (both copyright lines), Lucide ISC, and the 22 dependency coordinates'
+   (upstream holder line only after verification against upstream — pending), Lucide ISC, and the 22 dependency coordinates'
    licences collected from the actual artifacts; wire it from About
    (`UpdatesScreen.kt:74` credits item). Leave a slot for the font licence.
 4. Remove the `META-INF/**/LICENSE.txt` / `AL2.0` / `LGPL2.1` exclusions in
@@ -346,15 +376,15 @@ Almost all of that is docs (mitaoe 118/129, mascot 20/22) or internal naming,
 4. **Themes ship/cut** (6 packs under `themes/` + Theme Studio) and
    **Wrapped ship/cut** (`features/wrapped/`) — both present, both
    undecided; Phase D must not assume either.
-5. **D1 legacy delete-vs-freeze** — the `erpCopy()` shims
+5. **D1 legacy — SETTLED leave-as-is (Kunal, 23 Dec 2026 01:25 IST), not a pending decision** — the `erpCopy()` shims
    (`SettingsScreen.kt:467-471`, `Slides.kt:475`), `features/erp` module
    naming, `erpCompact`/`erpDesktop` keys and `erp_cookies.v1` can only
    be cleaned up when the Rust rows/modules are renamed or deleted under
-   D1. Not Phase D work; do not rename blind (persisted keys, testTags,
+   settled D1. Not Phase D work; do not rename blind (persisted keys, testTags,
    deep links).
-6. **targetSdk** (unstated in `app/module.yaml` — only `minSdk: 28`,
-   compileSdk 37.1) and **backup scope** (`settings.json` contents riding
-   to cloud backup) — pending decisions adjacent to Phase D; flagged here
-   only, per instructions.
+6. **targetSdk — SETTLED, pinned 37** (`app/module.yaml:41`, minSdk 28,
+   compileSdk 37.1; audit-time "unstated" finding superseded). **Backup
+   scope** (`settings.json` contents riding to cloud backup) remains a
+   pending decision adjacent to Phase D; flagged here only.
 7. Final icon designer pass (optional per `docs/BRANDING.md`) — only if
    Kunal wants one; current badge is shippable pending device checks.

@@ -47,7 +47,7 @@ use crate::improvement_exam::{
 use crate::login::{
     LoginForm, LoginOutcome, classify_login_response, discover_login_form, page_has_login_form,
 };
-use crate::menu::{MenuMap, discover_anchors, resolve_anchor};
+use crate::menu::{MenuMap, discover_anchors, discover_row_href, resolve_anchor};
 use crate::od_apply::{
     OdApplyError, OdApplyForm, OdApplyOutcome, OdFormSchema, OdGateOutcome, OdGateRefusal,
     OdSubmission, OdSubmitGate, OdUnknownReason, classify_od_apply_response,
@@ -611,6 +611,22 @@ impl<T: Transport> ErpClient<T> {
         self.state = SessionState::Active;
     }
 
+    /// Refresh the menu map from a fetched page *only* when the
+    /// page actually carries the menu (at least two known menu
+    /// items). Raw anchor count is not the signal: a tab page's
+    /// course-code row links would otherwise replace the real
+    /// menu with course codes and kill every later label
+    /// resolution in the sitting. Returns whether it refreshed.
+    fn refresh_menu_if_carried(&mut self, html: &str, page_url: &str) -> bool {
+        let discovered = MenuMap::discover(html, page_url, &self.config.origin);
+        if discovered.menu_item_label_count() >= 2 {
+            self.menu = discovered;
+            true
+        } else {
+            false
+        }
+    }
+
     // ---- login dance --------------------------------------------
 
     /// Fetch the login page (+ captcha image) and present a
@@ -981,21 +997,76 @@ impl<T: Transport> ErpClient<T> {
 
     // ---- page fetch ---------------------------------------------
 
+    /// Resolve a Student Complete Detail tab label to this
+    /// session's href: menu → Student Complete Detail page → tab
+    /// anchor on it. The tab href is session-scoped (in-memory
+    /// only, never logged).
+    async fn resolve_tab_href(
+        &mut self,
+        page: &str,
+        tab_label: &str,
+        now_unix: u64,
+    ) -> Result<String, ClientError> {
+        let parent_href = self
+            .menu
+            .resolve("Academic", "Student Related", "Student Complete Detail")?
+            .to_string();
+        let (parent_response, parent_url) = self.get_following(&parent_href, now_unix).await?;
+        let parent_html = Self::body_text(&parent_response, page)?;
+        self.check_expiry(parent_response.status, &parent_html)?;
+        self.refresh_menu_if_carried(&parent_html, &parent_url);
+        let anchors = discover_anchors(&parent_html, &parent_url, &self.config.origin);
+        Ok(resolve_anchor(&anchors, "Academic", tab_label)?
+            .href
+            .clone())
+    }
+
+    /// Fetch a Student Complete Detail tab page itself (popup row
+    /// discovery reads the parent table). Same label route as
+    /// [`Self::resolve_tab_href`], then a plain GET of the tab
+    /// href — the read navigation the portal tab itself performs.
+    async fn fetch_tab_page(
+        &mut self,
+        page: &str,
+        tab_label: &str,
+        now_unix: u64,
+    ) -> Result<(String, String), ClientError> {
+        let tab_href = self.resolve_tab_href(page, tab_label, now_unix).await?;
+        let (response, page_url) = self.get_following(&tab_href, now_unix).await?;
+        if (500..600).contains(&response.status) {
+            return Err(ClientError::Erp(ErpError::ErpServerError(format!(
+                "ERP answered HTTP {} for page {page}",
+                response.status
+            ))));
+        }
+        let html = Self::body_text(&response, page)?;
+        self.check_expiry(response.status, &html)?;
+        self.refresh_menu_if_carried(&html, &page_url);
+        Ok((html, page_url))
+    }
+
     /// Fetch and parse one `PageSpec` page through the session.
     ///
     /// Navigation by label: menu pages resolve through the
     /// session menu map; tab pages fetch Student Complete Detail
     /// and resolve the tab anchor on it; dashboard pages read the
-    /// landing page; popup pages need the caller-discovered row
-    /// href in `query.discovered_href` (row discovery belongs to
-    /// the parent page's parser). A disabled spec (hostel fees,
+    /// landing page; popup pages discover the course-code row
+    /// link on the parent tab page (Attendance Details /
+    /// Internal Marks — the verified link cells), unless the
+    /// caller already discovered it into
+    /// `query.discovered_href`. A disabled spec (hostel fees,
     /// payment-routed) refuses before any request.
     ///
     /// Request building: the spec's builder runs first; while
-    /// builders are `ReconPending`, menu/tab/dashboard pages fall
-    /// back to a plain GET of the discovered href — the same read
-    /// navigation the portal menu itself performs. Popup pages do
-    /// not fall back (their mechanics are genuinely unknown).
+    /// menu/tab/dashboard builders are `ReconPending`, those pages
+    /// fall back to a plain GET of the discovered href — the same
+    /// read navigation the portal menu itself performs. Popup
+    /// pages never fall back blindly: their builder GETs only a
+    /// discovered *navigable* row href, and a
+    /// `javascript:__doPostBack` / `#` row link refuses as
+    /// `ReconPending` (postback mechanics uncaptured) before the
+    /// popup request is sent. Discovered hrefs stay in memory:
+    /// never persisted, never logged, never in an error.
     pub async fn fetch_page<P>(
         &mut self,
         spec: &'static PageSpec<P>,
@@ -1019,24 +1090,38 @@ impl<T: Transport> ErpClient<T> {
 
         // Resolve this session's href for the page.
         let href: String = if let Some(parent) = nav.popup_of {
-            query.discovered_href.map(str::to_string).ok_or_else(|| {
-                ClientError::Erp(ErpError::InvalidArgument(format!(
-                    "page {} is a popup of {parent}; caller must supply the discovered row href",
-                    spec.name
-                )))
-            })?
+            // Argument first: a malformed popup query must not
+            // spend parent-page requests.
+            let course_code = query.require_arg("course_code")?;
+            match query.discovered_href {
+                Some(href) => href.to_string(),
+                None => {
+                    // Verified parent tabs only (22 Dec 2026 real
+                    // check). An unknown popup parent is honest
+                    // ReconPending, never a guessed route.
+                    let tab_label = match parent {
+                        "attendance" => "Attendance Details",
+                        "internal_marks" => "Internal Marks",
+                        _ => {
+                            return Err(ClientError::Erp(ErpError::ReconPending(
+                                spec.name.to_string(),
+                            )));
+                        }
+                    };
+                    let (tab_html, tab_url) =
+                        self.fetch_tab_page(spec.name, tab_label, now_unix).await?;
+                    discover_row_href(
+                        spec.name,
+                        &tab_html,
+                        &tab_url,
+                        &self.config.origin,
+                        course_code,
+                    )?
+                }
+            }
         } else if let Some(tab_label) = nav.tab_label {
-            let parent_href = self
-                .menu
-                .resolve("Academic", "Student Related", "Student Complete Detail")?
-                .to_string();
-            let (parent_response, parent_url) = self.get_following(&parent_href, now_unix).await?;
-            let parent_html = Self::body_text(&parent_response, spec.name)?;
-            self.check_expiry(parent_response.status, &parent_html)?;
-            let anchors = discover_anchors(&parent_html, &parent_url, &self.config.origin);
-            resolve_anchor(&anchors, "Academic", tab_label)?
-                .href
-                .clone()
+            self.resolve_tab_href(spec.name, tab_label, now_unix)
+                .await?
         } else if let Some(menu_label) = nav.menu_label {
             self.menu
                 .resolve(
@@ -1096,10 +1181,7 @@ impl<T: Transport> ErpClient<T> {
         }
         // A fetched page carrying the menu refreshes the map
         // (hrefs rotate per session; labels are the stable key).
-        let discovered = MenuMap::discover(&html, &page_url, &self.config.origin);
-        if discovered.len() >= 2 {
-            self.menu = discovered;
-        }
+        self.refresh_menu_if_carried(&html, &page_url);
         let data = (spec.parse)(&html, now_unix)?;
         Ok(data)
     }
@@ -1609,10 +1691,7 @@ impl<T: Transport> ErpClient<T> {
                 self.landing_url = Some(page_url.clone());
             }
         }
-        let discovered = MenuMap::discover(&html, &page_url, &self.config.origin);
-        if discovered.len() >= 2 {
-            self.menu = discovered;
-        }
+        self.refresh_menu_if_carried(&html, &page_url);
         let form = discover_od_apply_form(&html, &page_url, &self.config.origin)?;
         let form_id = self.next_od_form_id;
         self.next_od_form_id = self.next_od_form_id.wrapping_add(1).max(1);
@@ -1735,12 +1814,8 @@ impl<T: Transport> ErpClient<T> {
         }
         // A final page carrying the menu refreshes the map, as on
         // read fetches (hrefs rotate per session).
-        if self.state != SessionState::Expired {
-            let discovered = MenuMap::discover(&html, &_final_url, &self.config.origin);
-            if discovered.len() >= 2 {
-                self.menu = discovered;
-                self.state = SessionState::Active;
-            }
+        if self.state != SessionState::Expired && self.refresh_menu_if_carried(&html, &_final_url) {
+            self.state = SessionState::Active;
         }
         Ok(outcome)
     }

@@ -94,10 +94,29 @@ pub(super) fn shared_client(config: &ErpConfig) -> ErpResult<Client> {
     Ok(client)
 }
 
-/// A client on rustls with ring, trusting the bundled webpki roots and
-/// `extra_roots` (PEM), as reqwest 0.12's `rustls-tls-webpki-roots` did. The
-/// server images carry no system certificates, which reqwest 0.13's own
-/// verifier would read. Every server client starts here.
+/// A client builder on rustls with ring, trusting at runtime the bundled
+/// webpki roots and `extra_roots` (PEM), as reqwest 0.12's
+/// `rustls-tls-webpki-roots` did, via a preconfigured TLS config. The
+/// server images carry no system certificates, so reqwest 0.13's own
+/// platform verifier must not be the runtime verifier — but it is still
+/// in the dependency graph: `rustls-no-provider` pulls
+/// `rustls-platform-verifier` (with its native-certs/Android/Apple
+/// helpers) in regardless, and preconfiguring is what keeps it unused.
+/// `reqwest`-feature code only (server/desktop/tests): the shipped
+/// Android build enables no `reqwest` feature, so neither reqwest nor
+/// the verifier crates are in the phone library. Every server client
+/// starts here.
+///
+/// # Panics
+/// If ring cannot offer the safe default TLS versions. That fails
+/// loudly rather than falling back to a plain `Client::builder()`:
+/// with no crypto provider installed (nothing here installs one) that
+/// builder panics inside reqwest at `.build()` anyway, and were a
+/// provider installed it would silently verify against the platform
+/// store, dropping the bundled and extra roots. `erp-client`'s
+/// transport returns an error for the same failure; this
+/// builder-returning API has no error channel, so a panic at the point
+/// of failure is the loud equivalent.
 #[cfg(feature = "reqwest")]
 pub fn https_client(extra_roots: &[&str]) -> ClientBuilder {
     let mut roots = rustls::RootCertStore {
@@ -125,19 +144,23 @@ pub fn https_client(extra_roots: &[&str]) -> ClientBuilder {
             log::warn!(target: "rust.network", "extra root PEM held no usable certificate");
         }
     }
-    let Ok(tls) = rustls::ClientConfig::builder_with_provider(Arc::new(
+    let tls = match rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
-    .with_safe_default_protocol_versions() else {
-        // ring supports TLS 1.2 and 1.3, so this does not happen; were it
-        // to, reqwest's own TLS setup is the fallback, without the extra
-        // roots above — say so, or the TLS failures that follow are a
-        // mystery.
-        log::warn!(
-            target: "rust.network",
-            "ring TLS setup failed; falling back to reqwest default TLS without extra roots"
-        );
-        return Client::builder();
+    .with_safe_default_protocol_versions()
+    {
+        Ok(tls) => tls,
+        // ring supports TLS 1.2 and 1.3, so this does not happen; were
+        // it to, there is no safe fallback (see the Panics note above),
+        // so fail here with the cause named.
+        #[expect(
+            clippy::panic,
+            reason = "TLS setup failure must fail loudly, never fall back to a plain builder"
+        )]
+        Err(error) => panic!(
+            "ring TLS setup failed ({error}); refusing to fall back to \
+             reqwest default TLS without the bundled/extra roots"
+        ),
     };
     let mut tls = tls.with_root_certificates(roots).with_no_client_auth();
     // What reqwest offers by itself with `http2` on.

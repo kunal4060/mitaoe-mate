@@ -155,15 +155,16 @@ async fn pages_wait_for_a_picked_semester() {
     let core = Core::for_test(&dir);
     let session = Session::new(account, &core.shared).unwrap();
     core.install(session);
-    // Attendance fetch refuses honestly until the transport lands:
-    // no ERP request, no legacy page, picked semester or not.
+    // Attendance fetch refuses for the dead ERP session (no live
+    // client in this core): no ERP request, no legacy page,
+    // picked semester or not.
     for selected in [None, Some(r#""AP2019""#), Some(r#""AP2026""#)] {
         if let Some(selected) = selected {
             fs::write(dir.join(SELECTED), selected).unwrap();
         }
         let err = core.fetch_attendance("f".into()).await.unwrap_err();
         assert!(
-            matches!(&err, CoreError::Other { reason } if reason.contains("attendance")),
+            matches!(&err, CoreError::Other { reason } if reason.contains("sign-in expired")),
             "{err:?}"
         );
     }

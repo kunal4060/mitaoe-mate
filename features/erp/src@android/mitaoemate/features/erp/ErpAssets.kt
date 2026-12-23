@@ -71,7 +71,7 @@ internal class ErpAssets(cacheDir: File) {
             }
         } catch (e: Exception) {
             failed.incrementAndGet()
-            Log.warn(ErpBrowser.SRC, "asset failed: ${e::class.simpleName}", null, mapOf("path" to path))
+            Log.warn(ErpBrowser.SRC, "asset failed: ${e::class.simpleName}", null, mapOf("route" to erpLogRoute(path)))
             null
         }
     }
@@ -97,7 +97,7 @@ internal class ErpAssets(cacheDir: File) {
                     // runs: a clear() in between empties the cache for good.
                     fetch(path, saved, userAgent, gen)
                 } catch (e: Exception) {
-                    Log.warn(ErpBrowser.SRC, "asset check failed: ${e::class.simpleName}", null, mapOf("path" to path))
+                    Log.warn(ErpBrowser.SRC, "asset check failed: ${e::class.simpleName}", null, mapOf("route" to erpLogRoute(path)))
                 } finally {
                     checking.remove(path)
                 }
@@ -106,7 +106,7 @@ internal class ErpAssets(cacheDir: File) {
             // The executor refused the task, so its finally will never run:
             // release the slot here or this asset is never rechecked again.
             checking.remove(path)
-            Log.warn(ErpBrowser.SRC, "asset check failed: ${e::class.simpleName}", null, mapOf("path" to path))
+            Log.warn(ErpBrowser.SRC, "asset check failed: ${e::class.simpleName}", null, mapOf("route" to erpLogRoute(path)))
         }
     }
 

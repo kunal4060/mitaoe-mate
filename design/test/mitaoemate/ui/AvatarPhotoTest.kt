@@ -67,4 +67,141 @@ class AvatarPhotoTest {
         assertNull(AvatarPhoto.confinedName("..\\..\\avatar-123.webp"))
         assertNull(AvatarPhoto.confinedName("avatar-123.webp/"))
     }
+
+    @Test
+    fun demoPreviewSteadyStateAndOwnSettings() {
+        // Steady-state preview: Demo standing, demo identity in both slices,
+        // a real student's saved settings — changes stay refused.
+        assertTrue(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = true, username = "DEMO2026", localUser = "DEMO2026", student = "student1",
+            ),
+        )
+        assertTrue(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = true, username = " demo2026 ", localUser = null, student = " student1 ",
+            ),
+        )
+        // The demo account's own settings are not a preview, padded or not.
+        assertFalse(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = true, username = "DEMO2026", localUser = "DEMO2026", student = "DEMO2026",
+            ),
+        )
+        assertFalse(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = true, username = "demo2026", localUser = null, student = "  Demo2026\t",
+            ),
+        )
+        // Nobody's settings under the demo account are still a preview:
+        // there is no owner whose photo a change could legitimately set.
+        assertTrue(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = true, username = "DEMO2026", localUser = "DEMO2026", student = null,
+            ),
+        )
+        assertTrue(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = true, username = null, localUser = "  ", student = "   ",
+            ),
+        )
+    }
+
+    @Test
+    fun demoPreviewNamedBeforeStandingFlips() {
+        // DEMO2026 named in the account slice before its standing flips to
+        // Demo, over a real student's saved settings: a preview already, so
+        // the avatar change is refused instead of overwriting their photo.
+        assertTrue(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = false, username = "DEMO2026", localUser = null, student = "student1",
+            ),
+        )
+        assertTrue(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = false, username = " demo2026 ", localUser = "", student = "student1",
+            ),
+        )
+        // Named only in the LocalUser slice, account slice naming nobody.
+        assertTrue(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = false, username = null, localUser = "DEMO2026", student = "student1",
+            ),
+        )
+        assertTrue(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = false, username = "  ", localUser = " Demo2026\t", student = " student1 ",
+            ),
+        )
+        // Pre-flip over the demo account's own settings is still its own.
+        assertFalse(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = false, username = "DEMO2026", localUser = "DEMO2026", student = "demo2026",
+            ),
+        )
+        // Pre-flip over nobody's settings refuses, as the standing would.
+        assertTrue(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = false, username = "DEMO2026", localUser = null, student = null,
+            ),
+        )
+    }
+
+    @Test
+    fun demoPreviewAnyRealIdentityWins() {
+        // A real account identity beats a stale Demo standing and DEMO2026
+        // lingering in the other slice: the real student changes their own
+        // photo, whoever the settings owner string names.
+        assertFalse(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = true, username = "student1", localUser = "DEMO2026", student = "student1",
+            ),
+        )
+        assertFalse(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = true, username = "DEMO2026", localUser = " student1 ", student = "student1",
+            ),
+        )
+        assertFalse(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = false, username = "DEMO2026", localUser = "student1", student = "student1",
+            ),
+        )
+        assertFalse(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = true, username = "DEMO2027", localUser = "DEMO2026", student = "student1",
+            ),
+        )
+        assertFalse(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = true, username = "student1", localUser = null, student = null,
+            ),
+        )
+    }
+
+    @Test
+    fun demoPreviewStandingDecidesOnlyWhenNobodyIsNamed() {
+        // Blank in both slices is transition noise: standing decides, and
+        // the settings owner then separates preview from own settings.
+        assertTrue(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = true, username = "", localUser = "  ", student = "student1",
+            ),
+        )
+        assertFalse(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = true, username = null, localUser = null, student = "DEMO2026",
+            ),
+        )
+        assertFalse(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = false, username = "  ", localUser = null, student = "student1",
+            ),
+        )
+        assertFalse(
+            AvatarPhoto.demoPreviewFor(
+                demoStanding = false, username = null, localUser = "", student = null,
+            ),
+        )
+    }
 }

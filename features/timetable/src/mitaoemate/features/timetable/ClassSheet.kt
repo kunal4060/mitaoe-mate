@@ -19,7 +19,10 @@ import kotlin.math.round
 import mitaoemate.core.AttendanceCourse
 import mitaoemate.core.ClassKind
 import mitaoemate.core.ClassSlot
+import mitaoemate.data.AppStore
 import mitaoemate.data.Settings
+import mitaoemate.data.demo
+import mitaoemate.data.username
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.clock
@@ -30,6 +33,7 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import mitaoemate.ui.AppSheet
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.rememberAppSheetState
 
 internal val WEEKDAYS = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -84,8 +88,16 @@ fun ClassSheet(
             // The sheet covers the labelled timetable behind it; the class and
             // its attendance are demo figures on the demo account, so the
             // sheet carries the label itself (padding rides on the label, so
-            // a real account gets no extra gap).
-            DemoDataLabel(Modifier.padding(bottom = 12.dp))
+            // a real account gets no extra gap). Same guarded
+            // multi-identity judgement as the screen's data source: a
+            // real identity in either slice is never labelled on a
+            // stale Demo standing.
+            val account = AppStore.view.account
+            if (timetableDataSource(account.demo, account.username, LocalUser.current) ==
+                TimetableDataSource.DemoBundle
+            ) {
+                DemoDataLabel(Modifier.padding(bottom = 12.dp))
+            }
             val lab = slot.kind == ClassKind.LAB
             val tone = if (labFat) AppTheme.tones.warning else if (lab) AppTheme.tones.lab else AppTheme.tones.accentTone
             Row(verticalAlignment = Alignment.Top) {

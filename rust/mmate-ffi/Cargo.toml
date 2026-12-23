@@ -23,10 +23,11 @@ remote-server = ["mmate-core/remote-server", "mmate-domain/remote-server"]
 mmate-core = { path = "../mmate-core", default-features = false }
 mmate-domain = { path = "../mmate-domain", features = ["ffi"] }
 erp-analytics = { path = "../erp-analytics", features = ["ffi"] }
-# Manual-captcha ERP login dance for the login exports (src/login.rs).
-# Default features only: no reqwest — the phone's NetPort is the transport.
+# ERP profile-photo type for the profile-photo export
+# (src/profile_photo.rs). Default features only: no reqwest — the
+# phone's NetPort is the transport, and login itself is core-owned
+# (src/account.rs), so no login client lives in this crate.
 erp-client = { path = "../erp-client" }
-erp-proto = { path = "../erp-proto" }
 # No tokio: async exports run on the futures Kotlin polls.
 boltffi = { workspace = true }
 # BoltFFI's foreign async traits (NetPort) need it.

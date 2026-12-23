@@ -50,6 +50,7 @@ import mitaoemate.ui.Route
 import mitaoemate.ui.ToastHost
 import mitaoemate.ui.ToastTone
 import mitaoemate.ui.showToast
+import mitaoemate.ui.appStrings
 import mitaoemate.ui.dismissNoticeOnce
 import mitaoemate.ui.noticeById
 import mitaoemate.ui.pausedFor
@@ -65,10 +66,12 @@ fun App() {
     val nav = rememberNav()
     // Real-login gateway for the login screen: wired over the core
     // session owner's login exports (fetchLoginChallenge /
-    // refreshLoginCaptcha / submitLogin) and passed in, but
-    // REAL_ERP_LOGIN_ENABLED (features/login) is still false, so the form
-    // stays unreachable and this build remains demo-only. Constructing it
-    // touches nothing; the core resolves lazily on first use.
+    // refreshLoginCaptcha / submitLogin) and passed in.
+    // REAL_ERP_LOGIN_ENABLED (features/login) is open for the manual-
+    // captcha flow, so the form renders and a real account signs in
+    // through it; auto-captcha stays uncalibrated and unused.
+    // Constructing the gateway touches nothing; the core resolves
+    // lazily on first use.
     val loginFlow = remember { FfiLoginFlowGateway() }
     // A sign-in the core has already installed (demo, real submit, or an
     // AlreadySignedIn challenge fetch): the signed-in screen itself comes
@@ -93,12 +96,13 @@ fun App() {
     LaunchedEffect(signedOut) {
         if (signedOut) nav.goTab(navTabs.first())
     }
-    // A problem's "Sign in": ERP login is hard-disabled in this demo-only build, so this
-    // only opens the Account page's explanation (no credential fields there either).
+    // A problem's "Sign in": with an account already named, the Account page is where
+    // its state (and sign-out) lives; signed out, the root tab is the login screen
+    // with the real manual-captcha form.
     val signIn: () -> Unit = remember(nav) {
         {
             if (AppStore.view.account.username != null) {
-                Log.info("ui.shell", "account (login disabled)")
+                Log.info("ui.shell", "account (sign in)")
                 nav.push(Route.Screen(ACCOUNT))
             } else {
                 Log.info("ui.shell", "sign in again")
@@ -116,21 +120,17 @@ fun App() {
     }
     val clientConfig = AppStore.view.clientConfig
     val remoteUpdate = clientConfig.update
-    val isDemo = AppStore.view.account.demo
-    // Demo-only build, fail closed at the shell too: a restored non-demo account must never
-    // render (or browse offline past a forced update), whatever order Rust's pushes and the
-    // boot gate land in. Either slice naming one blocks — the phase user, or the signed-in
-    // account user, judged by identity as in DemoGate, not by standing: during sign-in/out
-    // transitions the account can already name DEMO2026 before its standing flips to Demo,
-    // and that must not flash the blocked screen. A real username blocks whatever the
-    // standing says.
+    // Real login is enabled: a restored or freshly signed-in real account renders
+    // like any other session (the old demo-only blockedNonDemo gate is gone). The
+    // forced-update exemption is the true demo account's alone, judged identity
+    // first (see demoUpdateExempt): during sign-in/out transitions a slice can
+    // already name DEMO2026 (trimmed, any case) before its standing flips to Demo,
+    // and that must not flash the forced-update gate (or its offline pill) — but
+    // any real named identity, in either slice, wins over a demo identity and a
+    // stale Demo standing, so a real account is never exempted. Standing decides
+    // only when neither slice names anyone.
     val accountUser = AppStore.view.account.username
-    // Demo by identity too, not standing alone (same judging as blockedNonDemo below):
-    // DEMO2026 named before its standing flips to Demo must not flash the forced-update
-    // gate (or its offline pill) that the demo account is exempt from.
-    val demoIdentity = listOf(user, accountUser).any { it?.equals("DEMO2026", ignoreCase = true) == true }
-    val blockedNonDemo = (user != null && !user.equals("DEMO2026", ignoreCase = true)) ||
-        (accountUser != null && !accountUser.equals("DEMO2026", ignoreCase = true))
+    val demoExempt = demoUpdateExempt(AppStore.view.account.demo, user, accountUser)
     // At most one status sheet: opening either closes the other.
     var openNotice by remember { mutableStateOf<ClientNotice?>(null) }
     var openPaused by remember { mutableStateOf<PausedScope?>(null) }
@@ -154,9 +154,11 @@ fun App() {
     }
     // A refused open (no browser) must say so: the sheet that offered this
     // has already closed, so a silent false reads as a dead tap.
+    val strings = appStrings
+    val shellCopy = shellStrings(strings.appLanguage)
     val openErp = {
         if (!Platform.actions.openUrl("https://mitaoe.mastersofterp.in")) {
-            showToast("Couldn't open the ERP site", "No browser could open it. Try again.", tone = ToastTone.Error)
+            showToast(shellCopy.couldntOpenErpSite, shellCopy.noBrowserCanOpenErp, tone = ToastTone.Error)
         }
     }
     // "Browse saved offline data" is consent to bypass one specific forced update, not
@@ -186,7 +188,7 @@ fun App() {
         accountUser,
         session is AppPhase.Ready,
     ) { mutableStateOf(false) }
-    val showUpdateRequired = host.updateBlocked || (!isDemo && !demoIdentity && remoteUpdate?.forceUpdate == true && !offlineReadOverride)
+    val showUpdateRequired = host.updateBlocked || (!demoExempt && remoteUpdate?.forceUpdate == true && !offlineReadOverride)
     val settingsEnv = remember(host) { host.makeSettingsEnv() }
     CompositionLocalProvider(
         LocalNav provides nav,
@@ -201,15 +203,7 @@ fun App() {
         LocalUser provides user,
     ) {
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).tagsAsResourceIds()) {
-            if (blockedNonDemo) {
-                EmptyState(
-                    Lucide.TriangleAlert,
-                    "Sign-in isn't available",
-                    Modifier.align(Alignment.Center),
-                    message = "ERP login is disabled in this demo-only build. Sign out to return to the demo.",
-                    action = { TextButton({ signOut() }) { Text("Sign out") } },
-                )
-            } else if (showUpdateRequired) {
+            if (showUpdateRequired) {
                 val effectiveRemote = remoteUpdate.takeIf { !host.updateBlocked }
                 val linkedNotice = effectiveRemote?.noticeId?.let { clientConfig.noticeById(it) }
                 val canBrowseOffline = effectiveRemote?.allowOfflineRead == true && session is AppPhase.Ready
@@ -224,7 +218,7 @@ fun App() {
             } else {
                 when (val s = session) {
                     AppPhase.Booting, is AppPhase.LoadingAccount -> {}
-                    is AppPhase.BootFailed -> EmptyState(Lucide.TriangleAlert, "Couldn't start", Modifier.align(Alignment.Center), message = s.message)
+                    is AppPhase.BootFailed -> EmptyState(Lucide.TriangleAlert, shellCopy.couldntStart, Modifier.align(Alignment.Center), message = s.message)
                     AppPhase.SignedOut -> {
                         // The core phase transition moves the app on once signed in (the
                         // session is installed in Rust before onSignedIn fires; it only
@@ -237,16 +231,23 @@ fun App() {
                         }
                     }
                     // MITAOE Mate has no invite gate; if older saved state surfaces this phase,
-                    // say so plainly instead of asking for a code that does not exist.
+                    // say so plainly instead of asking for a code that does not exist, and point
+                    // at the real sign-in (sign out, then the manual-captcha login form).
                     is AppPhase.InviteGate -> EmptyState(
                         Lucide.TriangleAlert,
-                        "Sign-in isn't available",
+                        shellCopy.signInUnavailableTitle,
                         Modifier.align(Alignment.Center),
-                        message = "MITAOE Mate doesn't use invite codes, and ERP login is disabled in this demo-only build. Sign out to return to the demo.",
-                        action = { TextButton({ signOut() }) { Text("Sign out") } },
+                        message = shellCopy.inviteGateMessage,
+                        action = { TextButton({ signOut() }) { Text(strings.signOut) } },
                     )
                     is AppPhase.PickingSemester -> {
-                        ChooseSemester()
+                        // Keyed on the account at the shell boundary too:
+                        // ChooseSemester keys its own choice/dismissal state,
+                        // and this keeps every other remembered/saveable
+                        // slot inside the gate (scroll, banner animation)
+                        // from carrying the previous student's pick screen
+                        // into the next account's, however the phase got here.
+                        key(s.user) { ChooseSemester() }
                         // The problem banner's Details pushes FlowLog; render it here too,
                         // or that tap is dead in this phase (as it was).
                         (nav.top as? Route.FlowLog)?.let {
@@ -255,8 +256,12 @@ fun App() {
                         }
                     }
                     is AppPhase.Onboarding -> {
-                        Onboarding {
-                            AppScope.launch { attempt { coreFlow("onboarding.done") { core, f -> core.onboardingDone(f) } } }
+                        // As PickingSemester above: one setup page per
+                        // account, never the previous student's restored.
+                        key(s.user) {
+                            Onboarding {
+                                AppScope.launch { attempt { coreFlow("onboarding.done") { core, f -> core.onboardingDone(f) } } }
+                            }
                         }
                         // As in SignedOut/PickingSemester: a FlowLog on top of the
                         // restored stack must render (and back must pop it), not
@@ -272,12 +277,12 @@ fun App() {
                 // (no update destination / empty URL): a dead button is worse
                 // than no reminder, and the gate itself returns next launch.
                 val forcedOverridePill = if (
-                    offlineReadOverride && !isDemo && !demoIdentity && remoteUpdate?.forceUpdate == true &&
+                    offlineReadOverride && !demoExempt && remoteUpdate?.forceUpdate == true &&
                     isTrustedUpdateUrl(remoteUpdate.updateUrl, clientConfig.installChannel)
                 ) {
                     UpdatePill.RemoteAvailable(
                         version = remoteUpdate.latestVersion,
-                        note = remoteUpdate.note ?: "Update required to keep syncing",
+                        note = remoteUpdate.note ?: shellCopy.updateRequiredToSync,
                         url = remoteUpdate.updateUrl,
                         isSideload = clientConfig.installChannel == InstallChannel.SIDELOAD ||
                             clientConfig.installChannel == InstallChannel.DEBUG,
@@ -294,7 +299,7 @@ fun App() {
                 )
                 DownloadFolderPrompt()
             }
-            // Toasts are global feedback (a failed sign-out from the blocked gate above,
+            // Toasts are global feedback (a failed sign-out from the invite gate above,
             // an update that could not open): composed only in the else branch they were
             // dropped exactly on the two gates where the student most needs the reason.
             ToastHost()
@@ -370,3 +375,21 @@ private val AppPhase.user: String?
         is AppPhase.Onboarding -> user
         is AppPhase.Ready -> user
     }
+
+// The demo account's username, a reserved identity, never an ERP one.
+private const val DEMO_USERNAME = "DEMO2026"
+
+/**
+ * The forced-update exemption, for the true demo account only, on the admit
+ * card's guarded form: a named identity (trimmed, blank counts as unnamed)
+ * decides — DEMO2026 in any case is demo even before its standing flips —
+ * and any real named identity wins over both a demo identity in the other
+ * slice and a stale Demo standing. [standingDemo] decides only when no slice
+ * names anyone, so the demo keeps its exemption before the username lands
+ * without exempting a real account the standing has not caught up with.
+ */
+internal fun demoUpdateExempt(standingDemo: Boolean, vararg identities: String?): Boolean {
+    val named = identities.mapNotNull { it?.trim()?.takeIf { name -> name.isNotEmpty() } }
+    return named.none { !it.equals(DEMO_USERNAME, ignoreCase = true) } &&
+        (standingDemo || named.any { it.equals(DEMO_USERNAME, ignoreCase = true) })
+}

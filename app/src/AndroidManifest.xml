@@ -6,11 +6,6 @@
        connectivity(), ErpBrowser's validated-internet check) require it and throw
        SecurityException unwrapped without it, so dropping HttpEngine alone does not free it. -->
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-  <!-- Downloads/mitaoemate below API 29 (MediaStore takes over from 29). Never requested at
-       runtime, so on API 28 the public folder is used only if the student granted Storage
-       manually in Settings; otherwise Downloads.android falls back to the app's own external
-       Downloads. Requesting it in-app vs dropping the declaration is undecided. -->
-  <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
   <!-- Live updates (LiveUpdates.kt): asked for when the student turns them on (Android 13+),
        and LiveUpdates.allowed() posts nothing without it. Background sync is not offered
        (BackgroundSync.kt: its worker skips unconditionally), so this is not justified by it;

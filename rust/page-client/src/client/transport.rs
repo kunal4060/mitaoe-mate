@@ -2,8 +2,9 @@
 //! network. A transport never follows redirects and keeps no cookies; the
 //! client adds its `Cookie` header and reads every `Set-Cookie` itself (into
 //! its [`crate::session::CookieStore`]). The
-//! server uses reqwest (feature `reqwest`); the app passes OkHttp through
-//! `mmate-core`.
+//! server uses reqwest (feature `reqwest`); the app passes its
+//! `HttpURLConnection` (default) / opt-in `HttpEngine`/Cronet (API 34+)
+//! through `mmate-core`.
 
 use std::fmt;
 use std::future::Future;

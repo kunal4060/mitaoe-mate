@@ -160,6 +160,20 @@ private fun campusPaperColorScheme(dark: Boolean, pureBlack: Boolean): Pair<Colo
             surfaceContainer = Color(0xFFEEE6D6),
             surfaceContainerHigh = Color(0xFFE7DEC9),
             surfaceContainerHighest = Color(0xFFDFD5BE),
+            // Fixed roles are identical in light, dark and pure-black (M3 definition):
+            // light accent tones, dark on-Fixed text, variant readable on FixedDim.
+            primaryFixed = Color(0xFFD9E3F2),
+            primaryFixedDim = Color(0xFFB3C6E4),
+            onPrimaryFixed = Color(0xFF0D1E37),
+            onPrimaryFixedVariant = Color(0xFF1B365D),
+            secondaryFixed = Color(0xFFF9DEDC),
+            secondaryFixedDim = Color(0xFFF2B8B5),
+            onSecondaryFixed = Color(0xFF4D1011),
+            onSecondaryFixedVariant = Color(0xFF962923),
+            tertiaryFixed = Color(0xFFFCEBB8),
+            tertiaryFixedDim = Color(0xFFF6D47C),
+            onTertiaryFixed = Color(0xFF3A2900),
+            onTertiaryFixedVariant = Color(0xFF7A5500),
         )
     } else {
         val bg = if (pureBlack) Color.Black else Chalkboard
@@ -205,6 +219,18 @@ private fun campusPaperColorScheme(dark: Boolean, pureBlack: Boolean): Pair<Colo
             surfaceContainer = mid,
             surfaceContainerHigh = high,
             surfaceContainerHighest = highest,
+            primaryFixed = Color(0xFFD9E3F2),
+            primaryFixedDim = Color(0xFFB3C6E4),
+            onPrimaryFixed = Color(0xFF0D1E37),
+            onPrimaryFixedVariant = Color(0xFF1B365D),
+            secondaryFixed = Color(0xFFF9DEDC),
+            secondaryFixedDim = Color(0xFFF2B8B5),
+            onSecondaryFixed = Color(0xFF4D1011),
+            onSecondaryFixedVariant = Color(0xFF962923),
+            tertiaryFixed = Color(0xFFFCEBB8),
+            tertiaryFixedDim = Color(0xFFF6D47C),
+            onTertiaryFixed = Color(0xFF3A2900),
+            onTertiaryFixedVariant = Color(0xFF7A5500),
         )
     }
     val accent = Tone(

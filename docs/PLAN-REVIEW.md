@@ -12,6 +12,14 @@
 > re-verified against the current tree; do not act on a blocker here
 > without that check. Findings not listed as superseded are not thereby
 > declared fixed.
+>
+> **Attribution correction (23 Dec 2026):** upstream is **Vitap Mate** by
+> itsAster0 (`itsAster0/vitap-mate`); every `itsAster0/mitaoe-mate`,
+> "MITAOE Mate by itsAster0" and `mitaoemate.aster0.dev` string below is
+> rename-corrupted evidence quoted from the tree at review time, preserved
+> as dated history — not a current credit. Owner Kunal is a **VIT-AP**
+> student, not MITAOE. D1 and targetSdk, pending below, are since settled
+> (leave-as-is / pinned 37, 23 Dec 2026).
 
 Reviewer role: critic only. Evidence checked against the tree at
 `~/workspace/mitaoe-mate/` on 21 Dec 2026 (1,138 files on disk; no local git
@@ -368,7 +376,7 @@ when the ERP changes mid-semester.
 ### F21 — major — Maintenance bus-factor is one non-MITAOE student plus one friend; plan has no owner model
 - **Assumption:** PLAN §9: "One developer, part-time" ships and,
   implicitly, maintains.
-- **Evidence:** The developer is at MITAOE; the MITAOE user/tester is a
+- **Evidence (corrected 23 Dec 2026):** The developer (Kunal) is at VIT-AP, not MITAOE; the MITAOE user/tester is a
   friend. ERP drift (MasterSoft updates, semester rollover, fee-head
   changes) will break parsers at the worst times (results/fees weeks)
   and needs someone with a live MITAOE login + device to capture new

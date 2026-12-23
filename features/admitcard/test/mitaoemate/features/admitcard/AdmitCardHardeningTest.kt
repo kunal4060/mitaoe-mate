@@ -2,249 +2,124 @@ package mitaoemate.features.admitcard
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class AdmitCardHardeningTest {
+    private fun row(
+        courseName: String? = "B.Tech Computer Engineering",
+        examName: String? = "End Semester Examination",
+        courseCode: String? = null,
+        seatNo: String? = null,
+        extra: List<AdmitExtraField> = listOf(
+            AdmitExtraField("Session", "2026–27"),
+            AdmitExtraField("Registration Type", "Regular"),
+            AdmitExtraField("Semester", "Semester 3"),
+        ),
+    ) = AdmitCardRowRecord(courseCode, courseName, examName, seatNo, extra)
+
     @Test
-    fun negatedAndFutureStatusesNeverReadAsSuccess() {
-        // Each contains a success substring; none may render green.
-        for (status in listOf(
-            "UNCONFIRMED",
-            "DISCONFIRMED",
-            "NON-REGISTERED",
-            "NOT YET REGISTERED",
-            "YET TO BE APPROVED",
-            "TO BE CONFIRMED",
-            "NOT/REGISTERED",
-            "NOT.REGISTERED",
-            "NOT ELIGIBLE",
-            "REGISTRATION REVOKED",
-        )) {
-            assertEquals(RegistrationTone.Danger, registrationTone(status), status)
-        }
-        assertEquals(RegistrationTone.Warning, registrationTone("PARTIALLY APPROVED"))
-        assertEquals(RegistrationTone.Warning, registrationTone("APPROVAL AWAITED"))
-        assertEquals(RegistrationTone.Success, registrationTone("REGISTERED"))
+    fun rowTitleAndSupportingRenderPrintedFieldsOnly() {
+        assertEquals("B.Tech Computer Engineering", row().displayTitle())
+        assertEquals(
+            "End Semester Examination · Session: 2026–27 · " +
+                "Registration Type: Regular · Semester: Semester 3",
+            row().displaySupporting(),
+        )
+        // Absent fields stay absent: no seat/code is invented, and a
+        // row with nothing printed states it instead of rendering blank.
+        val bare = row(courseName = null, examName = null, extra = emptyList())
+        assertEquals("Admit card row", bare.displayTitle())
+        assertEquals("Details not printed in ERP", bare.displaySupporting())
+        // The real page has no Seat No column: even a seat value on
+        // the record is never shown (it could only be stale/invented).
+        assertTrue(!row(seatNo = "A-214").displaySupporting().contains("Seat"))
+        assertTrue(!row(seatNo = "A-214").displaySupporting().contains("A-214"))
+        // Blank extras never render as empty claims.
+        val blankExtra = row(extra = listOf(AdmitExtraField(" ", "x"), AdmitExtraField("Session", " ")))
+        assertEquals("End Semester Examination", blankExtra.displaySupporting())
     }
 
     @Test
-    fun blankFieldsAreStatedNotRenderedEmpty() {
-        val card = mockAdmitCard.copy(studentName = " ", registrationStatus = "", seatNumber = "")
-        assertEquals("Name not printed in ERP", card.displayName())
-        assertEquals("Status not printed", card.displayStatus())
-        assertEquals("Not printed", card.displaySeat())
-        assertEquals(RegistrationTone.Neutral, registrationTone(card.registrationStatus))
+    fun duplicateSyncRowsCollapseAfterNormalisation() {
+        val padded = row(
+            courseName = "  b.tech   computer engineering ",
+            extra = listOf(
+                AdmitExtraField("session", "2026–27"),
+                AdmitExtraField("Registration Type", "regular"),
+                AdmitExtraField("Semester", "Semester  3"),
+            ),
+        )
+        val other = row(examName = "Mid Semester Examination")
+        val distinct = listOf(row(), padded, other).distinctAdmitRows()
+        assertEquals(2, distinct.size)
+        assertEquals("End Semester Examination", distinct[0].examName)
+        assertEquals("Mid Semester Examination", distinct[1].examName)
     }
 
     @Test
-    fun papersSortChronologicallyAndDedupe() {
-        val papers = listOf(
-            AdmitPaper("7 Jan 2027", "Morning", "CS302", "DBMS"),
-            AdmitPaper("5 Jan 2027", "Afternoon", "CS303", "OS"),
-            AdmitPaper("5 Jan 2027", "Morning", "CS301", "DSA"),
-            AdmitPaper("5 Jan 2027", "Morning", "CS301", "DSA"),
-            AdmitPaper("TBD", "Morning", "XX101", "Unscheduled"),
+    fun downloadNoteNeverClaimsWithheldOrUnwiredDownload() {
+        assertEquals(
+            "ERP hasn't offered a hall-ticket download yet",
+            admitDownloadNote(downloadAvailable = false, isDemo = false),
+        )
+        assertTrue(
+            admitDownloadNote(downloadAvailable = true, isDemo = false)
+                .contains("isn't wired yet"),
         )
         assertEquals(
-            listOf("CS301", "CS303", "CS302", "XX101"),
-            papers.sortedAdmitPapers().map { it.code },
-        )
-    }
-    @Test
-    fun deregisteredAndSeparatorlessNegationsNeverReadAsSuccess() {
-        // Each contains a success word as a substring; word matching
-        // must keep every one out of the green chip.
-        for (status in listOf(
-            "DEREGISTERED",
-            "NONCONFIRMED",
-            "NONREGISTERED",
-            "NOTREGISTERED",
-            "DE-REGISTERED",
-        )) {
-            assertEquals(RegistrationTone.Danger, registrationTone(status), status)
-        }
-        assertEquals(RegistrationTone.Warning, registrationTone("PRE-REGISTERED"))
-        assertEquals(RegistrationTone.Warning, registrationTone("REGISTRATION INCOMPLETE"))
-        // Intervening words do not launder a negation, and a withdrawn
-        // or expired registration is not a green chip either.
-        for (status in listOf(
-            "NOT FULLY REGISTERED",
-            "NO LONGER REGISTERED",
-            "NEVER REGISTERED",
-            "REGISTRATION WITHDRAWN",
-            "REGISTRATION EXPIRED",
-        )) {
-            assertEquals(RegistrationTone.Danger, registrationTone(status), status)
-        }
-        // Qualified success is not final success.
-        for (status in listOf(
-            "CONDITIONALLY APPROVED",
-            "PROVISIONALLY REGISTERED",
-            "PRE-APPROVED",
-            "APPROVED SUBJECT TO VERIFICATION",
-        )) {
-            assertEquals(RegistrationTone.Warning, registrationTone(status), status)
-        }
-        // A NOT after the success word does not negate it.
-        assertEquals(RegistrationTone.Success, registrationTone("REGISTERED, NOT BACKLOG"))
-        // Innocent words carrying a danger substring stay neutral.
-        assertEquals(RegistrationTone.Neutral, registrationTone("TERROR DRILL"))
-        // Separated negations and a distant NEVER are not success.
-        for (status in listOf(
-            "NON-APPROVED", "UN-REGISTERED", "DE-CONFIRMED",
-            "DIS-APPROVED", "NEVER BEEN REGISTERED",
-        )) {
-            assertEquals(RegistrationTone.Danger, registrationTone(status), status)
-        }
-        // Adjective-qualified success is not final success.
-        for (status in listOf(
-            "TEMPORARY REGISTERED", "CONDITIONAL APPROVED",
-            "PROVISIONAL CONFIRMED", "TENTATIVE REGISTERED",
-        )) {
-            assertEquals(RegistrationTone.Warning, registrationTone(status), status)
-        }
-        // A success word beside a voiding word is not live, and a
-        // conditions/hold qualifier is not final success either.
-        for (status in listOf(
-            "REGISTERED - VOID", "APPROVED BUT DISQUALIFIED",
-            "CONFIRMED, REGISTRATION LAPSED", "REGISTERED BUT INVALID",
-        )) {
-            assertEquals(RegistrationTone.Danger, registrationTone(status), status)
-        }
-        for (status in listOf(
-            "APPROVED WITH CONDITIONS", "REGISTERED, ON HOLD",
-        )) {
-            assertEquals(RegistrationTone.Warning, registrationTone(status), status)
-        }
-    }
-
-    @Test
-    fun paperDatesRejectImpossibleDaysAndAcceptFullMonths() {
-        assertEquals(Int.MIN_VALUE, admitDateKey("31 Feb 2027"))
-        assertEquals(Int.MIN_VALUE, admitDateKey("29 Feb 2027"))
-        assertEquals(20240229, admitDateKey("29 February 2024"))
-        assertEquals(admitDateKey("5 Jan 2027"), admitDateKey("5th January 2027"))
-        // Unambiguous spelling variants are the same day, so a paper
-        // repeated in one of them dedupes/sorts with the plain spelling.
-        for (spelling in listOf(
-            "5 Jan, 2027", "Jan 5, 2027", "January 5th, 2027",
-            "5-Jan-2027", "05-Jan-2027", "2027-Jan-05",
-        )) {
-            assertEquals(admitDateKey("5 Jan 2027"), admitDateKey(spelling), spelling)
-        }
-        // A numeric year-last order is a guessed day/month order: no key.
-        assertEquals(Int.MIN_VALUE, admitDateKey("05-01-2027"))
-        assertEquals(Int.MIN_VALUE, admitDateKey("31-Feb-2027"))
-    }
-
-    @Test
-    fun clockTimeSlotsSortWithinTheDayAndPaddedDuplicatesCollapse() {
-        val papers = listOf(
-            AdmitPaper("5 Jan 2027", "2:00 PM", "CS302", "DBMS"),
-            AdmitPaper("5 Jan 2027", "9:00 AM", "CS301", "DSA"),
-            AdmitPaper(" 5 Jan 2027 ", " 9:00 AM ", " cs301 ", " DSA "),
-            AdmitPaper("5 Jan 2027", "14:00", "CS303", "OS"),
+            "Demo only — no real hall ticket to open",
+            admitDownloadNote(downloadAvailable = true, isDemo = true),
         )
         assertEquals(
-            listOf("CS301", "CS302", "CS303"),
-            papers.sortedAdmitPapers().map { it.code.trim() },
+            "Demo only — no real hall ticket to open",
+            admitDownloadNote(downloadAvailable = false, isDemo = true),
+        )
+        assertEquals(
+            "2 rows as printed in ERP · hall-ticket download offered by ERP",
+            admitHeroSupporting(2, downloadAvailable = true, isDemo = false),
+        )
+        assertEquals(
+            "No rows printed in ERP · no download offered yet (demo)",
+            admitHeroSupporting(0, downloadAvailable = false, isDemo = true),
         )
     }
 
     @Test
-    fun rangeAndLabelledSlotsSortByTheirRealStart() {
-        // "1:30-3:30 PM" starts at 13:30 (bare reading sorted it
-        // before the 9 AM paper); "11:00-1:00 PM" crosses noon;
-        // "Slot 2 - 8:00 AM" is a label plus an 8 AM start, not 2 AM;
-        // "Afternoon 2:00" is 14:00, after a 1:00 PM paper.
-        val papers = listOf(
-            AdmitPaper("5 Jan 2027", "1:30-3:30 PM", "CS305", "Afternoon range"),
-            AdmitPaper("5 Jan 2027", "Afternoon 2:00", "CS306", "Keyword bare time"),
-            AdmitPaper("5 Jan 2027", "1:00 PM", "CS304", "One PM"),
-            AdmitPaper("5 Jan 2027", "11:00-1:00 PM", "CS303", "Noon range"),
-            AdmitPaper("5 Jan 2027", "9-11 AM", "CS302", "Bare range"),
-            AdmitPaper("5 Jan 2027", "Slot 2 - 8:00 AM", "CS301", "Labelled"),
+    fun printedFieldsAreCleanedToOneLine() {
+        // Newlines, line separators and bidi format controls cannot
+        // fake a second line of UI copy or reorder the line.
+        assertEquals("B.Tech CSE", cleanAdmitField("B.Tech\nCSE"))
+        assertEquals("Semester 3", cleanAdmitField("Semester\u20283"))
+        assertEquals("Regular", cleanAdmitField("Regu\u202elar"))
+        assertEquals("", cleanAdmitField("\u202e\u200f"))
+        assertEquals("A B", cleanAdmitField("  A \t  B  "))
+    }
+
+    @Test
+    fun seatNeverShownAndCodeOnlyWhenPrinted() {
+        assertTrue(!row().displaySupporting().contains("Seat"))
+        assertTrue(!row(seatNo = "A-214").displaySupporting().contains("Seat"))
+        assertTrue(row(courseCode = "CS301").displaySupporting().contains("CS301"))
+        // Headline falls back exam → code, never blank.
+        assertEquals(
+            "End Semester Examination",
+            row(courseName = " ").displayTitle(),
         )
         assertEquals(
-            listOf("CS301", "CS302", "CS303", "CS304", "CS305", "CS306"),
-            papers.sortedAdmitPapers().map { it.code },
+            "CS301",
+            row(courseName = null, examName = null, courseCode = "CS301").displayTitle(),
         )
     }
 
     @Test
-    fun formatVariantDuplicatesCollapseAndDisplayWhitespaceCollapses() {
-        // Same sitting repeated in ISO/24h spelling is one paper.
-        val papers = listOf(
-            AdmitPaper("5 Jan 2027", "Morning", "CS301", "Data Structures"),
-            AdmitPaper("2027-01-05", "9:00 AM", "cs301", "data  structures"),
-            AdmitPaper("2027-01-05", "Afternoon", "CS302", "DBMS"),
-            AdmitPaper("5 Jan 2027", "14:00", "CS302", "DBMS"),
+    fun heroSupportingSingularAndDemoWording() {
+        assertEquals(
+            "1 row as printed in ERP · no download offered yet",
+            admitHeroSupporting(1, downloadAvailable = false, isDemo = false),
         )
         assertEquals(
-            listOf("CS301", "CS302"),
-            papers.sortedAdmitPapers().map { it.code },
-        )
-        val card = mockAdmitCard.copy(
-            studentName = "Aarav\n  Deshmukh",
-            registrationStatus = "NOT\n REGISTERED",
-            seatNumber = " A-214 ",
-        )
-        assertEquals("Aarav Deshmukh", card.displayName())
-        assertEquals("NOT REGISTERED", card.displayStatus())
-        assertEquals("A-214", card.displaySeat())
-    }
-
-    @Test
-    fun dotTimesAndNoonSlotsSortByTheirRealStart() {
-        val papers = listOf(
-            AdmitPaper("5 Jan 2027", "2.00 PM", "CS303", "Afternoon dot time"),
-            AdmitPaper("5 Jan 2027", "12 noon", "CS302", "Noon"),
-            AdmitPaper("5 Jan 2027", "12:00 noon", "CS302", "Noon"),
-            AdmitPaper("5 Jan 2027", "9.00 AM", "CS301", "Morning dot time"),
-            AdmitPaper("5 Jan 2027", "Afternoon", "CS304", "Afternoon word"),
-        )
-        // "12 noon" and "12:00 noon" are one sitting; the bare
-        // "Afternoon" word keeps its representative 14:00 start, tied
-        // with the 2.00 PM paper in printed order after dedupe.
-        assertEquals(
-            listOf("CS301", "CS302", "CS303", "CS304"),
-            papers.sortedAdmitPapers().map { it.code },
-        )
-        val paper = AdmitPaper(" 5  Jan 2027 ", " Morning ", " CS301 ", " Data   Structures ")
-        assertEquals("Data Structures", paper.displayCourse())
-        assertEquals("5 Jan 2027 · Morning · CS301", paper.displaySupporting())
-    }
-
-
-    @Test
-    fun dottedMeridiemSecondsAndLabelledBareSlotsSortByRealStart() {
-        val papers = listOf(
-            AdmitPaper("5 Jan 2027", "2:00 p.m.", "CS305", "Dotted meridiem"),
-            AdmitPaper("5 Jan 2027", "1:00:00 PM", "CS304", "Seconds"),
-            AdmitPaper("5 Jan 2027", "Slot 2 - 12 noon", "CS303", "Labelled noon"),
-            AdmitPaper("5 Jan 2027", "9-11:00 AM", "CS302", "Bare to colon range"),
-            AdmitPaper("5 Jan 2027", "Slot 1 - 8 AM", "CS301", "Labelled bare"),
-            AdmitPaper("5 Jan 2027", "Forenoon", "CS300", "Forenoon word"),
-        )
-        // Forenoon keeps the morning representative 9:00, tied with the
-        // 9-11:00 range start in printed order after it.
-        assertEquals(
-            listOf("CS301", "CS302", "CS300", "CS303", "CS304", "CS305"),
-            papers.sortedAdmitPapers().map { it.code },
-        )
-    }
-
-    @Test
-    fun gluedAndHyphenatedSlotLabelsAreNotRangeStarts() {
-        // "Slot-2"/"Slot2" ids previously read as a 2 AM range start,
-        // sorting the 8 AM paper before a genuine 7 AM one.
-        val papers = listOf(
-            AdmitPaper("5 Jan 2027", "Slot-2 - 8:00 AM", "CS302", "Hyphen label"),
-            AdmitPaper("5 Jan 2027", "7:00 AM", "CS301", "Seven AM"),
-            AdmitPaper("5 Jan 2027", "Slot3 - 10:00 AM", "CS303", "Glued label"),
-        )
-        assertEquals(
-            listOf("CS301", "CS302", "CS303"),
-            papers.sortedAdmitPapers().map { it.code },
+            "3 rows as printed in ERP · hall-ticket download offered by ERP (demo)",
+            admitHeroSupporting(3, downloadAvailable = true, isDemo = true),
         )
     }
 }

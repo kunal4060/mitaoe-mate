@@ -41,6 +41,7 @@ import mitaoemate.ui.GroupSegment
 import mitaoemate.ui.ListGroup
 import mitaoemate.ui.LocalContentPadding
 import mitaoemate.ui.LocalOpenDetail
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.Space
 import mitaoemate.ui.StatusChip
 import mitaoemate.ui.Surface
@@ -58,11 +59,13 @@ private const val UNREAD = "Unread"
  * connected rows, detail route per notice. [notices] comes from NoticesPage: the
  * bridge record over the page watch for a real account, the labelled demo bundle
  * only on the explicit demo account. Demo notices are gated to the demo account
- * and labelled at the top when shown.
+ * and labelled at the top when shown. [notices] has no default on purpose: a
+ * caller that forgets it must fail to compile, never silently show the
+ * fictional demo bundle without the demo-account gate.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun NoticesScreen(notices: List<Notice> = demoNotices) {
+fun NoticesScreen(notices: List<Notice>) {
     val tones = AppTheme.tones
     val openDetail = LocalOpenDetail.current
     val account = AppStore.view.account.username
@@ -71,7 +74,7 @@ fun NoticesScreen(notices: List<Notice> = demoNotices) {
     // unexplained empty or partial list. The stale-category guard
     // below still covers a category vanishing within one account.
     var filter by rememberSaveable(account) { mutableStateOf(ALL) }
-    val visible = notices.visibleNotices(AppStore.view.account.demo)
+    val visible = notices.visibleNotices(isDemoAccount(AppStore.view.account.demo, account, LocalUser.current))
     val showingDemo = visible.any { it.isDemo }
     val gatedDemo = visible.isEmpty() && notices.any { it.isDemo }
     val unreadCount = visible.count { NoticeReadState.isUnread(account, it) }
@@ -173,7 +176,7 @@ fun NoticesScreen(notices: List<Notice> = demoNotices) {
                         EmptyView(
                             Lucide.Megaphone,
                             when {
-                                gatedDemo -> "Notices aren't synced yet"
+                                gatedDemo -> "No notices for this account"
                                 activeFilter == UNREAD -> "You're all caught up"
                                 activeFilter == ALL -> "No notices yet"
                                 else -> "No $activeFilter notices"
@@ -181,7 +184,7 @@ fun NoticesScreen(notices: List<Notice> = demoNotices) {
                             Modifier.testTag("notices.empty"),
                             message = when {
                                 gatedDemo ->
-                                    "ERP sync isn't wired yet, so there are no real notices to show. " +
+                                    "There are no real notices to show for this account. " +
                                         "Demo notices only appear on the demo account."
                                 activeFilter == ALL -> "College notices from ERP will appear here."
                                 else -> null
@@ -224,22 +227,26 @@ fun NoticesScreen(notices: List<Notice> = demoNotices) {
     }
 }
 
-/** One notice: body paragraphs as printed, attachment row, mark-read on open. */
+/**
+ * One notice: body paragraphs as printed, attachment row, mark-read on open.
+ * [notices] has no default on purpose (see [NoticesScreen]): the caller must
+ * pass the gated demo bundle or the real record explicitly.
+ */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun NoticeDetailScreen(item: String, notices: List<Notice> = demoNotices) {
+fun NoticeDetailScreen(item: String, notices: List<Notice>) {
     val tones = AppTheme.tones
     val account = AppStore.view.account.username
-    val notice = notices.visibleNotices(AppStore.view.account.demo).firstOrNull { it.id == item }
+    val notice = notices.visibleNotices(isDemoAccount(AppStore.view.account.demo, account, LocalUser.current)).firstOrNull { it.id == item }
     if (notice == null) {
         val gatedDemo = notices.isGatedDemoNotice(item)
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             EmptyView(
                 Lucide.Megaphone,
-                if (gatedDemo) "Notice isn't synced yet" else "Notice not found",
+                if (gatedDemo) "Notice not available" else "Notice not found",
                 Modifier.testTag("notices.detail.empty"),
                 message = if (gatedDemo) {
-                    "ERP sync isn't wired yet. Demo notices only appear on the demo account."
+                    "Demo notices only appear on the demo account."
                 } else {
                     null
                 },
@@ -340,7 +347,7 @@ fun NoticeDetailScreen(item: String, notices: List<Notice> = demoNotices) {
                     ListGroup(
                         "Attachment",
                         footer = if (notice.isDemo) {
-                            "Attachments open in Docs once ERP sync lands; nothing is downloaded in demo data."
+                            "Nothing is downloaded in demo data."
                         } else {
                             // The row is disabled: do not promise Docs until
                             // attachment download is actually wired.

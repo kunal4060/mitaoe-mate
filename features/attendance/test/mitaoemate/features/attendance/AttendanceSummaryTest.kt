@@ -38,6 +38,14 @@ class AttendanceSummaryTest {
         // No printed figure: dash, never a computed present/total.
         assertEquals("–", summary(percent = null).percentLabel())
         assertEquals("–", summary(percent = Double.NaN).percentLabel())
+        // Drifted out-of-range: dash, never clamped into an invented
+        // 0%/100% ERP did not print.
+        assertEquals("–", summary(percent = 150.0).percentLabel())
+        assertEquals("–", summary(percent = -1.0).percentLabel())
+        assertEquals("100%", summary(percent = 100.0).percentLabel())
+        assertEquals("0%", summary(percent = 0.0).percentLabel())
+        // Trailing zeros ERP may print are not invented back.
+        assertEquals("85.5%", summary(percent = 85.50).percentLabel())
     }
 
     @Test

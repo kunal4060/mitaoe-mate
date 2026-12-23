@@ -1,9 +1,7 @@
 package mitaoemate.data
 
-import android.Manifest
 import android.content.ContentValues
 import android.content.Context
-import android.content.pm.PackageManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -33,13 +31,15 @@ import mitaoemate.observability.flow
 
 /**
  * A folder the student chose (Storage Access Framework tree, persistable permission) or, by
- * default, Downloads/mitaoemate. The first save asks which ([prompt], drawn by the design module's
+ * default, Downloads/mitaoemate (on API 28, where MediaStore Downloads does not exist yet and
+ * no storage permission is declared, the app's own external Downloads/mitaoemate instead).
+ * The first save asks which ([prompt], drawn by the design module's
  * `DownloadFolderPrompt`). Rust owns the saved-files bookkeeping (`docs/downloads.json`), so
  * changing the folder moves those files (and only those), and [onMoved] tells Docs (a view over
  * this folder) where each went. Log src `downloads`: counts only.
  */
 actual object Downloads {
-    const val DEFAULT_LABEL = "Downloads/mitaoemate"
+    private const val DEFAULT_LABEL = "Downloads/mitaoemate"
     const val SUBDIR = "mitaoemate"
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO +
@@ -111,12 +111,21 @@ actual object Downloads {
         return folder
     }
 
+    /**
+     * The default folder's display name, API-aware: Downloads/mitaoemate on API 29+,
+     * the app's own App Downloads/mitaoemate on API 28. Distinct from [label], which
+     * names the chosen folder when one is set — the folder dialog's default row must
+     * keep naming the default even then.
+     */
+    fun defaultLabel(): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) DEFAULT_LABEL else "App $DEFAULT_LABEL"
+
     actual fun label(): String = folder?.let { tree ->
         // A restored/corrupt setting may not name a tree URI at all; Settings draws this
         // label in composition, so a malformed value must read as a folder, not crash it.
         runCatching { DocumentsContract.getTreeDocumentId(tree).substringAfterLast(':') }
             .getOrNull()?.ifEmpty { "Chosen folder" } ?: "Chosen folder"
-    } ?: DEFAULT_LABEL
+    } ?: defaultLabel()
 
     suspend fun save(name: String, mime: String, bytes: ByteArray, flow: String? = null): Uri =
         saveStream(name, mime, flow) { bytes.inputStream() }.first
@@ -217,16 +226,11 @@ actual object Downloads {
             // Q), so the query above would throw NoClassDefFoundError and the
             // default folder would never list — reconcile could never catch up
             // with files deleted/renamed/added there. [write] lands plain files
-            // in one of these roots; list them all. Without the storage
-            // permission the public root is indistinguishable from never-created
-            // (exists/isDirectory both read false), so a fallback-only listing
-            // would be partial and reconcile would read the public files as
-            // deleted: null instead. A root that exists but can't be listed is
-            // the same partial-listing hazard.
-            // WRITE is the declared permission (manifest, maxSdk 28) and implies read.
-            if (ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-                return@runCatching null
-            }
+            // in one of these roots (the app's own external Downloads, or the
+            // internal fallback when no external storage is mounted); both are
+            // readable without any storage permission, so list them all. A root
+            // that exists but can't be listed is a partial-listing hazard
+            // (reconcile would read its files as deleted): null instead.
             val seen = mutableSetOf<String>()
             buildList<FolderFile> {
                 for (root in downloadRoots(ctx)) {
@@ -575,18 +579,15 @@ actual object Downloads {
                 throw e
             }
         }
-        // API 28: the public Downloads needs WRITE_EXTERNAL_STORAGE (manifest, maxSdk 28); without
-        // it, the app's own external Downloads.
-        @Suppress("DEPRECATION")
-        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), SUBDIR)
-            .takeIf { (it.isDirectory || it.mkdirs()) && it.canWrite() }
-            // getExternalFilesDir is null with no external storage mounted; the
-            // app-private files dir still lets the save land instead of crashing.
-            ?: File(
-                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                    ?: File(context.filesDir, Environment.DIRECTORY_DOWNLOADS),
-                SUBDIR,
-            ).apply { mkdirs() }
+        // API 28: no storage permission is declared, so the default folder is the
+        // app's own external Downloads (readable/writable without a grant).
+        val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?.let { File(it, SUBDIR) }
+            ?.takeIf { (it.isDirectory || it.mkdirs()) && it.canWrite() }
+            // getExternalFilesDir is null with no external storage mounted (and
+            // its folder may be uncreatable/unwritable); the app-private files
+            // dir still lets the save land instead of crashing.
+            ?: File(File(context.filesDir, Environment.DIRECTORY_DOWNLOADS), SUBDIR).apply { mkdirs() }
         check(dir.isDirectory) { "can't create the file" }
         var file = File(dir, name)
         var n = 1
@@ -602,7 +603,7 @@ actual object Downloads {
 
     /**
      * True when [uri] can only name a file this app manages in a download folder: a
-     * plain file under the public/app Downloads/mitaoemate (or the legacy files/docs,
+     * plain file under the app's own Downloads/mitaoemate (or the legacy files/docs,
      * never its index.json), a MediaStore Downloads row, or another provider's
      * document (SAF grant-gated by that provider). Our own providers and every other
      * file:// path are refused, so a corrupt index/saved entry cannot make Docs or a
@@ -626,9 +627,7 @@ actual object Downloads {
     }.getOrDefault(false)
 
     /** The plain-file download folders [write]'s API 28 branch can land in. */
-    @Suppress("DEPRECATION")
     private fun downloadRoots(context: Context): List<File> = listOfNotNull(
-        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), SUBDIR),
         context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, SUBDIR) },
         File(context.filesDir, "${Environment.DIRECTORY_DOWNLOADS}/$SUBDIR"),
     )

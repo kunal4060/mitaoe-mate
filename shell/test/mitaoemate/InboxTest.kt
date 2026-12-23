@@ -40,6 +40,18 @@ class InboxTest {
     }
 
     @Test
+    fun `the inbox visit is keyed to its owner, normalised`() {
+        // Padding/case variants of one username are the same owner (no
+        // mid-visit reset); a different student is a different key, so
+        // the previous list/dialog can never act on their inbox. A
+        // blank name is nobody, not a real account.
+        assertEquals("demo2026", inboxOwnerKey(" DEMO2026 "))
+        assertEquals(inboxOwnerKey("Student1"), inboxOwnerKey(" student1 "))
+        assertEquals(null, inboxOwnerKey(null))
+        assertEquals(null, inboxOwnerKey("   "))
+    }
+
+    @Test
     fun `a change arriving while the inbox is open reloads it once loaded`() {
         // The open list (empty state included) must not stay stale under a
         // rising badge; before the first load lands, that load accounts for it.

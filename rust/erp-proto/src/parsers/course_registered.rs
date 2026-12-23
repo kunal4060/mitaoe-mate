@@ -35,7 +35,8 @@
 
 use crate::error::{ErpError, ErpResult};
 use crate::parsers::mock_html::{
-    MAX_BODY_BYTES, MAX_ROWS, PageBudget, mock_page_attr, mock_page_bool, mock_rows, short,
+    MAX_BODY_BYTES, MAX_ROWS, PageBudget, has_mock_marker, mock_page_attr, mock_page_bool,
+    mock_rows, short,
 };
 use crate::term::MAX_TERM_LABEL_CHARS;
 use crate::types::{CourseRegisteredData, CourseType, RegisteredCourse};
@@ -46,7 +47,7 @@ pub fn parse_course_registered(
     html: &str,
     fetched_at_unix: u64,
 ) -> ErpResult<CourseRegisteredData> {
-    if html.contains("MOCK FIXTURE") {
+    if has_mock_marker(html) {
         parse_mock_course_registered(html, fetched_at_unix)
     } else {
         parse_real_course_registered(html, fetched_at_unix)

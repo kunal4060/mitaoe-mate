@@ -108,7 +108,11 @@ class AndroidNetPort internal constructor(
             drainingWs = true
             ++wsDrainToken
         }
-        drainPendingWs(sink, token)
+        // attach is a synchronous caller: a sink failure flushing the
+        // buffered events must reach it, not vanish. The finally in
+        // drainPendingWs still disarms drainingWs, so the events left
+        // queued drain on the next emit instead of wedging.
+        drainPendingWs(sink, token, propagateFailure = true)
     }
 
     private fun emitWs(event: WsEvent) {
@@ -152,7 +156,7 @@ class AndroidNetPort internal constructor(
         ).distinct()
     }
 
-    private fun drainPendingWs(sink: WsSink, token: Long) {
+    private fun drainPendingWs(sink: WsSink, token: Long, propagateFailure: Boolean = false) {
         try {
             while (true) {
                 val next = synchronized(wsLock) {
@@ -165,12 +169,20 @@ class AndroidNetPort internal constructor(
                 }
                 // Deliver to the currently attached sink, not the one that
                 // started this drain: a re-attach (new Core) mid-drain must
-                // not keep feeding events to the superseded sink. A sink
-                // throw drops that one event instead of wedging the queue
-                // (a queued Closed would otherwise sit until a later event
-                // happened to restart the drain).
+                // not keep feeding events to the superseded sink. On the
+                // emit path (a socket reader thread) a sink throw drops
+                // that one event and the drain continues, instead of
+                // wedging the queue or killing the reader (a queued Closed
+                // would otherwise sit until a later event happened to
+                // restart the drain). On the attach path the throw
+                // propagates to the synchronous caller; the finally below
+                // disarms drainingWs either way, so the queue never wedges.
                 val current = synchronized(wsLock) { wsSink } ?: sink
-                runCatching { deliverWs(current, next) }
+                if (propagateFailure) {
+                    deliverWs(current, next)
+                } else {
+                    runCatching { deliverWs(current, next) }
+                }
             }
         } finally {
             // Only the current drainer disarms the flag. The empty-queue exit above

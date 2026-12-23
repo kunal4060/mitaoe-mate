@@ -206,3 +206,26 @@ fn demo_seed_fills_only_an_empty_demo_inbox_and_never_notifies() {
     core.seed_demo_inbox(Some(&notices), None);
     assert!(core.changes("t".into()).is_empty());
 }
+
+#[test]
+fn inbox_is_owner_stamped_and_never_inherited() {
+    // HIGH-2: entries recorded for one student read empty for the
+    // next, even if the inbox file survives teardown.
+    let clock = ManualClock::default();
+    let (core, _erp) = crate::test_erp::signed_in("inbox-owner", &clock);
+    core.record_inbox_changes(CacheNamespace::Real, vec![notice_change("Mock")]);
+    assert_eq!(core.changes("t".into()).len(), 1);
+
+    let other = crate::Session::new(
+        crate::Account {
+            username: "22BCE0002".into(),
+            password: mmate_domain::foundations::secret::SecretString::from("pw".to_string()),
+            registration_number: None,
+        },
+        &core.shared,
+    )
+    .unwrap();
+    core.install(other);
+    assert!(core.changes("t".into()).is_empty(), "inbox not inherited");
+    assert_eq!(core.unseen_changes("t".into()), 0);
+}

@@ -60,14 +60,24 @@ multiple-versions = "warn"
 # Path dependencies between the workspace's own (unpublished) crates are fine.
 wildcards = "deny"
 allow-wildcard-paths = true
-# TLS is rustls + ring with bundled webpki roots everywhere (see the reqwest
-# note in Cargo.toml): the server images carry no system certificates and
-# the phone .so must not grow a second TLS stack. None of these is in
-# Cargo.lock today; the ban stops one arriving transitively unnoticed.
+# Runtime TLS in `reqwest`-feature builds (server/desktop/MCP/tests) is
+# rustls + ring with bundled webpki roots, preconfigured (see the reqwest
+# note in Cargo.toml): the server images carry no system certificates.
+# That is a runtime property, not a graph one: `rustls-no-provider` still
+# pulls `rustls-platform-verifier` and its native-certs/Android/Apple
+# helpers into those builds' graph (they are in Cargo.lock; preconfiguring
+# keeps them unused), so they are deliberately not banned here — a ban
+# would fail on reqwest itself. The shipped Android build enables no
+# `reqwest` feature, so the phone .so carries neither reqwest nor the
+# verifier crates and must not grow a second TLS stack; note this file's
+# `all-features = true` graph still checks the reqwest graph against the
+# Android targets above, which is wider than the shipped build. None of
+# the crates banned below is in Cargo.lock today; the ban stops one
+# arriving transitively unnoticed.
 deny = [
   { name = "openssl", reason = "TLS is rustls + ring; no system OpenSSL/certificates in the server images or the app" },
   { name = "openssl-sys", reason = "TLS is rustls + ring; no system OpenSSL/certificates in the server images or the app" },
-  { name = "native-tls", reason = "TLS is rustls + ring with bundled webpki roots on every target" },
+  { name = "native-tls", reason = "runtime TLS in reqwest-feature builds is rustls + ring with bundled webpki roots; shipped Android has no reqwest" },
   # reqwest 0.13's `rustls` feature (not used here; see Cargo.toml) means
   # aws-lc-rs: enabling it, or a transitive dep doing so, must fail here
   # rather than silently swapping the crypto provider away from ring.

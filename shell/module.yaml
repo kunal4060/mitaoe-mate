@@ -20,6 +20,7 @@ dependencies:
   - //features/settings: exported
   - //features/login: exported
   - //features/admitcard: exported
+  - //features/assignments: exported
   - //features/attendance: exported
   - //features/timetable: exported
   - //features/calendar: exported
@@ -34,6 +35,14 @@ dependencies:
   - //features/erp: exported
   - //features/wrapped: exported
   - //features/write: exported
+  - //features/courseregistered: exported
+  - //features/dashboard: exported
+  - //features/examregistration: exported
+  - //features/feedback: exported
+  - //features/grievance: exported
+  - //features/mentor: exported
+  - //features/placement: exported
+  - //features/studentdetail: exported
   # Typed back stack and predictive back for the shell (Compose Multiplatform build).
   # Shell.kt imports androidx.navigation3.runtime.NavEntry directly; it
   # previously arrived only transitively through navigation3-ui, so a

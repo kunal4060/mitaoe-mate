@@ -15,8 +15,15 @@
 //!
 //! Each file is one stamped JSON envelope
 //! `{ page, stamp: { term, generation, fetched_at_unix,
-//! schema_version }, payload }`, where `payload` is the page's typed
-//! `erp-proto` shape. Page names, cache paths, schema versions and
+//! schema_version }, owner, payload }`, where `payload` is the
+//! page's typed `erp-proto` shape and `owner` is the fetching
+//! student's owner stamp (a SHA-256 hash of the username, never
+//! the username itself). Beside the envelopes, the namespace root
+//! holds the app's current-term record `current-term.json`
+//! (`{"version":1,"session":…,"semester":…,"owner":…}`), written
+//! by the core with the same stamp: it is this reader's owner
+//! manifest, the app's declaration of whose cache this tree is.
+//! Page names, cache paths, schema versions and
 //! freshness TTLs all come from the `erp-proto` page registry
 //! ([`PageSpec`]), never from literals here, so this read path cannot
 //! drift from the app's cache format: a schema bump in `erp-proto`
@@ -27,6 +34,18 @@
 //!
 //! Honesty rules, same as the mock core's contract but with real data:
 //!
+//! - **Owner-verified, never account-blind.** This server knows no
+//!   username and holds no credential, so it binds every envelope
+//!   to the owner manifest: an envelope whose `owner` stamp differs
+//!   from `current-term.json`'s — or carries no stamp at all, as
+//!   pre-stamping orphans a failed sign-out teardown left do — is
+//!   `cache_unavailable`, exactly as the app refuses another
+//!   student's envelope. A missing, corrupt, unstamped or
+//!   wrong-version manifest verifies nobody, so every present
+//!   envelope is unavailable until the app syncs again: serving a
+//!   previous student's cache because the manifest went missing
+//!   would be the account-blind failure this rule exists to close.
+//!   The stamp itself is never emitted in any answer or error.
 //! - **Absent cache is unavailable, never mock.** A page with no
 //!   envelope (not synced yet, corrupt, wrong page/schema/term,
 //!   unreadable, or a term-scoped page with no term configured) is a
@@ -56,10 +75,13 @@
 //!   `fetched_at_unix` is stripped: the freshness envelope owns fetch
 //!   time. There is no payment, write or credential surface here, as
 //!   anywhere in this crate (PLAN.md section 4d/4e); fees are printed
-//!   balances only, and the hostel ledger is read only if its
-//!   envelope exists (its page stays disabled in the registry until
-//!   a non-payment read source is verified — reading a present file
-//!   navigates nothing).
+//!   balances only, and the hostel ledger is never read or served
+//!   while its page stays disabled in the registry: until a
+//!   non-payment read source is verified and the registry enables
+//!   it, a present `hostel_fees` envelope proves nothing about its
+//!   provenance (it could only have come from the excluded payment
+//!   page or a planted file), so `hostel` is always null with an
+//!   honest note and the envelope is not even opened.
 //! - **Demo namespace is demo.** Pointing this core at the `demo`
 //!   namespace (the app's fictional-data mirror) makes
 //!   [`CoreData::is_mock`] true, stamps `source: mock` and injects
@@ -82,8 +104,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use erp_proto::cache_guard::PageStamp;
 use erp_proto::pagespec::{
     ADMIT_CARD, ATTENDANCE, ATTENDANCE_HISTORY, COURSE_REGISTERED, DASHBOARD, EXAM_REGISTRATION,
-    EXAM_SCHEDULE, FEES, HOLIDAYS, HOSTEL_FEES, INTERNAL_MARKS, INTERNAL_MARKS_DETAIL, NOTICES,
-    PLACEMENT, PROFILE, PageSpec, Query, RESULTS, TIMETABLE,
+    EXAM_SCHEDULE, FEES, HOLIDAYS, INTERNAL_MARKS, INTERNAL_MARKS_DETAIL, NOTICES, PLACEMENT,
+    PROFILE, PageSpec, Query, RESULTS, TIMETABLE,
 };
 use erp_proto::term::TermKey;
 use erp_proto::types::{
@@ -103,6 +125,20 @@ use crate::error::CoreError;
 /// this reader would then honestly report every page unavailable
 /// rather than read the wrong tree).
 const ERP_CACHE_ROOT: &str = "erp-pages";
+
+/// The app's current-term record inside each namespace root,
+/// mirroring `erp_bridge::cache_io::CURRENT_TERM_FILE`. The core
+/// writes it owner-stamped (`{"version":1,"session":…,
+/// "semester":…,"owner":…}`); here it doubles as the owner
+/// manifest every envelope is verified against (see module docs).
+/// The name is reserved in the bridge — no page envelope may land
+/// on it — so reading it can never be reading a page.
+const CURRENT_TERM_FILE: &str = "current-term.json";
+
+/// Read cap for the current-term record, matching the bridge's:
+/// two short labels plus a 64-hex owner stamp, ~200 bytes. Past
+/// this it is corrupt and verifies nobody.
+const MAX_CURRENT_TERM_BYTES: u64 = 2048;
 
 /// Read cap for one envelope, matching the bridge cache I/O cap: a
 /// restored/tampered file far past this is corrupt (= unavailable),
@@ -168,7 +204,56 @@ impl CacheNamespace {
 struct Envelope<T> {
     page: String,
     stamp: PageStamp,
+    /// Hash of the username this envelope was fetched for (the
+    /// bridge's `owner_stamp`), never the username itself and
+    /// never a credential. `None` only in envelopes written
+    /// before owner stamping; those verify against nobody and
+    /// are refused like another student's (see module docs).
+    #[serde(default)]
+    owner: Option<String>,
     payload: T,
+}
+
+/// The current-term record, decoded: the bridge's `CurrentTerm`
+/// wire shape. Labels go through [`TermKey::new`] on read, so a
+/// corrupt or hand-edited file verifies nobody, never a smuggled
+/// path; the owner stamp is the manifest half this reader binds
+/// envelopes to.
+#[derive(Deserialize)]
+struct CurrentTerm {
+    version: u32,
+    session: String,
+    semester: String,
+    #[serde(default)]
+    owner: Option<String>,
+}
+
+/// Whether `stamp` has the owner stamp's exact shape: the bridge
+/// hashes with SHA-256 and hex-encodes, so a stamp is 64
+/// lowercase hex characters. Anything else (empty, truncated,
+/// a username typed in by hand) is not a stamp the app wrote,
+/// and two such non-stamps must never "match" each other into
+/// serving a cache.
+fn is_owner_stamp(stamp: &str) -> bool {
+    stamp.len() == 64
+        && stamp
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// The owner a current-term record vouches for, or `None` when it
+/// vouches for nobody: corrupt JSON, a version this build does
+/// not know, labels [`TermKey`] refuses, or a missing/malformed
+/// owner stamp. Pure: no filesystem, unit-tested. Mirrors the
+/// bridge's `current_term` filters, with the reader's own student
+/// replaced by "a stamp must be present and well-formed".
+fn manifest_owner(bytes: &[u8]) -> Option<String> {
+    let stored: CurrentTerm = serde_json::from_slice(bytes).ok()?;
+    if stored.version != 1 {
+        return None;
+    }
+    TermKey::new(stored.session, stored.semester).ok()?;
+    stored.owner.filter(|owner| is_owner_stamp(owner))
 }
 
 fn unavailable(what: &str, detail: impl Into<String>) -> CoreError {
@@ -191,7 +276,11 @@ fn system_now_unix() -> u64 {
 /// never guessed from the cache tree: archived terms sit beside the
 /// current one, and picking whichever envelope is newest would
 /// silently serve an archived term as current whenever the current
-/// term has not synced yet.
+/// term has not synced yet. The owner is never a constructor
+/// argument either: it is read from the app's own manifest in
+/// the cache tree on every envelope read (module docs), so this
+/// core cannot be pointed at one student's tree while claiming
+/// another's identity.
 #[derive(Clone)]
 pub struct CacheCore {
     data_dir: PathBuf,
@@ -337,14 +426,75 @@ impl CacheCore {
         }
     }
 
+    /// The owner stamp this namespace's manifest vouches for:
+    /// `current-term.json` in the namespace root, read with the
+    /// same discipline as an envelope (no symlink components
+    /// below the data dir, regular file only, capped read).
+    /// Every failure — absent, symlinked, oversize, corrupt,
+    /// wrong version, unstamped — is `cache_unavailable` for
+    /// `page`: a manifest that cannot be read verifies nobody,
+    /// and an unverified cache is never served (module docs).
+    /// The stamp is returned for comparison only; it is never
+    /// put in an error, a log or an answer.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "symlink_metadata only refuses a symlinked manifest path \
+                  before the capped File::open; it reads no file content"
+    )]
+    fn expected_owner(&self, page: &'static str) -> Result<String, CoreError> {
+        let unverified = || {
+            unavailable(
+                page,
+                "the cache owner record is missing or unusable, so this \
+                 cache cannot be verified as the current student's; open \
+                 MITAOE Mate and sync, then retry",
+            )
+        };
+        // No symlink components below the data directory, exactly
+        // as `path_for` refuses them for envelopes: a manifest
+        // linked in from another tree would vouch for that tree's
+        // student over this one's envelopes (or the reverse).
+        let mut component = self.data_dir.clone();
+        for segment in [ERP_CACHE_ROOT, self.namespace.segment(), CURRENT_TERM_FILE] {
+            component.push(segment);
+            match std::fs::symlink_metadata(&component) {
+                Ok(meta) if !meta.file_type().is_symlink() => {}
+                _ => return Err(unverified()),
+            }
+        }
+        // The final component must be a regular file: a FIFO or
+        // device at the manifest path would block the open/read.
+        match std::fs::symlink_metadata(&component) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            _ => return Err(unverified()),
+        }
+        let file = File::open(&component).map_err(|_| unverified())?;
+        let mut bytes = Vec::new();
+        // Capped read: one byte past the cap proves oversize
+        // without allocating the whole tampered file.
+        if file
+            .take(MAX_CURRENT_TERM_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() as u64 > MAX_CURRENT_TERM_BYTES
+        {
+            return Err(unverified());
+        }
+        manifest_owner(&bytes).ok_or_else(unverified)
+    }
+
     /// Decodes one envelope's JSON for `spec`, refusing corrupt
-    /// bytes, a different page, a stale parser schema, or another
-    /// term's payload — the bridge `decode_cache` rules, re-owned
-    /// here (see module docs). Pure: no filesystem, unit-tested.
+    /// bytes, a different page, a stale parser schema, another
+    /// term's payload, or another student's owner stamp — the
+    /// bridge `decode_cache_owned` rules, re-owned here (see
+    /// module docs). `expected_owner` is the manifest's stamp;
+    /// an unstamped envelope mismatches it by construction.
+    /// Pure: no filesystem, unit-tested.
     fn decode<T: DeserializeOwned>(
         &self,
         spec: &PageSpec<T>,
         json_text: &str,
+        expected_owner: &str,
     ) -> Result<Envelope<T>, CoreError> {
         let envelope: Envelope<T> = serde_json::from_str(json_text).map_err(|_| {
             unavailable(
@@ -375,6 +525,16 @@ impl CacheCore {
                 spec.name,
                 "the cached envelope belongs to another term; sync the current \
                  term in MITAOE Mate",
+            ));
+        }
+        // Owner last, mirroring the bridge: page/schema/term say
+        // what this envelope claims to be, the stamp says whose
+        // it is. Neither stamp value is echoed in the refusal.
+        if envelope.owner.as_deref() != Some(expected_owner) {
+            return Err(unavailable(
+                spec.name,
+                "the cached envelope belongs to a different student account; \
+                 open MITAOE Mate, sign in and sync, then retry",
             ));
         }
         Ok(envelope)
@@ -431,6 +591,14 @@ impl CacheCore {
                 ));
             }
         }
+        // A present envelope is served only under a verified
+        // owner: the manifest is re-read for every envelope, so
+        // a student switch landing mid-merge (popups, joined
+        // pages) mismatches the next envelope instead of mixing
+        // two students into one answer. Absence above stays
+        // `Ok(None)` — no envelope, nothing to verify, and the
+        // optional-page absence semantics are unchanged.
+        let expected_owner = self.expected_owner(spec.name)?;
         let file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -474,7 +642,7 @@ impl CacheCore {
                  MITAOE Mate",
             )
         })?;
-        self.decode(spec, &json_text)
+        self.decode(spec, &json_text, &expected_owner)
             .map(|envelope| Some((envelope, consumed)))
     }
 
@@ -1434,13 +1602,18 @@ impl CoreData for CacheCore {
     fn fees_readonly(&self) -> Result<Snapshot, CoreError> {
         // Read-only display as printed; no payment in app or via MCP.
         // The hostel ledger's page is disabled in the registry (its
-        // only known source is an excluded payment page), so its
-        // envelope normally does not exist and the answer is an
-        // honest null plus note. If one is present (a verified
-        // non-payment source landed), it is read like any other
-        // envelope — reading a file navigates nothing. A present
-        // but corrupt/wrong-kind hostel envelope fails the call:
-        // "not verified yet" would be a false claim about it.
+        // only known source is an excluded payment page, and no
+        // non-payment read source is verified), so the hostel
+        // envelope is not read at all — not even to check it. A
+        // present, owner-matching `hostel_fees` file proves nothing
+        // about provenance while the registry disables the page: it
+        // could only have come from the excluded payment page or a
+        // planted file, and serving it would launder either into
+        // trusted figures. `hostel` therefore stays an honest null
+        // plus note until the registry enables a verified
+        // non-payment source; only then may this read it. A planted
+        // or corrupt hostel file likewise cannot fail this call or
+        // drag its freshness stamp into the answer.
         let academic = self.read_required(&FEES, &self.query())?;
         if academic.payload.kind != FeeKind::Academic {
             return Err(unavailable(
@@ -1449,33 +1622,15 @@ impl CoreData for CacheCore {
                  again in MITAOE Mate",
             ));
         }
-        let hostel = self.read(&HOSTEL_FEES, &self.query())?;
-        if let Some(hostel) = &hostel
-            && hostel.payload.kind != FeeKind::Hostel
-        {
-            return Err(unavailable(
-                HOSTEL_FEES.name,
-                "the cached hostel fees envelope is not the hostel ledger; \
-                 sync again in MITAOE Mate",
-            ));
-        }
         let data = json!({
             "note": "read-only display as printed; no payment in app or via MCP; \
                      a row with cancelled YES is void and must not be counted \
                      in any total; receipt_no is printed text only, never a link",
             "academic": fee_ledger_json(&academic.payload),
-            "hostel": hostel.as_ref().map(|envelope| fee_ledger_json(&envelope.payload)),
-            "hostel_note": if hostel.is_some() {
-                Value::Null
-            } else {
-                json!("hostel figures only once a non-payment read source is verified")
-            },
+            "hostel": Value::Null,
+            "hostel_note": "hostel figures only once a non-payment read source is verified",
         });
-        let mut parts: Vec<(&PageStamp, u64)> = vec![(&academic.stamp, FEES.freshness_ttl_secs)];
-        if let Some(hostel) = &hostel {
-            parts.push((&hostel.stamp, HOSTEL_FEES.freshness_ttl_secs));
-        }
-        Ok(self.snapshot(data, &parts))
+        Ok(self.snapshot(data, &[(&academic.stamp, FEES.freshness_ttl_secs)]))
     }
 
     fn notices(&self, args: &NoticesArgs) -> Result<Snapshot, CoreError> {
@@ -1663,7 +1818,21 @@ mod tests {
         CacheCore::new("/nonexistent-data-dir", Some(term()))
     }
 
+    /// A well-formed owner stamp (64 lowercase hex, as the
+    /// bridge's SHA-256 hex encoding produces).
+    const OWNER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const OTHER_OWNER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
     fn envelope_json(page: &str, schema: u32, term_json: Value) -> String {
+        envelope_json_owned(page, schema, term_json, Some(OWNER))
+    }
+
+    fn envelope_json_owned(
+        page: &str,
+        schema: u32,
+        term_json: Value,
+        owner: Option<&str>,
+    ) -> String {
         json!({
             "page": page,
             "stamp": {
@@ -1672,6 +1841,7 @@ mod tests {
                 "fetched_at_unix": 1_767_225_600_u64,
                 "schema_version": schema,
             },
+            "owner": owner,
             "payload": {
                 "semester": "Sem 5",
                 "session": "2026-27",
@@ -1692,7 +1862,7 @@ mod tests {
             json!({"session": "2026-27", "semester": "Sem 5"}),
         );
         let envelope = core()
-            .decode(&ATTENDANCE, &text)
+            .decode(&ATTENDANCE, &text, OWNER)
             .expect("well-formed envelope decodes");
         assert_eq!(envelope.stamp.generation, SyncGeneration(7));
         assert_eq!(envelope.payload.summary.total, 1);
@@ -1717,11 +1887,97 @@ mod tests {
             ),
             envelope_json("attendance", ATTENDANCE.schema_version, Value::Null),
         ] {
-            let Err(error) = core.decode(&ATTENDANCE, &text) else {
+            let Err(error) = core.decode(&ATTENDANCE, &text, OWNER) else {
                 panic!("refused envelope: {text}");
             };
             assert_eq!(error.kind(), "cache_unavailable", "{text}");
         }
+    }
+
+    #[test]
+    fn decode_refuses_another_students_and_unstamped_envelopes() {
+        let core = core();
+        let good_term = json!({"session": "2026-27", "semester": "Sem 5"});
+        // Another student's stamp, a null stamp, and a truly
+        // absent stamp key (pre-stamping orphan shape) all refuse
+        // identically — and neither stamp value rides the error.
+        let mut unstamped: Value = serde_json::from_str(&envelope_json(
+            "attendance",
+            ATTENDANCE.schema_version,
+            good_term.clone(),
+        ))
+        .expect("envelope value");
+        unstamped
+            .as_object_mut()
+            .expect("envelope object")
+            .remove("owner");
+        for text in [
+            envelope_json_owned(
+                "attendance",
+                ATTENDANCE.schema_version,
+                good_term.clone(),
+                Some(OTHER_OWNER),
+            ),
+            envelope_json_owned(
+                "attendance",
+                ATTENDANCE.schema_version,
+                good_term.clone(),
+                None,
+            ),
+            unstamped.to_string(),
+        ] {
+            let Err(error) = core.decode(&ATTENDANCE, &text, OWNER) else {
+                panic!("refused envelope: {text}");
+            };
+            assert_eq!(error.kind(), "cache_unavailable", "{text}");
+            assert!(
+                !error.message().contains(OWNER) && !error.message().contains(OTHER_OWNER),
+                "stamp never echoed: {error}"
+            );
+        }
+        // The matching stamp is the one that decodes.
+        let text = envelope_json_owned(
+            "attendance",
+            ATTENDANCE.schema_version,
+            good_term,
+            Some(OTHER_OWNER),
+        );
+        assert!(core.decode(&ATTENDANCE, &text, OTHER_OWNER).is_ok());
+    }
+
+    #[test]
+    fn manifest_owner_vouches_only_for_a_well_formed_stamped_record() {
+        let record = |value: Value| manifest_owner(value.to_string().as_bytes());
+        assert_eq!(
+            record(json!({"version": 1, "session": "2026-27",
+                          "semester": "Sem 5", "owner": OWNER})),
+            Some(OWNER.to_string())
+        );
+        // Unstamped (pre-stamping record), null-stamped, a stamp
+        // that is not 64 lowercase hex, a version this build does
+        // not know, labels TermKey refuses, and corrupt bytes all
+        // vouch for nobody.
+        for value in [
+            json!({"version": 1, "session": "2026-27", "semester": "Sem 5"}),
+            json!({"version": 1, "session": "2026-27", "semester": "Sem 5",
+                   "owner": null}),
+            json!({"version": 1, "session": "2026-27", "semester": "Sem 5",
+                   "owner": ""}),
+            json!({"version": 1, "session": "2026-27", "semester": "Sem 5",
+                   "owner": "STUDENT1"}),
+            json!({"version": 1, "session": "2026-27", "semester": "Sem 5",
+                   "owner": OWNER.to_uppercase()}),
+            json!({"version": 2, "session": "2026-27", "semester": "Sem 5",
+                   "owner": OWNER}),
+            json!({"version": 1, "session": "", "semester": "Sem 5",
+                   "owner": OWNER}),
+            json!({"version": 1, "session": "2026-27", "semester": "Sem 5",
+                   "owner": 42}),
+        ] {
+            assert_eq!(record(value.clone()), None, "{value}");
+        }
+        assert_eq!(manifest_owner(b"{not json"), None);
+        assert_eq!(manifest_owner(b""), None);
     }
 
     #[test]

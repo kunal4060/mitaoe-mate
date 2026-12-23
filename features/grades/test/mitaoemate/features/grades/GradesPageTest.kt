@@ -18,16 +18,64 @@ class GradesPageTest {
     @Test
     fun demoStandingAndDemoIdentityGetTheDemoBundle() {
         assertEquals(GradesDataSource.DemoBundle, gradesDataSource(demoStanding = true, username = "DEMO2026"))
-        // Identity named before the standing flips, padded or not.
+        // Identity named before the standing flips, padded or not,
+        // in either slice. DemoDataLabel is unconditional and the
+        // caller gates it on this judgement (isDemo), so a padded
+        // demo username gets the fictional bundle and its label
+        // together, never one without the other.
         assertEquals(GradesDataSource.DemoBundle, gradesDataSource(demoStanding = false, username = "DEMO2026"))
         assertEquals(GradesDataSource.DemoBundle, gradesDataSource(demoStanding = false, username = " demo2026 "))
+        assertEquals(
+            GradesDataSource.DemoBundle,
+            gradesDataSource(demoStanding = false, username = null, localUser = " demo2026 "),
+        )
+        assertEquals(
+            GradesDataSource.DemoBundle,
+            gradesDataSource(demoStanding = false, username = "DEMO2026", localUser = "  "),
+        )
+        // Nobody named: standing alone decides (null/blank is
+        // transition noise, not a real account).
+        assertEquals(GradesDataSource.DemoBundle, gradesDataSource(demoStanding = true, username = null))
+        assertEquals(GradesDataSource.DemoBundle, gradesDataSource(demoStanding = true, username = ""))
+        assertEquals(GradesDataSource.DemoBundle, gradesDataSource(demoStanding = true, username = "   "))
+        assertEquals(
+            GradesDataSource.DemoBundle,
+            gradesDataSource(demoStanding = true, username = "  ", localUser = null),
+        )
     }
 
     @Test
     fun realAndSignedOutAccountsGetTheBridgeNeverDemo() {
         assertEquals(GradesDataSource.Bridge, gradesDataSource(demoStanding = false, username = "student1"))
+        // Identity first: a named real username beats a stale Demo
+        // standing — the old `demo || DEMO2026` gate handed
+        // fictional grades to exactly this account.
+        assertEquals(GradesDataSource.Bridge, gradesDataSource(demoStanding = true, username = "student1"))
+        assertEquals(GradesDataSource.Bridge, gradesDataSource(demoStanding = true, username = " student1 "))
+        assertEquals(GradesDataSource.Bridge, gradesDataSource(demoStanding = true, username = "DEMO2027"))
+        // Guarded multi-identity: a real identity in either slice
+        // wins — a real LocalUser beats a stale Demo standing and
+        // a DEMO2026 account username, and a real account username
+        // beats a DEMO2026 LocalUser.
+        assertEquals(
+            GradesDataSource.Bridge,
+            gradesDataSource(demoStanding = true, username = "DEMO2026", localUser = "student1"),
+        )
+        assertEquals(
+            GradesDataSource.Bridge,
+            gradesDataSource(demoStanding = true, username = null, localUser = " student1 "),
+        )
+        assertEquals(
+            GradesDataSource.Bridge,
+            gradesDataSource(demoStanding = false, username = "DEMO2026", localUser = "student1"),
+        )
+        assertEquals(
+            GradesDataSource.Bridge,
+            gradesDataSource(demoStanding = true, username = "student1", localUser = "DEMO2026"),
+        )
         assertEquals(GradesDataSource.Bridge, gradesDataSource(demoStanding = false, username = null))
         assertEquals(GradesDataSource.Bridge, gradesDataSource(demoStanding = false, username = ""))
+        assertEquals(GradesDataSource.Bridge, gradesDataSource(demoStanding = false, username = "   "))
         assertEquals(GradesDataSource.Bridge, gradesDataSource(demoStanding = false, username = "DEMO2027"))
     }
 

@@ -30,7 +30,8 @@ use std::collections::HashMap;
 
 use crate::error::{ErpError, ErpResult};
 use crate::parsers::mock_html::{
-    MAX_BODY_BYTES, MAX_ROWS, PageBudget, mock_page_attr, mock_rows, parse_slot_range, short,
+    MAX_BODY_BYTES, MAX_ROWS, PageBudget, has_mock_marker, mock_page_attr, mock_rows,
+    parse_slot_range, short,
 };
 use crate::types::{TimetableData, TimetableSlot, Weekday};
 
@@ -142,7 +143,7 @@ pub fn parse_timetable(html: &str, fetched_at_unix: u64) -> ErpResult<TimetableD
     }
     // Mock fixtures keep their exact contract; anything else is a
     // real dashboard body and goes through the header-anchor path.
-    if html.contains("MOCK FIXTURE") {
+    if has_mock_marker(html) {
         return parse_timetable_mock(html, fetched_at_unix);
     }
     parse_timetable_real(html, fetched_at_unix)

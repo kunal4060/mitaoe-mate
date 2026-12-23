@@ -4,6 +4,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import mitaoemate.core.ActivityEntry
 import mitaoemate.core.ActivityRun
 import mitaoemate.core.TrackEnd
+import mitaoemate.observability.Inspector
 import mitaoemate.observability.Log
 
 val ActivityEntry.isRunning: Boolean get() = run is ActivityRun.Running
@@ -24,7 +25,18 @@ val ActivityEntry.problem: Problem? get() = (run as? ActivityRun.Failed)?.proble
  * [AppStore.view.activity]. Each entry is one flow, so "Details" opens it in the Inspector.
  */
 object Activity {
-    val entries: List<ActivityEntry> get() = AppStore.view.activity
+    /**
+     * Rust's list cut to the current account's epoch ([Inspector.historyCutoff], LOW-7):
+     * the tracker is process-wide and sign-out does not clear it, so unfiltered the next
+     * account inherited the previous one's labels, failures and offline state here too.
+     * Reading the cutoff also observes the identity, applying a sign-out or switch that
+     * no Inspector surface has read since.
+     */
+    val entries: List<ActivityEntry>
+        get() {
+            val since = Inspector.historyCutoff()
+            return AppStore.view.activity.filter { it.startedAt >= since }
+        }
 
     val latestFinished: ActivityEntry? get() = entries.firstOrNull { !it.isRunning }
 

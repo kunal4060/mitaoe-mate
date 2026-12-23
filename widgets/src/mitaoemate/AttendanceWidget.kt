@@ -38,7 +38,7 @@ object AttendanceWidget : GlanceAppWidget() {
             provideContent { WidgetTheme { WidgetRedacted("attendance", "widget_user_check", "attendance") } }
             return
         }
-        val data = load(context)
+        val data = load(context)?.takeIf { Widgets.ownerStillCurrent(context, "attendance", it.owner) }
         provideContent { WidgetTheme { Widget(data, clockMs()) } }
     }
 
@@ -54,16 +54,16 @@ object AttendanceWidget : GlanceAppWidget() {
             Line("84%", "Data Structures", false, "CSE2001", "38 of 45", true),
         )
         val at = System.currentTimeMillis()
-        provideContent { WidgetTheme { Widget(Data(lines, at - 2 * 3_600_000L, demo = true), at) } }
+        provideContent { WidgetTheme { Widget(Data(lines, at - 2 * 3_600_000L, demo = true, owner = WIDGET_DEMO_USERNAME), at) } }
     }
 
     /** [updatedAtMs] is when attendance was last fetched; [demo] labels fictional bundle/preview data. */
-    private class Data(val lines: List<Line>, val updatedAtMs: Long, val demo: Boolean)
+    private class Data(val lines: List<Line>, val updatedAtMs: Long, val demo: Boolean, val owner: String?)
 
     // The clean bridge record (docs/WIDGETS-REAL-DATA.md): the
     // seeded/cached envelope under the stored current term.
-    private suspend fun load(context: Context): Data? = Widgets.cached(context, "attendance") { c, f ->
-        val demo = Widgets.demoData(c, f)
+    private suspend fun load(context: Context): Data? = Widgets.cached(context, "attendance") { c, f, owner ->
+        val demo = Widgets.demoData(owner)
         val attendance = c.cachedAttendance(f) ?: return@cached null
         val courses = attendance.courses
         val insights = Settings.current.calculatedInsights
@@ -88,7 +88,7 @@ object AttendanceWidget : GlanceAppWidget() {
                 label,
                 safe = true,
             )
-        }.let { Data(it, widgetUpdatedAtMs(attendance.fetchedAtUnix.toLong()), demo) }
+        }.let { Data(it, widgetUpdatedAtMs(attendance.fetchedAtUnix.toLong()), demo, owner) }
     }
 
     @Composable

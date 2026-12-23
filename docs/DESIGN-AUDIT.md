@@ -1,12 +1,18 @@
-# MITAOE Mate — Design Audit (verified against MITAOE Mate clone code)
+# MITAOE Mate — Design Audit (verified against Vitap Mate clone code)
 
 > **Superseded on copy scope (21 Dec 2026 clarification): inspiration, not patched
-> copy.** Design/themes reuse is approved (MIT, credit retained); logic, data layer
+> copy.** Design/themes reuse is approved (MIT, credit in README; LICENSE holder pending verification); logic, data layer
 > and screens are written clean for MITAOE. Any "copy / adapt / prune the copied
 > tree" wording below is historical — [PLAN.md](PLAN.md) and
-> [ARCHITECTURE.md](ARCHITECTURE.md) win where they conflict. ERP login is
-> hard-disabled (demo-only) until the clean erp-client lands; fees are read-only
-> with no payment surface; the app is phone-only with no server.
+> [ARCHITECTURE.md](ARCHITECTURE.md) win where they conflict. **Current truth (23 Dec 2026):** `REAL_ERP_LOGIN_ENABLED = true` with **manual captcha only**; real ERP wiring is done (fetch / sweep / term discovery / owner stamp); demo stays separate and labelled; **payment never, fees read-only**; auto-captcha is uncalibrated/off; branch `wiring-real-erp` push is pending. Earlier demo-only / hard-disabled status lines below are dated history, not current truth.
+> The app is phone-only with no server; audit/inventory rows below are
+> the dated state at writing.
+> **Post-wiring themes note (23 Dec 2026, not pushed):** theme packs
+> now carry Material 3 Fixed colour roles (identical in light, dark
+> and pure-black, per the M3 definition) and per-pack icon overrides.
+> That is implementation state only — whether themes/Wrapped ship in
+> v1 remains Kunal's pending decision (docs/COORDINATION.md), and no
+> push/CI-green/APK is claimed for this state.
 >
 
 Source of truth: `~/workspace/mitaoe-mate-analysis/repo` at git HEAD `935395e`
@@ -14,7 +20,7 @@ Source of truth: `~/workspace/mitaoe-mate-analysis/repo` at git HEAD `935395e`
 (attendance OD work); those files were read via `git show HEAD:<path>`. All LOC
 below are HEAD text LOC (`.kt/.rs/.toml/.yaml/.md/.xml/.json`), counted per file.
 Paths are clone-relative; in this repo the same files live under the renamed
-package `mitaoemate` instead of `mitaoemate`.
+package `mitaoemate` instead of `vitapmate`.
 
 **Decision key:** **Copy** = take as-is (rename only) · **Adapt** = same layout/code,
 MITAOE data/strings · **Drop** = do not ship · **Defer** = v2.
@@ -410,7 +416,7 @@ Settings → Haptics. **Copy as-is.**
 | Launcher icon ×5 colours + foreground/monochrome | `app/res/mipmap-anydpi/launcher_icon*.xml`, `drawable/ic_launcher_*.xml` | **Replace artwork**, keep 5-variant system + Appearance picker |
 | Splash icon + mascot (+ light variants), blink animator | `app/res/drawable/splash_*.xml`, `animator/splash_blink.xml` | Replace artwork |
 | Notification icon, shortcuts (attendance/outing/timetable), class tile | `drawable/ic_notification.xml`, `shortcut_*.xml`, `tile_class.xml`, `xml/shortcuts.xml` | Replace; outing shortcut → exams/fees |
-| Strings, themes, icon colours | `app/res/values/*.xml` | Adapt (MITAOE Mate, own colours if chosen) |
+| Strings, themes, icon colours | `app/res/values/*.xml` | Adapt (Vitap Mate strings/themes, own colours if chosen) |
 | Font | `app/res/font/google_sans_flex.ttf` (209,976 B) | **Do not copy** — licence (§2.3); Inter/Roboto Flex swap |
 | ERP intermediate CA | `app/res/raw/erp_intermediate_ca.pem` | Drop; add MasterSoft chain only if recon shows need |
 | Widget drawables/XML | `drawable/widget_*.xml` (11), `xml/*_widget.xml` (4) | Copy, rename mess→notices/fees |

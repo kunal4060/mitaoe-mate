@@ -10,14 +10,14 @@
   <string name="shortcut_exams_long">परीक्षा उघडा</string>
   <string name="shortcut_disabled">हा शॉर्टकट आता उपलब्ध नाही. MITAOE Mate उघडून तो पुन्हा पिन करा.</string>
   <string name="widget_timetable_description">तुमचा पुढचा वर्ग आणि आजचे वेळापत्रक</string>
-  <string name="widget_attendance_description">हजेरी मर्यादेच्या सर्वात जवळचे कोर्स, किती वर्गांना हजर राहायचे किंवा किती सोडायचे</string>
+  <string name="widget_attendance_description">हजेरी मर्यादेच्या सर्वात जवळचे कोर्स, हजर आणि एकूण वर्गांच्या संख्येसह</string>
   <string name="widget_exams">परीक्षा</string>
   <string name="widget_exams_description">तुमच्या पुढच्या परीक्षेची उलटी गणना, ठिकाण आणि आसनासह</string>
-  <!-- Core UI strings: the 99 below mirror design Strings.kt (nav, attendance,
+  <!-- Core UI strings: the 111 below mirror design Strings.kt (nav, attendance,
        timetable, login, settings) exactly, per locale; the 13 above/below them
        (app_name, shortcut_*, widget_*, tile_in_class) are Android-only.
        Compose reads the typed table; only the 13 Android-only ones are referenced
-       by Android-side surfaces, the 99 mirrored ones keep the translations
+       by Android-side surfaces, the 111 mirrored ones keep the translations
        reviewable as resources. Keep in sync. -->
   <string name="timetable">वेळापत्रक</string>
   <string name="attendance">हजेरी</string>
@@ -32,12 +32,27 @@
   <string name="erp">ERP</string>
   <string name="wrapped">रॅप्ड</string>
   <string name="inspector">इन्स्पेक्टर</string>
+  <string name="dashboard">डॅशबोर्ड</string>
+  <string name="assignments">असाइनमेंट्स</string>
+  <string name="admit_card">प्रवेशपत्र</string>
+  <string name="exam_registration">परीक्षा नोंदणी</string>
+  <string name="registered_courses">नोंदणीकृत अभ्यासक्रम</string>
+  <string name="od">OD</string>
+  <string name="fees">शुल्क</string>
+  <string name="placement">प्लेसमेंट</string>
+  <string name="notices">नोटीस</string>
+  <string name="student_detail">विद्यार्थी माहिती</string>
+  <string name="mentor">मार्गदर्शक</string>
+  <string name="feedback">अभिप्राय</string>
+  <string name="grievance">तक्रार</string>
+  <string name="apply_and_submit">अर्ज आणि सबमिट करा</string>
   <string name="edit_tabs">टॅब बदला</string>
   <string name="in_the_bar">बारमध्ये आहे</string>
   <string name="classes_group">वर्ग</string>
   <string name="exams_group">परीक्षा आणि निकाल</string>
   <string name="campus_group">कॅम्पस</string>
   <string name="tools_group">टूल्स</string>
+  <string name="support_group">मदत</string>
   <string name="app_group">अ‍ॅप</string>
   <string name="back">मागे</string>
   <string name="close">बंद करा</string>
@@ -75,7 +90,6 @@
   <string name="hide_password">पासवर्ड लपवा</string>
   <string name="sign_in">साइन इन करा</string>
   <string name="signing_in">साइन इन होत आहे…</string>
-  <string name="login_subtitle">MITAOE ERP मधील तुमचे वेळापत्रक, हजेरी आणि गुण, तुमच्या फोनवर. ERP लॉगिन लवकरच येत आहे — तोपर्यंत डेमो पहा.</string>
   <string name="login_subtitle_paused">MITAOE ERP मधील तुमचे वेळापत्रक, हजेरी आणि गुण, तुमच्या फोनवर.</string>
   <string name="enter_username">तुमचे ERP युजरनेम टाका</string>
   <string name="enter_password">तुमचा ERP पासवर्ड टाका</string>
@@ -88,7 +102,6 @@
   <string name="couldnt_check">आत्ता तपासता आले नाही</string>
   <string name="couldnt_open_demo">डेमो उघडता आला नाही</string>
   <string name="try_again_moment">थोड्या वेळाने पुन्हा प्रयत्न करा.</string>
-  <string name="login_disclaimer">अनधिकृत अ‍ॅप: MITAOE Mate चा MITAOE किंवा MasterSoft शी कोणताही संबंध नाही.\n\nERP लॉगिन लवकरच येत आहे — या बिल्डमध्ये फक्त डेमो आहे. हे बिल्ड तुमचे MITAOE ERP युजरनेम किंवा पासवर्ड कधीही मागत नाही, आणि कोणतेही ERP सत्र बनवत नाही. कृपया या अ‍ॅपमध्ये कुठेही तुमचा ERP पासवर्ड टाकू नका.\n\nडेमो नमुना डेटा उघडतो जेणेकरून तुम्ही पाहू शकता. ते तुमचे ERP खाते नाही आणि तुमचे खरे वेळापत्रक, हजेरी किंवा गुण दाखवत नाही.</string>
   <string name="choose_semester">तुमचा सेमिस्टर निवडा</string>
   <string name="choose_semester_body">अ‍ॅप या सेमिस्टरचे वेळापत्रक, हजेरी आणि गुण दाखवतो. तुम्ही नंतर सेटिंग्जमध्ये ते बदलू शकता.</string>
   <string name="demo_sample_label">डेमो खाते · नमुना डेटा</string>

@@ -56,3 +56,18 @@ traces/
 
 # Claude Code agent worktrees
 .claude/worktrees/
+
+# Secrets and credentials
+.env.*
+*.p12
+*.pfx
+*.key
+credentials*
+password*
+*.pem
+!rust/page-proto/assets/sectigo_dv_r36.pem
+
+# Toolchain / dependency caches
+.gradle/
+node_modules/
+__pycache__/

@@ -134,11 +134,11 @@ internal actual fun loadDocImage(doc: Doc): ImageBitmap {
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("not an image")
     var sample = 1
-    // Ceiling division: plain division stopped at 8193/2 = 4096 and decoded 4097 px,
-    // one past the texture cap this loop exists to respect. In Long: a crafted
+    // Ceiling division: plain division stopped at 4097/2 = 2048 and decoded 2049 px,
+    // one past the cap this loop exists to respect. In Long: a crafted
     // header claiming near-Int.MAX sides overflowed the Int sum negative, the
     // loop stopped at sample 2, and the decode then tried the huge bitmap.
-    while ((maxOf(bounds.outWidth, bounds.outHeight).toLong() + sample - 1) / sample > 4096) sample *= 2
+    while ((maxOf(bounds.outWidth, bounds.outHeight).toLong() + sample - 1) / sample > 2048) sample *= 2
     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
         ?: error("not an image")
     // BitmapFactory ignores EXIF orientation, so an imported camera photo showed sideways.

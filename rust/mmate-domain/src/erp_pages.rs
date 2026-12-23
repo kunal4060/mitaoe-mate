@@ -87,6 +87,65 @@ pub struct ErpAttendance {
     pub fetched_at_unix: u64,
 }
 
+/// One class-history status, classified from the ERP's printed
+/// label. `Other` is a printed label the ERP did not define as
+/// present/absent/OD (leave, holiday, …): it rides verbatim in
+/// [`ErpAttendanceDetailEntry::label`] and is never guessed into a
+/// known status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub enum ErpAttendanceStatus {
+    Present,
+    Absent,
+    /// On duty — approved absence, its own status in the ERP.
+    Od,
+    Other,
+}
+
+/// One date-wise class-history row, ready to render.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpAttendanceDetailEntry {
+    /// ISO date `YYYY-MM-DD` when parseable, else raw ERP text.
+    pub date: String,
+    /// Slot label from the popup's Slot+type cell, verbatim;
+    /// `None` when the ERP printed none (never invented).
+    #[serde(default)]
+    pub slot: Option<String>,
+    /// Type part of the Slot+type cell (`Theory`/`Lab`/…), verbatim.
+    #[serde(default)]
+    pub session_type: Option<String>,
+    pub status: ErpAttendanceStatus,
+    /// The ERP's own status label, verbatim (`PRESENT` / `ABSENT` /
+    /// `OD`, or whatever an `Other` row printed).
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// One course's class-by-class history (the attendance popup),
+/// ready to render. Entries keep the ERP's printed order, duplicate
+/// rows included; the `*_count` fields are derived from the entries
+/// at read time in the bridge converter, never cached. The popup's
+/// postback mechanics are unverified, so this record existing is
+/// not a claim that a live fetch can fill it — until that is
+/// captured, only an already-stored cache envelope (or a seeded
+/// demo one, when that lands) can answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpAttendanceDetail {
+    pub course_code: String,
+    /// `None` when the popup printed no course name.
+    #[serde(default)]
+    pub course_name: Option<String>,
+    pub entries: Vec<ErpAttendanceDetailEntry>,
+    /// Derived at read from `entries`.
+    pub present_count: u32,
+    pub absent_count: u32,
+    pub od_count: u32,
+    pub other_count: u32,
+    pub fetched_at_unix: u64,
+}
+
 /// One Fees Details row, amounts integer paise, read-only display.
 /// Amount columns as the real ERP prints them (22 Dec 2026): Applied,
 /// Paid, Excess, Outstanding Amount — no Total/Balance summary. The
@@ -622,6 +681,561 @@ impl fmt::Debug for ErpProfile {
     }
 }
 
+/// One label/value pair from a tab or grid whose exact columns recon
+/// did not verify, carried verbatim instead of inventing fields
+/// (mirrors `erp-proto`'s `LabelValue`). Manual `Debug`, value-free:
+/// these pairs can carry identity fields (a parent's name, an
+/// address, a date of birth) on the detail/mentor tabs, and a
+/// derived `Debug` would put them in any log that formats one.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpLabelValue {
+    pub label: String,
+    pub value: String,
+}
+
+impl fmt::Debug for ErpLabelValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErpLabelValue")
+            .field("label", &self.label)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Field value by label for generic rows/sections, never first-wins:
+/// blank values are absent, agreeing duplicates yield the (trimmed)
+/// value, and conflicting non-blank duplicates are ambiguous —
+/// `None`, mirroring `erp-proto`'s rule so a screen never shows one
+/// of two conflicting printed values as the fact.
+fn unique_field_value<'a>(fields: &'a [ErpLabelValue], label: &str) -> Option<&'a str> {
+    let label = label.trim();
+    if label.is_empty() {
+        return None;
+    }
+    let mut found: Option<&str> = None;
+    for field in fields
+        .iter()
+        .filter(|field| field.label.trim().eq_ignore_ascii_case(label))
+    {
+        let value = field.value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        match found {
+            None => found = Some(value),
+            Some(existing) if existing == value => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
+/// One titled block of label/value fields (a Student Complete Detail
+/// tab, the dashboard's Institute Details widget, the Mentor-Mentee
+/// tab, …). Manual `Debug`: title and field count only.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpDetailSection {
+    pub title: String,
+    pub fields: Vec<ErpLabelValue>,
+}
+
+impl ErpDetailSection {
+    /// Field value by label (case-insensitive), when present and
+    /// unambiguous (see `unique_field_value`).
+    pub fn get(&self, label: &str) -> Option<&str> {
+        unique_field_value(&self.fields, label)
+    }
+
+    /// True when no field carries a non-blank value: a section of
+    /// labels with blank values is drift, not data.
+    pub fn is_empty(&self) -> bool {
+        self.fields
+            .iter()
+            .all(|field| field.value.trim().is_empty())
+    }
+}
+
+impl fmt::Debug for ErpDetailSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErpDetailSection")
+            .field("title", &self.title)
+            .field("fields", &self.fields.len())
+            .finish()
+    }
+}
+
+/// One generic record row (feedback / grievance grids, whose columns
+/// recon did not verify). `status` is lifted out when a field is
+/// labelled `Status`; every field, status included, stays in
+/// `fields` verbatim.
+///
+/// `status` is derived from `fields`, never trusted from the wire:
+/// deserialisation recomputes it via [`ErpRecordRow::new`], so a
+/// corrupt or hand-edited cache cannot display e.g. `Approved` for
+/// a row whose own fields say `Pending`. Manual `Debug`: field
+/// count and status presence only.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpRecordRow {
+    pub fields: Vec<ErpLabelValue>,
+    pub status: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for ErpRecordRow {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Wire {
+            fields: Vec<ErpLabelValue>,
+            // Read only so the stored shape stays accepted; the
+            // value is discarded and recomputed from `fields`.
+            #[serde(default)]
+            #[allow(
+                dead_code,
+                reason = "read only so the stored shape stays accepted; value discarded and recomputed from fields"
+            )]
+            status: Option<String>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self::new(wire.fields))
+    }
+}
+
+impl ErpRecordRow {
+    pub fn new(fields: Vec<ErpLabelValue>) -> Self {
+        // A blank status is no status, and conflicting duplicate
+        // `Status` fields are ambiguous: withhold (`None`) rather
+        // than lift the first; every field stays verbatim.
+        let mut status: Option<String> = None;
+        for field in &fields {
+            if !field.label.trim().eq_ignore_ascii_case("status") {
+                continue;
+            }
+            let value = field.value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            match &status {
+                None => status = Some(value.to_string()),
+                Some(existing) if existing == value => {}
+                Some(_) => {
+                    status = None;
+                    break;
+                }
+            }
+        }
+        Self { fields, status }
+    }
+
+    /// Field value by label (case-insensitive), when present and
+    /// unambiguous (see `unique_field_value`).
+    pub fn get(&self, label: &str) -> Option<&str> {
+        unique_field_value(&self.fields, label)
+    }
+
+    /// True when no field carries a non-blank value.
+    pub fn is_empty(&self) -> bool {
+        self.fields
+            .iter()
+            .all(|field| field.value.trim().is_empty())
+    }
+}
+
+impl fmt::Debug for ErpRecordRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErpRecordRow")
+            .field("fields", &self.fields.len())
+            .field("status", &self.status.is_some())
+            .finish()
+    }
+}
+
+/// One placement drive, ready to render. Salary stays verbatim text
+/// (a range or LPA figure as printed), never coerced to a number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpPlacementDrive {
+    pub company: String,
+    /// ISO date `YYYY-MM-DD` when parseable, else raw ERP text;
+    /// `None` when the ERP printed no date.
+    pub date: Option<String>,
+    pub salary: Option<String>,
+    pub eligibility: Option<String>,
+    /// Degree&Branch column, verbatim.
+    pub degree_branch: Option<String>,
+}
+
+/// Placement Scheduled drives, ready to render (the bridge converter
+/// orders them by date, undated last). Same name and shape as the
+/// record `mmate-core`'s bridge still defines locally, so moving it
+/// here changes no serde field; the bridge re-exports this one once
+/// its local copy goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpPlacements {
+    pub drives: Vec<ErpPlacementDrive>,
+    pub fetched_at_unix: u64,
+}
+
+/// One row of the dashboard Attendance-per-subject widget (Subject,
+/// Lectures present/total, %), ready to render. The percent is the
+/// ERP-printed one; `None` when it printed none, never recomputed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpDashboardAttendanceRow {
+    /// Subject as printed (name and/or code, verbatim).
+    pub subject: String,
+    pub lectures_present: u32,
+    pub lectures_total: u32,
+    pub percent: Option<f32>,
+}
+
+/// One row of the dashboard Today's Time Table widget (Slot, CCode),
+/// ready to render. Slot + code only: no faculty/room exists in the
+/// ERP widget to carry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpTodayTimetableEntry {
+    pub slot_label: String,
+    pub course_code: String,
+}
+
+/// The dashboard, ready to render: every widget recon saw, in one
+/// record — the one-fetch summary the home screen renders
+/// cache-first, while the dedicated pages carry the deeper grain.
+/// Widget rows reuse the dedicated pages' records ([`ErpNotice`]
+/// with its never-stored attachment URL, [`ErpTimetableSlot`],
+/// [`ErpExam`], [`ErpPlacementDrive`], [`ErpHoliday`]), so a figure
+/// means the same thing on both surfaces. Manual `Debug`: widget
+/// counts only, never institute/notice text.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpDashboard {
+    /// Institute Details widget, generic label/value verbatim.
+    pub institute: Vec<ErpLabelValue>,
+    /// Attendance overall % widget, exactly as printed; `None` when
+    /// unprinted or corrupt, with no computed fallback.
+    pub attendance_overall_percent: Option<f32>,
+    /// Assignments count widget; the detail behind it is unverified,
+    /// so a count is all that exists. `None` is "not shown", not 0.
+    pub assignments_count: Option<u32>,
+    pub announcements: Vec<ErpNotice>,
+    pub notifications: Vec<ErpNotice>,
+    pub today_timetable: Vec<ErpTodayTimetableEntry>,
+    pub class_timetable: Vec<ErpTimetableSlot>,
+    pub attendance_by_subject: Vec<ErpDashboardAttendanceRow>,
+    pub exam_timetable: Vec<ErpExam>,
+    pub placement: Vec<ErpPlacementDrive>,
+    pub holidays: Vec<ErpHoliday>,
+    pub notices: Vec<ErpNotice>,
+    /// Derived at read from the payload: no widget carried anything
+    /// (the layout-drift guard's verdict, carried for the screen).
+    pub is_empty: bool,
+    pub fetched_at_unix: u64,
+}
+
+impl fmt::Debug for ErpDashboard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErpDashboard")
+            .field("institute", &self.institute.len())
+            .field(
+                "attendance_overall_percent",
+                &self.attendance_overall_percent.is_some(),
+            )
+            .field("assignments_count", &self.assignments_count)
+            .field("announcements", &self.announcements.len())
+            .field("notifications", &self.notifications.len())
+            .field("today_timetable", &self.today_timetable.len())
+            .field("class_timetable", &self.class_timetable.len())
+            .field("attendance_by_subject", &self.attendance_by_subject.len())
+            .field("exam_timetable", &self.exam_timetable.len())
+            .field("placement", &self.placement.len())
+            .field("holidays", &self.holidays.len())
+            .field("notices", &self.notices.len())
+            .field("is_empty", &self.is_empty)
+            .field("fetched_at_unix", &self.fetched_at_unix)
+            .finish()
+    }
+}
+
+/// One row of the Examination → EXAM REGISTRATION grid, ready to
+/// render. Recon verified a status such as `REGISTERED`; columns
+/// beyond the named ones ride in `extra` verbatim until a populated
+/// grid verifies them. Manual `Debug`: presence and counts only, so
+/// an `extra` value never reaches a log.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpExamRegistrationRow {
+    pub course_code: Option<String>,
+    pub course_name: Option<String>,
+    pub semester: Option<String>,
+    /// Status verbatim (`REGISTERED`, …); `None` when unprinted.
+    pub status: Option<String>,
+    #[serde(default)]
+    pub extra: Vec<ErpLabelValue>,
+}
+
+impl ErpExamRegistrationRow {
+    /// True only for an exact `REGISTERED` status
+    /// (case-insensitive), mirroring `erp-proto`; any other printed
+    /// status stays visible verbatim and unclassified.
+    pub fn is_registered(&self) -> bool {
+        self.status
+            .as_deref()
+            .is_some_and(|status| status.trim().eq_ignore_ascii_case("registered"))
+    }
+}
+
+impl fmt::Debug for ErpExamRegistrationRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErpExamRegistrationRow")
+            .field("course_code", &self.course_code.is_some())
+            .field("status", &self.status.is_some())
+            .field("extra", &self.extra.len())
+            .finish()
+    }
+}
+
+/// The Exam Registration page, ready to render, ERP order kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpExamRegistration {
+    pub semester: Option<String>,
+    pub session: Option<String>,
+    pub rows: Vec<ErpExamRegistrationRow>,
+    /// Derived at read: rows whose printed status is `REGISTERED`.
+    pub registered_count: u32,
+    pub fetched_at_unix: u64,
+}
+
+/// One row of the Examination → Admit Card table, ready to render.
+/// Recon verified a Seat No column (empty then — no card issued,
+/// a legitimate empty state); remaining columns ride in `extra`
+/// verbatim until an issued card verifies them. There is no card
+/// URL or download target here: the document itself stays a host
+/// download re-discovered through the live session. Manual
+/// `Debug`: presence and counts only, never the seat number.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpAdmitCardRow {
+    pub course_code: Option<String>,
+    pub course_name: Option<String>,
+    pub exam_name: Option<String>,
+    /// Seat No as printed; `None` when the ERP printed none (never
+    /// invented, and not by itself a claim a card was issued).
+    pub seat_no: Option<String>,
+    #[serde(default)]
+    pub extra: Vec<ErpLabelValue>,
+}
+
+impl fmt::Debug for ErpAdmitCardRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErpAdmitCardRow")
+            .field("course_code", &self.course_code.is_some())
+            .field("exam_name", &self.exam_name.is_some())
+            .field("seat_no", &self.seat_no.is_some())
+            .field("extra", &self.extra.len())
+            .finish()
+    }
+}
+
+/// The Admit Card page, ready to render, ERP order kept. Empty rows
+/// with `download_available` false is the legitimate no-card-yet
+/// state, not an error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpAdmitCard {
+    pub rows: Vec<ErpAdmitCardRow>,
+    /// True when the ERP offers a card for download (the download
+    /// itself is a host action through the session, never a stored
+    /// URL on this record).
+    pub download_available: bool,
+    pub fetched_at_unix: u64,
+}
+
+/// Student Complete Detail identity tabs (Student Info, Personal,
+/// Address, Qualification) as generic sections, ready to render —
+/// all data, no invented columns. Privacy-sensitive: the cache
+/// stays on-device and manual `Debug` (section/field counts only)
+/// keeps identity values out of any log.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpStudentDetail {
+    pub sections: Vec<ErpDetailSection>,
+    pub fetched_at_unix: u64,
+}
+
+impl fmt::Debug for ErpStudentDetail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErpStudentDetail")
+            .field("sections", &self.sections.len())
+            .field(
+                "fields",
+                &self
+                    .sections
+                    .iter()
+                    .map(|section| section.fields.len())
+                    .sum::<usize>(),
+            )
+            .field("fetched_at_unix", &self.fetched_at_unix)
+            .finish()
+    }
+}
+
+/// One registered course, ready to render.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpRegisteredCourse {
+    pub course_code: String,
+    pub course_name: String,
+    /// Credits as printed; a printed 0 (audit) stays 0, an unprinted
+    /// credit stays `None`.
+    pub credits: Option<f32>,
+    pub is_audit: bool,
+    pub is_honor: bool,
+    pub is_backlog: bool,
+    /// `Theory` / `Lab` / the ERP's verbatim label, when printed.
+    pub course_type: Option<String>,
+    pub session: Option<String>,
+    pub semester: Option<String>,
+    /// Real-tab columns verbatim; `None` when not printed.
+    #[serde(default)]
+    pub section: Option<String>,
+    #[serde(default)]
+    pub course_status: Option<String>,
+    #[serde(default)]
+    pub exam_type: Option<String>,
+    #[serde(default)]
+    pub registration_type: Option<String>,
+}
+
+/// The Course Registered page, ready to render, ERP order kept.
+/// Also the join source that fills timetable course names. Same
+/// name and shape as the record `mmate-core`'s bridge still defines
+/// locally (see [`ErpPlacements`]), so the move changes no field.
+/// The Registration Slip is an affordance flag only: no slip URL
+/// or download target exists on this record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpCourseRegistered {
+    pub session: Option<String>,
+    pub semester: Option<String>,
+    pub courses: Vec<ErpRegisteredCourse>,
+    /// True when the ERP offers the Registration Slip download.
+    pub registration_slip_available: bool,
+    /// Derived at read: sum of credits when every course printed
+    /// one; a partial sum is never presented as a total.
+    pub total_credits: Option<f32>,
+    /// Derived at read.
+    pub audit_count: u32,
+    pub honor_count: u32,
+    pub backlog_count: u32,
+    pub fetched_at_unix: u64,
+}
+
+/// One OD application record, ready to render (the read side of
+/// Academic → OD Apply; applying is a write action with no field
+/// here). Columns beyond the named ones ride in `extra` verbatim
+/// until a populated table verifies them. Manual `Debug`:
+/// presence and counts only, never the reason text.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpOdRecord {
+    pub id: Option<String>,
+    /// ISO date `YYYY-MM-DD` when parseable, else raw ERP text;
+    /// `None` when unprinted.
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+    pub reason: Option<String>,
+    /// Status verbatim as the record table prints it; unclassified
+    /// here — the ERP's status vocabulary is unverified, so no
+    /// approved/pending verdict is derived from it.
+    pub status: Option<String>,
+    #[serde(default)]
+    pub extra: Vec<ErpLabelValue>,
+}
+
+impl fmt::Debug for ErpOdRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErpOdRecord")
+            .field("id", &self.id.is_some())
+            .field("from_date", &self.from_date.is_some())
+            .field("to_date", &self.to_date.is_some())
+            .field("reason", &self.reason.is_some())
+            .field("status", &self.status.is_some())
+            .field("extra", &self.extra.len())
+            .finish()
+    }
+}
+
+/// The OD records page, ready to render, ERP order kept. Empty is
+/// legitimate (nothing applied for yet).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpOdRecords {
+    pub records: Vec<ErpOdRecord>,
+    pub fetched_at_unix: u64,
+}
+
+/// The Assignments widget, ready to render: recon verified a count
+/// on the dashboard only, so a count is all this record carries —
+/// no subject, due-date or submission field exists to invent.
+/// `count: None` is "the ERP showed no count", never 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpAssignments {
+    pub count: Option<u32>,
+    pub fetched_at_unix: u64,
+}
+
+/// The Mentor-Mentee tab, ready to render: the tab exists
+/// (recon-verified), its columns do not, so generic sections.
+/// `mentor_name` is lifted only when a field is plainly labelled
+/// as the mentor's name; screens must tolerate `None`. Manual
+/// `Debug`: presence and counts only, never the mentor's name.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpMentor {
+    pub mentor_name: Option<String>,
+    pub sections: Vec<ErpDetailSection>,
+    pub fetched_at_unix: u64,
+}
+
+impl fmt::Debug for ErpMentor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErpMentor")
+            .field("mentor_name", &self.mentor_name.is_some())
+            .field("sections", &self.sections.len())
+            .field("fetched_at_unix", &self.fetched_at_unix)
+            .finish()
+    }
+}
+
+/// The Student Feedback Form table's read side, ready to render
+/// (submitting feedback is a write action with no field here).
+/// Columns unverified, so generic rows with status lifted out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpFeedback {
+    pub rows: Vec<ErpRecordRow>,
+    pub fetched_at_unix: u64,
+}
+
+/// Grievance Redressal history, ready to render (filing a grievance
+/// is a write action with no field here). Columns unverified
+/// beyond the form+history existing, so generic rows with status
+/// lifted out. Empty is legitimate (nothing filed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", boltffi::data)]
+pub struct ErpGrievanceHistory {
+    pub history: Vec<ErpRecordRow>,
+    pub fetched_at_unix: u64,
+}
+
 /// Which clean page a change-inbox entry belongs to, for the inbox
 /// filters, the per-kind notification switches and mark-page-seen.
 /// Only the pages the sync sweep actually diffs exist: attendance
@@ -742,6 +1356,45 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<ErpAttendance>(&json).unwrap(),
             attendance
+        );
+    }
+
+    #[test]
+    fn attendance_detail_record_serialises_round_trip() {
+        // Pinned shape like the other records; an `Other` status
+        // keeps its printed label verbatim, absent optionals stay
+        // null, and no planner verdict rides on the history.
+        let detail = ErpAttendanceDetail {
+            course_code: "23CS301".into(),
+            course_name: None,
+            entries: vec![
+                ErpAttendanceDetailEntry {
+                    date: "2026-12-01".into(),
+                    slot: Some("09:00-10:00".into()),
+                    session_type: Some("Theory".into()),
+                    status: ErpAttendanceStatus::Present,
+                    label: Some("PRESENT".into()),
+                },
+                ErpAttendanceDetailEntry {
+                    date: "2026-12-02".into(),
+                    slot: None,
+                    session_type: None,
+                    status: ErpAttendanceStatus::Other,
+                    label: Some("Leave".into()),
+                },
+            ],
+            present_count: 1,
+            absent_count: 0,
+            od_count: 0,
+            other_count: 1,
+            fetched_at_unix: 1_767_225_600,
+        };
+        let json = serde_json::to_string(&detail).unwrap();
+        assert!(json.contains("\"course_name\":null"), "{json}");
+        assert!(json.contains("\"Other\""), "{json}");
+        assert_eq!(
+            serde_json::from_str::<ErpAttendanceDetail>(&json).unwrap(),
+            detail
         );
     }
 
@@ -1106,6 +1759,325 @@ mod tests {
             date: None,
         };
         assert_eq!(notice.kind(), ErpInboxKind::Notices);
+    }
+
+    fn label(label: &str, value: &str) -> ErpLabelValue {
+        ErpLabelValue {
+            label: label.into(),
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn generic_rows_recompute_status_and_stay_redacted() {
+        // The lifted status is derived from the fields, never the
+        // wire: a tampered cache claiming Approved over a Pending
+        // row reads back Pending, and conflicting duplicates
+        // withhold the status instead of lifting the first.
+        let tampered = r#"{"fields":[{"label":"Subject","value":"Mock"},{"label":"Status","value":"Pending"}],"status":"Approved"}"#;
+        let row: ErpRecordRow = serde_json::from_str(tampered).unwrap();
+        assert_eq!(row.status.as_deref(), Some("Pending"));
+        assert_eq!(row.get("subject"), Some("Mock"));
+        let conflicting = ErpRecordRow::new(vec![
+            label("Status", "Pending"),
+            label("status", "Approved"),
+        ]);
+        assert_eq!(conflicting.status, None);
+        assert_eq!(conflicting.get("Status"), None);
+        assert!(ErpRecordRow::new(vec![label("Status", "  ")]).is_empty());
+        // Round-trip keeps the pinned shape, and Debug is counts
+        // and presence only — field values never reach a log.
+        let json = serde_json::to_string(&row).unwrap();
+        assert_eq!(serde_json::from_str::<ErpRecordRow>(&json).unwrap(), row);
+        let debug = format!("{row:?} {:?}", label("Father Name", "Mock Parent"));
+        assert!(!debug.contains("Mock"), "{debug}");
+        assert!(!debug.contains("Pending"), "{debug}");
+        let section = ErpDetailSection {
+            title: "Personal".into(),
+            fields: vec![label("City", "Mock City"), label("City", "Other City")],
+        };
+        assert_eq!(section.get("City"), None);
+        assert!(!section.is_empty());
+        assert_eq!(
+            serde_json::from_str::<ErpDetailSection>(&serde_json::to_string(&section).unwrap())
+                .unwrap(),
+            section
+        );
+    }
+
+    #[test]
+    fn dashboard_record_serialises_round_trip_without_attachment_urls() {
+        // Widget rows reuse the dedicated records; a notice
+        // attachment URL is never stored, on the dashboard either,
+        // and no pay/gateway field exists anywhere in the shape.
+        let dashboard = ErpDashboard {
+            institute: vec![label("Institute", "Mock Institute")],
+            attendance_overall_percent: Some(85.0),
+            assignments_count: None,
+            announcements: vec![ErpNotice {
+                id: None,
+                title: "Mock announcement".into(),
+                date: None,
+                category: None,
+                body: None,
+                source: None,
+                expires_on: None,
+                has_attachment: true,
+                attachment_label: Some("View Attachment".into()),
+                attachment_url: Some("https://erp.example/session".into()),
+            }],
+            notifications: Vec::new(),
+            today_timetable: vec![ErpTodayTimetableEntry {
+                slot_label: "09:00-10:00".into(),
+                course_code: "23CS301".into(),
+            }],
+            class_timetable: Vec::new(),
+            attendance_by_subject: vec![ErpDashboardAttendanceRow {
+                subject: "Data Structures".into(),
+                lectures_present: 34,
+                lectures_total: 40,
+                percent: Some(85.0),
+            }],
+            exam_timetable: Vec::new(),
+            placement: Vec::new(),
+            holidays: Vec::new(),
+            notices: Vec::new(),
+            is_empty: false,
+            fetched_at_unix: 1_767_225_600,
+        };
+        let json = serde_json::to_string(&dashboard).unwrap();
+        for banned in ["attachment_url", "erp.example", "pay_url", "gateway"] {
+            assert!(!json.contains(banned), "dashboard record carries {banned}");
+        }
+        // An absent assignments count stays null, never 0.
+        assert!(json.contains("\"assignments_count\":null"), "{json}");
+        let read: ErpDashboard = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.announcements[0].attachment_url, None);
+        let mut expected = dashboard.clone();
+        expected.announcements[0].attachment_url = None;
+        assert_eq!(read, expected);
+        // Debug is widget counts only.
+        let debug = format!("{dashboard:?}");
+        assert!(!debug.contains("Mock"), "{debug}");
+    }
+
+    #[test]
+    fn admit_course_od_mentor_records_serialise_round_trip() {
+        // Priority bridge records: serde shape pinned, absent
+        // optionals stay null, no download/pay target exists, and
+        // Debug never carries seat, reason or mentor name.
+        let admit = ErpAdmitCard {
+            rows: vec![ErpAdmitCardRow {
+                course_code: Some("23CS301".into()),
+                course_name: Some("Data Structures".into()),
+                exam_name: None,
+                seat_no: Some("MOCK-SEAT-1".into()),
+                extra: vec![label("Block", "Mock Block")],
+            }],
+            download_available: true,
+            fetched_at_unix: 1_767_225_600,
+        };
+        let json = serde_json::to_string(&admit).unwrap();
+        for banned in ["download_url", "card_url", "href", "pay_url"] {
+            assert!(!json.contains(banned), "admit record carries {banned}");
+        }
+        assert_eq!(serde_json::from_str::<ErpAdmitCard>(&json).unwrap(), admit);
+        let debug = format!("{:?}", admit.rows[0]);
+        assert!(!debug.contains("MOCK-SEAT-1"), "{debug}");
+        assert!(!debug.contains("Mock Block"), "{debug}");
+        // No card issued yet is a legitimate empty state.
+        let empty = ErpAdmitCard {
+            rows: Vec::new(),
+            download_available: false,
+            fetched_at_unix: 0,
+        };
+        assert_eq!(
+            serde_json::from_str::<ErpAdmitCard>(&serde_json::to_string(&empty).unwrap()).unwrap(),
+            empty
+        );
+
+        let registered = ErpCourseRegistered {
+            session: Some("2026-27".into()),
+            semester: Some("Semester 3".into()),
+            courses: vec![ErpRegisteredCourse {
+                course_code: "23CS301".into(),
+                course_name: "Data Structures".into(),
+                credits: Some(4.0),
+                is_audit: false,
+                is_honor: false,
+                is_backlog: false,
+                course_type: Some("Theory".into()),
+                session: None,
+                semester: Some("Semester 3".into()),
+                section: None,
+                course_status: Some("Registered".into()),
+                exam_type: None,
+                registration_type: Some("Regular".into()),
+            }],
+            registration_slip_available: true,
+            total_credits: Some(4.0),
+            audit_count: 0,
+            honor_count: 0,
+            backlog_count: 0,
+            fetched_at_unix: 1_767_225_600,
+        };
+        let json = serde_json::to_string(&registered).unwrap();
+        for banned in ["slip_url", "download_url", "href"] {
+            assert!(!json.contains(banned), "course record carries {banned}");
+        }
+        assert_eq!(
+            serde_json::from_str::<ErpCourseRegistered>(&json).unwrap(),
+            registered
+        );
+
+        let od = ErpOdRecords {
+            records: vec![ErpOdRecord {
+                id: Some("MOCK-OD-1".into()),
+                from_date: Some("2026-12-01".into()),
+                to_date: None,
+                reason: Some("Mock reason".into()),
+                status: Some("Pending".into()),
+                extra: Vec::new(),
+            }],
+            fetched_at_unix: 1_767_225_600,
+        };
+        let json = serde_json::to_string(&od).unwrap();
+        // Read side only: no apply/submit field exists.
+        for banned in ["apply", "submit", "approve_url"] {
+            assert!(!json.contains(banned), "od record carries {banned}");
+        }
+        assert_eq!(serde_json::from_str::<ErpOdRecords>(&json).unwrap(), od);
+        let debug = format!("{:?}", od.records[0]);
+        assert!(!debug.contains("Mock reason"), "{debug}");
+        assert!(!debug.contains("MOCK-OD-1"), "{debug}");
+
+        let mentor = ErpMentor {
+            mentor_name: Some("Mock Mentor".into()),
+            sections: vec![ErpDetailSection {
+                title: "Mentor-Mentee".into(),
+                fields: vec![label("Mentor Name", "Mock Mentor")],
+            }],
+            fetched_at_unix: 1_767_225_600,
+        };
+        assert_eq!(
+            serde_json::from_str::<ErpMentor>(&serde_json::to_string(&mentor).unwrap()).unwrap(),
+            mentor
+        );
+        assert!(!format!("{mentor:?}").contains("Mock Mentor"));
+    }
+
+    #[test]
+    fn remaining_bridge_records_serialise_round_trip() {
+        // Exam registration, student detail, placement, assignments,
+        // feedback and grievance history: same pinned-shape and
+        // absent-stays-absent rules as the priority records.
+        let registration = ErpExamRegistration {
+            semester: Some("Semester 3".into()),
+            session: None,
+            rows: vec![
+                ErpExamRegistrationRow {
+                    course_code: Some("23CS301".into()),
+                    course_name: None,
+                    semester: None,
+                    status: Some("REGISTERED".into()),
+                    extra: Vec::new(),
+                },
+                ErpExamRegistrationRow {
+                    course_code: None,
+                    course_name: None,
+                    semester: None,
+                    status: None,
+                    extra: vec![label("Note", "Mock note")],
+                },
+            ],
+            registered_count: 1,
+            fetched_at_unix: 1_767_225_600,
+        };
+        assert!(registration.rows[0].is_registered());
+        assert!(!registration.rows[1].is_registered());
+        assert_eq!(
+            serde_json::from_str::<ErpExamRegistration>(
+                &serde_json::to_string(&registration).unwrap()
+            )
+            .unwrap(),
+            registration
+        );
+        assert!(!format!("{:?}", registration.rows[1]).contains("Mock note"));
+
+        let detail = ErpStudentDetail {
+            sections: vec![ErpDetailSection {
+                title: "Personal".into(),
+                fields: vec![label("Date of Birth", "2000-01-01")],
+            }],
+            fetched_at_unix: 1_767_225_600,
+        };
+        assert_eq!(
+            serde_json::from_str::<ErpStudentDetail>(&serde_json::to_string(&detail).unwrap())
+                .unwrap(),
+            detail
+        );
+        assert!(!format!("{detail:?}").contains("2000-01-01"));
+
+        let placements = ErpPlacements {
+            drives: vec![ErpPlacementDrive {
+                company: "Mock Company".into(),
+                date: None,
+                salary: Some("Mock package".into()),
+                eligibility: None,
+                degree_branch: None,
+            }],
+            fetched_at_unix: 1_767_225_600,
+        };
+        assert_eq!(
+            serde_json::from_str::<ErpPlacements>(&serde_json::to_string(&placements).unwrap())
+                .unwrap(),
+            placements
+        );
+
+        // Count only, honestly: an unshown count is null, not 0,
+        // and no invented detail field exists.
+        let assignments = ErpAssignments {
+            count: None,
+            fetched_at_unix: 1_767_225_600,
+        };
+        let json = serde_json::to_string(&assignments).unwrap();
+        assert!(json.contains("\"count\":null"), "{json}");
+        for banned in ["due", "subject", "submitted"] {
+            assert!(
+                !json.contains(banned),
+                "assignments record carries {banned}"
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<ErpAssignments>(&json).unwrap(),
+            assignments
+        );
+
+        let feedback = ErpFeedback {
+            rows: vec![ErpRecordRow::new(vec![
+                label("Course", "23CS301"),
+                label("Status", "Submitted"),
+            ])],
+            fetched_at_unix: 1_767_225_600,
+        };
+        assert_eq!(feedback.rows[0].status.as_deref(), Some("Submitted"));
+        assert_eq!(
+            serde_json::from_str::<ErpFeedback>(&serde_json::to_string(&feedback).unwrap())
+                .unwrap(),
+            feedback
+        );
+
+        let grievance = ErpGrievanceHistory {
+            history: Vec::new(),
+            fetched_at_unix: 1_767_225_600,
+        };
+        assert_eq!(
+            serde_json::from_str::<ErpGrievanceHistory>(
+                &serde_json::to_string(&grievance).unwrap()
+            )
+            .unwrap(),
+            grievance
+        );
     }
 
     #[test]

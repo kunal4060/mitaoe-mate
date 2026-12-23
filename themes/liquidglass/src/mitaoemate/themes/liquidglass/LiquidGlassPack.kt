@@ -117,8 +117,8 @@ import mitaoemate.ui.FloatingNavBarPad
 import mitaoemate.ui.floatingNavBarHeight
 import mitaoemate.ui.Tone
 import mitaoemate.ui.rememberHaptics
-import mitaoemate.ui.system.AURORA_ATMOSPHERE_ID
 import mitaoemate.ui.system.ActionPhase
+import mitaoemate.ui.system.AtmosphereRenderer
 import mitaoemate.ui.system.BadgeRole
 import mitaoemate.ui.system.ButtonKind
 import mitaoemate.ui.system.ControlRenderer
@@ -161,7 +161,7 @@ object LiquidGlassPack : ThemePack {
             surfaceId = LIQUID_GLASS_ID,
             controlsId = LIQUID_GLASS_ID,
             navBarId = LIQUID_GLASS_ID,
-            atmosphereId = AURORA_ATMOSPHERE_ID,
+            atmosphereId = LIQUID_GLASS_GLOW_ATMOSPHERE_ID,
             paletteId = LIQUID_CRYSTAL_PALETTE_ID,
             motionId = MOTION_FLUID,
             cornerScale = 1.1f,
@@ -183,6 +183,7 @@ object LiquidGlassPack : ThemePack {
     override val surfaces: List<SurfaceRenderer> = listOf(LiquidGlassSurfaceRenderer)
     override val controls: List<ControlRenderer> = listOf(LiquidGlassControlRenderer)
     override val navBars: List<NavBarRenderer> = listOf(LiquidGlassNavBarRenderer)
+    override val atmospheres: List<AtmosphereRenderer> = listOf(LiquidGlassGlowAtmosphere)
     override val palettes: List<ThemePalette> = listOf(CrystalGlassPalette)
 }
 
@@ -234,6 +235,20 @@ private fun resolveCrystalGlassPalette(dark: Boolean, pureBlack: Boolean): Pair<
             surfaceContainer = Color(0xFFECF3FA),
             surfaceContainerHigh = Color(0xFFE1EBF6),
             surfaceContainerHighest = Color(0xFFD6E3F1),
+            // Fixed roles are identical in light, dark and pure-black (M3 definition):
+            // light accent tones, dark on-Fixed text, variant readable on FixedDim.
+            primaryFixed = Color(0xFFD4EBFF),
+            primaryFixedDim = Color(0xFFA8D8FF),
+            onPrimaryFixed = Color(0xFF002B54),
+            onPrimaryFixedVariant = Color(0xFF0059B0),
+            secondaryFixed = Color(0xFFDAE9F7),
+            secondaryFixedDim = Color(0xFFB9D2EA),
+            onSecondaryFixed = Color(0xFF0E2F4C),
+            onSecondaryFixedVariant = Color(0xFF395977),
+            tertiaryFixed = Color(0xFFE3E4FF),
+            tertiaryFixedDim = Color(0xFFC5C7FF),
+            onTertiaryFixed = Color(0xFF1A1B66),
+            onTertiaryFixedVariant = Color(0xFF4041C3),
         )
     } else {
         val bg = if (pureBlack) Color.Black else Color(0xFF070D17)
@@ -279,6 +294,18 @@ private fun resolveCrystalGlassPalette(dark: Boolean, pureBlack: Boolean): Pair<
             surfaceContainer = mid,
             surfaceContainerHigh = high,
             surfaceContainerHighest = highest,
+            primaryFixed = Color(0xFFD4EBFF),
+            primaryFixedDim = Color(0xFFA8D8FF),
+            onPrimaryFixed = Color(0xFF002B54),
+            onPrimaryFixedVariant = Color(0xFF0059B0),
+            secondaryFixed = Color(0xFFDAE9F7),
+            secondaryFixedDim = Color(0xFFB9D2EA),
+            onSecondaryFixed = Color(0xFF0E2F4C),
+            onSecondaryFixedVariant = Color(0xFF395977),
+            tertiaryFixed = Color(0xFFE3E4FF),
+            tertiaryFixedDim = Color(0xFFC5C7FF),
+            onTertiaryFixed = Color(0xFF1A1B66),
+            onTertiaryFixedVariant = Color(0xFF4041C3),
         )
     }
     val accent = Tone(
@@ -463,6 +490,8 @@ object LiquidGlassControlRenderer : ControlRenderer {
     override val label = "Liquid Glass"
     override val needsBackdrop get() = liveGlassPlatformCapable
     override val params = LiquidGlassThemeParams
+
+    override fun iconOverride(featureId: String): ImageVector? = liquidGlassIcon(featureId)
 
     @Composable
     override fun Button(

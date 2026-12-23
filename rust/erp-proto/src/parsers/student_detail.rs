@@ -38,7 +38,7 @@
 
 use crate::error::{ErpError, ErpResult};
 use crate::parsers::mock_html::{
-    MAX_BODY_BYTES, MAX_FIELDS, MAX_ROWS, MAX_TOTAL_FIELDS, PageBudget, mock_rows,
+    MAX_BODY_BYTES, MAX_FIELDS, MAX_ROWS, MAX_TOTAL_FIELDS, PageBudget, has_mock_marker, mock_rows,
 };
 use crate::types::{DetailSection, LabelValue, StudentDetailData};
 
@@ -112,7 +112,7 @@ pub fn parse_student_detail(html: &str, fetched_at_unix: u64) -> ErpResult<Stude
             format!("body exceeds {MAX_BODY_BYTES} byte parser cap"),
         ));
     }
-    if html.contains("MOCK FIXTURE") {
+    if has_mock_marker(html) {
         parse_mock_student_detail(html, fetched_at_unix)
     } else {
         parse_real_student_detail(html, fetched_at_unix)

@@ -74,9 +74,9 @@ class ErpIosBrowserTest {
         until("pages") { pages != null }
         assertEquals(listOf(ErpPage("academics/marks", "Marks", "Academics"), ErpPage("academics/grades", "My Grades", "Academics")), pages)
 
-        browser.openMenu("academics/marks")
+        browser.openMenu("academics/marks", "Marks")
         until("marks") { browser.page?.title == "Marks" }
-        browser.openMenu("academics/grades")
+        browser.openMenu("academics/grades", "My Grades")
         until("grades") { browser.page?.title == "My Grades" }
         assertTrue(browser.canStepBack)
         assertTrue(back())

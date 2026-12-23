@@ -40,9 +40,11 @@ ZERO_TEST_MODULES = {"app", "features/account"}
 # (test + test@android, except common test/ in an iOS-only module;
 # iOS-gated tests run only under the flag-gated iOS workflow, so they
 # must not mask a runnable loss). Raise both as tests are added;
-# lowering either means tests were deleted on purpose.
-MIN_TESTS = 722
-MIN_RUNNABLE_TESTS = 665
+# lowering either means tests were deleted on purpose. Recount
+# 2026-12-23: 906 total / 848 runnable / 58 iOS-gated across 40
+# modules; floors sit 5 below that exact count as a small margin.
+MIN_TESTS = 901
+MIN_RUNNABLE_TESTS = 843
 
 # The only source sets Amper can discover here: every module declares
 # android (+ ios, except app/widgets), so src@windows/test@jvm/... is dead

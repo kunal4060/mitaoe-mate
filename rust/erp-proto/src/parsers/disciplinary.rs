@@ -32,7 +32,7 @@
 //! inside a real remark cannot blank a real grid.
 
 use crate::error::{ErpError, ErpResult};
-use crate::parsers::mock_html::{PageBudget, mock_record_rows};
+use crate::parsers::mock_html::{PageBudget, has_mock_marker, mock_record_rows};
 use crate::types::{DisciplinaryData, LabelValue, RecordRow};
 
 pub const PAGE: &str = "disciplinary";
@@ -72,7 +72,7 @@ pub fn parse_disciplinary(html: &str, fetched_at_unix: u64) -> ErpResult<Discipl
         // Mock fallback only when the body has no header-anchored
         // table at all: a recognised-but-drifted real grid must fail
         // loudly, never be masked by the fixture path.
-        Err(RealFail::NoCandidate) if html.contains("MOCK FIXTURE") => {
+        Err(RealFail::NoCandidate) if has_mock_marker(html) => {
             let mut budget = PageBudget::new();
             mock_record_rows(PAGE, html, "disciplinary-row", &mut budget)?
         }

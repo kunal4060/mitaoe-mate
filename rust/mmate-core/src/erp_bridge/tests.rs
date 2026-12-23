@@ -626,7 +626,7 @@ fn placements_keep_salary_verbatim_and_order_by_date() {
     let decoded = decode_cache(&PLACEMENT, None, &json).unwrap();
     assert_eq!(decoded.payload, payload);
 
-    let domain = ErpPlacements::from(&decoded.payload);
+    let domain = placements_record(&decoded.payload);
     assert_eq!(domain.drives.len(), 2);
     assert_eq!(domain.drives[0].company, "MockSoft Systems");
     // Salary is printed text, never coerced to a number.
@@ -636,7 +636,7 @@ fn placements_keep_salary_verbatim_and_order_by_date() {
     // An undated drive sorts last and keeps its absent date absent.
     let mut with_undated = payload.clone();
     with_undated.drives[0].date = None;
-    let domain = ErpPlacements::from(&with_undated);
+    let domain = placements_record(&with_undated);
     assert_eq!(domain.drives[0].company, "Example Analytics");
     assert_eq!(domain.drives[1].date, None);
 }
@@ -659,7 +659,7 @@ fn course_registered_totals_counts_and_timetable_name_join() {
     let decoded = decode_cache(&COURSE_REGISTERED, Some(&term), &json).unwrap();
     assert_eq!(decoded.payload, payload);
 
-    let domain = ErpCourseRegistered::from(&decoded.payload);
+    let domain = course_registered_record(&decoded.payload);
     assert_eq!(domain.courses.len(), 5);
     assert!(domain.registration_slip_available);
     // 4 + 1 + 3 + 4 + 0 (the audit course's printed 0 stays 0).
@@ -854,8 +854,8 @@ fn increment2_domain_records_serialise_round_trip() {
     let exams =
         exam_schedule_record(&(EXAM_SCHEDULE.parse)(EXAM_SCHEDULE_HTML, FETCHED_AT).unwrap());
     let holidays = holidays_record(&(HOLIDAYS.parse)(HOLIDAYS_HTML, FETCHED_AT).unwrap());
-    let placements = ErpPlacements::from(&(PLACEMENT.parse)(PLACEMENT_HTML, FETCHED_AT).unwrap());
-    let registered = ErpCourseRegistered::from(
+    let placements = placements_record(&(PLACEMENT.parse)(PLACEMENT_HTML, FETCHED_AT).unwrap());
+    let registered = course_registered_record(
         &(COURSE_REGISTERED.parse)(COURSE_REGISTERED_HTML, FETCHED_AT).unwrap(),
     );
     let profile = profile_record(&(PROFILE.parse)(PROFILE_HTML, FETCHED_AT).unwrap());

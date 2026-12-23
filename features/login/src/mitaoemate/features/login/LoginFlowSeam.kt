@@ -6,22 +6,21 @@ import androidx.compose.ui.graphics.ImageBitmap
  * Kotlin side of the Rust login-flow seam (`rust/erp-proto/src/login_flow.rs`
  * `LoginFlow`, solver policy in `captcha_solver.rs`).
  *
- * This is wiring only. Real ERP login stays hard-disabled
- * ([REAL_ERP_LOGIN_ENABLED] is false, so no credential field renders and
- * nothing here is ever called), and auto-captcha stays uncalibrated
- * ([AUTO_CAPTCHA_CALIBRATED] is false: no labelled ERP captcha sample has
- * been captured, so no auto-filled answer may be used — the core's
- * solver declines, and [FfiLoginFlowGateway] maps any auto outcome to
- * manual regardless). [FfiLoginFlowGateway] implements
+ * Real ERP login is enabled for the manual-captcha flow
+ * ([REAL_ERP_LOGIN_ENABLED] is true: the credential fields render and
+ * the student types the captcha himself), and auto-captcha stays
+ * uncalibrated ([AUTO_CAPTCHA_CALIBRATED] is false: no labelled ERP
+ * captcha sample has been captured, so no auto-filled answer may be
+ * used — the core's solver declines, and [FfiLoginFlowGateway] maps
+ * any auto outcome to manual regardless; the manual field is always
+ * present and always editable). [FfiLoginFlowGateway] implements
  * [LoginFlowGateway] over the core session owner's login exports
  * (`rust/mmate-ffi/src/account.rs` — `fetchLoginChallenge` /
  * `refreshLoginCaptcha` / `submitLogin`), which hold the pending
  * session, install and save it on success, and persist the attempt
  * gate; the standalone `ErpLoginFlow` exports are no longer used by
- * Kotlin. The shell passes the gateway in, and the closed gate keeps
- * the whole form unreachable. The gate may flip only after the manual
- * flow is verified against the real ERP with a consented account and
- * the remaining conditions in CaptchaChallenge.kt are met.
+ * Kotlin. The shell passes the gateway in. One student tap is one
+ * gated POST; there is no retry at any layer.
  *
  * The controller below mirrors the Rust policy on the UI side as defence in
  * depth, so the guarantees hold even if a future gateway misbehaves:
@@ -98,24 +97,79 @@ data class CaptchaChallengeUi(
     val outcome: CaptchaChallengeOutcome,
 )
 
-/** Why a login operation failed, at the granularity the core's thrown
- * `CoreError` actually expresses (see [FfiLoginFlowGateway]): offline,
- * wrong credentials, ERP unavailable, no pending challenge, and
- * everything else — captcha-wrong, gate cooldown/lockout,
- * attempt-in-flight, outcome-unknown, layout-changed and
- * password-expired collapse into [Other] because the core folds them
- * into `CoreError.Other`. No variant carries ERP wording, a wait
- * duration, or anything the student typed; telling those apart again
- * needs structured failure kinds from the core. */
+/**
+ * Why a login operation failed, at the granularity the UI's next step
+ * needs — mirroring the core FFI `LoginFailureKind` one for one, so
+ * captcha-wrong, gate cooldown, ERP lockout, attempt-in-flight and
+ * outcome-unknown each reach the student as their own message instead
+ * of one generic failure. [FfiLoginFlowGateway] maps the structured
+ * `LoginFetch.Failed` kind directly, and classifies the core's thrown
+ * `CoreError` (whose `Other` reason is the core's own student-facing
+ * wording for exactly these cases) into the same kinds without ever
+ * surfacing that wording. No variant carries ERP wording or anything
+ * the student typed; the only payload is a core-reported wait
+ * ([LoginFetchResult.Failed.retryAfterSeconds] /
+ * [LoginSubmitResult.Failed.retryAfterSeconds]), never a guessed one.
+ */
 enum class LoginFailureKind {
     Network,
     InvalidCredentials,
+    /** The captcha answer was wrong; the password may still be right.
+     * Distinct from [InvalidCredentials] so the student is not told to
+     * re-check a password the ERP never judged. */
+    CaptchaWrong,
+    /** The ERP wants the captcha from its login page before proceeding. */
+    CaptchaRequired,
+    /** The password itself expired; only changing it on the ERP helps. */
+    PasswordExpired,
+    /** ERP-side lockout after too many failed attempts. */
+    LockedOut,
+    /** Attempt-gate cooldown: nothing was sent, wait before the next tap. */
+    CoolingDown,
+    /** A submit is already in flight; this tap sent nothing. */
+    AttemptInFlight,
+    /** The POST was sent but its outcome is unconfirmed; never auto-retried. */
+    OutcomeUnknown,
     ErpUnavailable,
+    /** The login page/response no longer matches a known layout. */
+    LayoutChanged,
     /** Refused before anything was sent: no pending challenge to
-     * submit/refresh against. The UI returns to the credentials step
-     * for a fresh fetch. */
+     * submit/refresh against, or the session expired. The UI returns
+     * to the credentials step for a fresh fetch. */
     InvalidArgument,
     Other,
+}
+
+/** A form field a login failure may be attached to (semantics `error`
+ * plus the visual error state), as opposed to the live-region message
+ * under the form, which always carries the failure. */
+internal enum class LoginErrorField { Username, Password, Captcha }
+
+/**
+ * Which field(s) a failure of [kind] invalidates. Only a failure that
+ * actually judged a field marks it: invalid credentials judged the
+ * pair (the ERP does not say which half was wrong, so neither field
+ * alone is blamed), an expired password judged the password, and a
+ * captcha failure judged the captcha answer. Everything else —
+ * network/reachability, cooldown, lockout, attempt-in-flight,
+ * outcome-unknown, ERP/layout/session problems and the unclassified
+ * kind — judged no field, so it is announced by the live region only
+ * and no field is marked invalid for it.
+ */
+internal fun loginErrorFields(kind: LoginFailureKind?): Set<LoginErrorField> = when (kind) {
+    LoginFailureKind.InvalidCredentials -> setOf(LoginErrorField.Username, LoginErrorField.Password)
+    LoginFailureKind.PasswordExpired -> setOf(LoginErrorField.Password)
+    LoginFailureKind.CaptchaWrong, LoginFailureKind.CaptchaRequired -> setOf(LoginErrorField.Captcha)
+    LoginFailureKind.Network,
+    LoginFailureKind.LockedOut,
+    LoginFailureKind.CoolingDown,
+    LoginFailureKind.AttemptInFlight,
+    LoginFailureKind.OutcomeUnknown,
+    LoginFailureKind.ErpUnavailable,
+    LoginFailureKind.LayoutChanged,
+    LoginFailureKind.InvalidArgument,
+    LoginFailureKind.Other,
+    null -> emptySet()
 }
 
 /** Result of fetching/refreshing a challenge. */
@@ -125,14 +179,26 @@ sealed interface LoginFetchResult {
     /** The session already authenticates; no captcha needed. */
     data object AlreadySignedIn : LoginFetchResult
 
-    data class Failed(val kind: LoginFailureKind) : LoginFetchResult
+    data class Failed(
+        val kind: LoginFailureKind,
+        /** Core-reported wait before the next tap may retry
+         * (cooldown/lockout), or null when the core reported none —
+         * the UI must not guess a duration. */
+        val retryAfterSeconds: Long? = null,
+    ) : LoginFetchResult
 }
 
 /** Result of the one gated submit. */
 sealed interface LoginSubmitResult {
     data object Success : LoginSubmitResult
 
-    data class Failed(val kind: LoginFailureKind) : LoginSubmitResult
+    data class Failed(
+        val kind: LoginFailureKind,
+        /** Core-reported wait before the next tap may retry
+         * (cooldown/lockout), or null when the core reported none —
+         * the UI must not guess a duration. */
+        val retryAfterSeconds: Long? = null,
+    ) : LoginSubmitResult
 }
 
 /**
@@ -355,9 +421,10 @@ internal class CaptchaLoginController(
     }
 }
 
-/** Real login may start only behind its hard gate AND with a wired gateway.
- * The gateway is wired (shell passes [FfiLoginFlowGateway]); the gate is
- * still closed, so this is false and the UI stays demo-only. */
+/** Real login may start only behind its gate AND with a wired gateway.
+ * Both hold in the shipped build (the gate is open for the manual
+ * flow and the shell passes [FfiLoginFlowGateway]); a missing gateway
+ * still keeps the form unreachable rather than rendering a dead one. */
 internal fun canStartRealLogin(gatewayPresent: Boolean): Boolean =
     REAL_ERP_LOGIN_ENABLED && gatewayPresent
 

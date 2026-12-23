@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,6 +36,8 @@ import mitaoemate.ui.GroupItem
 import mitaoemate.ui.ListGroup
 import mitaoemate.ui.LocalContentPadding
 import mitaoemate.ui.Space
+import mitaoemate.ui.focusRing
+import mitaoemate.ui.system.SurfaceRole
 
 /**
  * OD Apply form screen (seam): renders the fields of the
@@ -56,7 +59,6 @@ import mitaoemate.ui.Space
  * and a required attachment keeps submit in MissingRequired —
  * honestly blocked, never silently dropped.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OdApplyFormScreen(
     schema: OdApplyFormSchema,
@@ -122,139 +124,144 @@ fun OdApplyFormScreen(
     val showReview = reviewing && state == OdApplySubmitState.Ready
     val editable = !demoMode && !submitting && !showReview && !confirmSent
 
-    LazyColumn(
-        Modifier.fillMaxSize().testTag("od.apply.form"),
-        contentPadding = PaddingValues(
-            bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg,
-        ),
-    ) {
-        if (demoMode) item("od.apply.demo_label") {
+    Column(Modifier.fillMaxSize()) {
+        // First, above the list, not its first item: the label must
+        // stay visible however far the fictional data is scrolled
+        // (as Placement/Dashboard do).
+        if (demoMode) {
             DemoDataLabel(
                 Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.xs),
                 text = "Demo mode — you can look at this form, but nothing can be " +
                     "submitted from the demo account.",
             )
         }
-        val unknown = schema.unknownRequiredFields
-        if (unknown.isNotEmpty()) item("od.apply.unknown_required") {
-            Callout(
-                Lucide.TriangleAlert,
-                tones.warning,
-                "The ERP form asks for ${unknown.joinToString(", ")}, which the app " +
-                    "doesn't understand yet. Submitting is blocked so a wrong " +
-                    "application is never filed — apply on the ERP portal for now.",
-                Modifier.padding(horizontal = Space.lg, vertical = Space.sm)
-                    .testTag("od.apply.unknown_required"),
-                title = "Can't submit from the app yet",
-            )
-        }
-        item("od.apply.fields") {
-            ListGroup(
-                "Apply for OD",
-                footer = "Fields and options are exactly as the ERP form serves them.",
-            ) {
-                schema.fields.forEach { field ->
-                    OdApplyFieldRow(
-                        field = field,
-                        value = values[field.name] ?: "",
-                        checked = checked[field.name] == true,
-                        attachmentName = pickedAttachments[field.name],
-                        editable = editable && !field.readOnly,
-                        onValueChange = { next ->
-                            values = values + (field.name to next)
-                        },
-                        onCheckedChange = { next ->
-                            checked = checked + (field.name to next)
-                        },
-                        onPickAttachment = onPickAttachment,
-                    )
+        LazyColumn(
+            Modifier.fillMaxSize().testTag("od.apply.form"),
+            contentPadding = PaddingValues(
+                bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg,
+            ),
+        ) {
+            val unknown = schema.unknownRequiredFields
+            if (unknown.isNotEmpty()) item("od.apply.unknown_required") {
+                Callout(
+                    Lucide.TriangleAlert,
+                    tones.warning,
+                    "The ERP form asks for ${unknown.joinToString(", ")}, which the app " +
+                        "doesn't understand yet. Submitting is blocked so a wrong " +
+                        "application is never filed — apply on the ERP portal for now.",
+                    Modifier.padding(horizontal = Space.lg, vertical = Space.sm)
+                        .testTag("od.apply.unknown_required"),
+                    title = "Can't submit from the app yet",
+                )
+            }
+            item("od.apply.fields") {
+                ListGroup(
+                    "Apply for OD",
+                    footer = "Fields and options are exactly as the ERP form serves them.",
+                ) {
+                    schema.fields.forEach { field ->
+                        OdApplyFieldRow(
+                            field = field,
+                            value = values[field.name] ?: "",
+                            checked = checked[field.name] == true,
+                            attachmentName = pickedAttachments[field.name],
+                            editable = editable && !field.readOnly,
+                            onValueChange = { next ->
+                                values = values + (field.name to next)
+                            },
+                            onCheckedChange = { next ->
+                                checked = checked + (field.name to next)
+                            },
+                            onPickAttachment = onPickAttachment,
+                        )
+                    }
                 }
             }
-        }
-        if (showReview) item("od.apply.review") {
-            ListGroup(
-                "Review before submitting",
-                footer = "This is sent to the ERP exactly as shown, once. " +
-                    "If the result can't be confirmed, check your OD records " +
-                    "in the ERP before submitting again.",
-            ) {
-                // Unsupported fields are listed too: their served value
-                // is submitted as-is, so hiding them would make the
-                // "sent exactly as shown" footer false.
-                schema.fields
-                    .forEach { field ->
-                        GroupItem(
-                            field.displayLabel,
-                            "od.apply.review.${field.name}",
-                            supporting = reviewValue(field, values, checked, pickedAttachments),
-                        )
-                    }
-            }
-        }
-        item("od.apply.submit") {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm),
-                verticalArrangement = Arrangement.spacedBy(Space.sm),
-            ) {
-                when (state) {
-                    OdApplySubmitState.DemoDisabled -> Button(
-                        onPress = null,
-                        modifier = Modifier.fillMaxWidth().testTag("od.apply.submit"),
-                    ) { Text(OD_DEMO_SUBMIT_LABEL) }
-                    OdApplySubmitState.Submitting -> Button(
-                        onPress = null,
-                        modifier = Modifier.fillMaxWidth().testTag("od.apply.submit"),
-                    ) { Text("Submitting…") }
-                    is OdApplySubmitState.BlockedUnknownRequired -> Button(
-                        onPress = null,
-                        modifier = Modifier.fillMaxWidth().testTag("od.apply.submit"),
-                    ) { Text("Submit blocked — unsupported field") }
-                    is OdApplySubmitState.MissingRequired -> {
-                        Text(
-                            "Still needed: ${state.fields.joinToString(", ")}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tones.warning.onSubtle,
-                            modifier = Modifier.testTag("od.apply.missing"),
-                        )
-                        Button(
-                            onPress = null,
-                            modifier = Modifier.fillMaxWidth().testTag("od.apply.submit"),
-                        ) { Text(schema.submitLabel ?: "Submit") }
-                    }
-                    OdApplySubmitState.Ready -> if (showReview) {
-                        Button(
-                            onPress = if (confirmSent) {
-                                null
-                            } else {
-                                {
-                                    confirmSent = true
-                                    onSubmit(values, checked)
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("od.apply.confirm"),
-                        ) {
-                            Text(
-                                // After the one confirmation the outcome
-                                // may be unknown; never keep claiming
-                                // "Submitting…" once nothing is in
-                                // flight. Terminal: check ERP records,
-                                // no auto-retry from this form.
-                                if (confirmSent) {
-                                    "Sent once — check your OD records in ERP"
-                                } else {
-                                    "Confirm and submit"
-                                },
+            if (showReview) item("od.apply.review") {
+                ListGroup(
+                    "Review before submitting",
+                    footer = "This is sent to the ERP exactly as shown, once. " +
+                        "If the result can't be confirmed, check your OD records " +
+                        "in the ERP before submitting again.",
+                ) {
+                    // Unsupported fields are listed too: their served value
+                    // is submitted as-is, so hiding them would make the
+                    // "sent exactly as shown" footer false.
+                    schema.fields
+                        .forEach { field ->
+                            GroupItem(
+                                field.displayLabel,
+                                "od.apply.review.${field.name}",
+                                supporting = reviewValue(field, values, checked, pickedAttachments),
                             )
                         }
-                        Button(
-                            onPress = if (confirmSent) null else ({ reviewing = false }),
-                            modifier = Modifier.fillMaxWidth().testTag("od.apply.back"),
-                        ) { Text("Back to editing") }
-                    } else {
-                        Button(
-                            onPress = { reviewing = true },
+                }
+            }
+            item("od.apply.submit") {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm),
+                    verticalArrangement = Arrangement.spacedBy(Space.sm),
+                ) {
+                    when (state) {
+                        OdApplySubmitState.DemoDisabled -> Button(
+                            onPress = null,
                             modifier = Modifier.fillMaxWidth().testTag("od.apply.submit"),
-                        ) { Text(schema.submitLabel ?: "Submit") }
+                        ) { Text(OD_DEMO_SUBMIT_LABEL) }
+                        OdApplySubmitState.Submitting -> Button(
+                            onPress = null,
+                            modifier = Modifier.fillMaxWidth().testTag("od.apply.submit"),
+                        ) { Text("Submitting…") }
+                        is OdApplySubmitState.BlockedUnknownRequired -> Button(
+                            onPress = null,
+                            modifier = Modifier.fillMaxWidth().testTag("od.apply.submit"),
+                        ) { Text("Submit blocked — unsupported field") }
+                        is OdApplySubmitState.MissingRequired -> {
+                            Text(
+                                "Still needed: ${state.fields.joinToString(", ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tones.warning.onSubtle,
+                                modifier = Modifier.testTag("od.apply.missing"),
+                            )
+                            Button(
+                                onPress = null,
+                                modifier = Modifier.fillMaxWidth().testTag("od.apply.submit"),
+                            ) { Text(schema.submitLabel ?: "Submit") }
+                        }
+                        OdApplySubmitState.Ready -> if (showReview) {
+                            Button(
+                                onPress = if (confirmSent) {
+                                    null
+                                } else {
+                                    {
+                                        confirmSent = true
+                                        onSubmit(values, checked)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("od.apply.confirm"),
+                            ) {
+                                Text(
+                                    // After the one confirmation the outcome
+                                    // may be unknown; never keep claiming
+                                    // "Submitting…" once nothing is in
+                                    // flight. Terminal: check ERP records,
+                                    // no auto-retry from this form.
+                                    if (confirmSent) {
+                                        "Sent once — check your OD records in ERP"
+                                    } else {
+                                        "Confirm and submit"
+                                    },
+                                )
+                            }
+                            Button(
+                                onPress = if (confirmSent) null else ({ reviewing = false }),
+                                modifier = Modifier.fillMaxWidth().testTag("od.apply.back"),
+                            ) { Text("Back to editing") }
+                        } else {
+                            Button(
+                                onPress = { reviewing = true },
+                                modifier = Modifier.fillMaxWidth().testTag("od.apply.submit"),
+                            ) { Text(schema.submitLabel ?: "Submit") }
+                        }
                     }
                 }
             }
@@ -379,7 +386,7 @@ private fun OdApplyFieldRow(
         else -> Column(
             Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm),
         ) {
-            OutlinedTextField(
+            OdTextField(
                 value = value,
                 onValueChange = { next ->
                     if (editable) {
@@ -415,4 +422,71 @@ private fun OdApplyFieldRow(
             }
         }
     }
+}
+
+/**
+ * The OD form's text field, themed through the active theme pack
+ * instead of raw Material defaults. The design system has no
+ * text-field control of its own — `ControlRenderer` covers Button,
+ * ChoiceChip, Switch, Slider and friends, and `TextDialog` is a
+ * dialog, not a field — so this wrapper is where the pack is
+ * honoured: the outline shape is the pack's [SurfaceRole.Input]
+ * shape (the role packs already style for inputs), colours come
+ * from [AppTheme.colors]/[AppTheme.tones], the type from the themed
+ * [MaterialTheme.typography], and keyboard focus gets the same
+ * [focusRing] every design-system control wrapper adds.
+ *
+ * Behaviour is the underlying field's, unchanged: [enabled],
+ * [readOnly], [singleLine]/[minLines], label, placeholder and
+ * [keyboardOptions] pass straight through, so demo mode still
+ * renders the field disabled and nothing here can submit.
+ */
+@Composable
+private fun OdTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    readOnly: Boolean = false,
+    singleLine: Boolean = false,
+    minLines: Int = 1,
+    label: @Composable () -> Unit,
+    placeholder: (@Composable () -> Unit)? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+) {
+    val colors = AppTheme.colors
+    val tones = AppTheme.tones
+    val shape = AppTheme.design.surface.containerShape(SurfaceRole.Input, AppTheme.shapes.medium)
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.focusRing(shape),
+        enabled = enabled,
+        readOnly = readOnly,
+        textStyle = MaterialTheme.typography.bodyLarge,
+        label = label,
+        placeholder = placeholder,
+        singleLine = singleLine,
+        minLines = minLines,
+        keyboardOptions = keyboardOptions,
+        shape = shape,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = colors.foreground,
+            unfocusedTextColor = colors.foreground,
+            disabledTextColor = colors.mutedForeground,
+            focusedContainerColor = colors.card,
+            unfocusedContainerColor = colors.card,
+            disabledContainerColor = colors.muted,
+            cursorColor = tones.accent,
+            focusedBorderColor = tones.accent,
+            unfocusedBorderColor = colors.border,
+            disabledBorderColor = colors.border,
+            focusedLabelColor = tones.accent,
+            unfocusedLabelColor = colors.mutedForeground,
+            disabledLabelColor = colors.mutedForeground,
+            focusedPlaceholderColor = colors.mutedForeground,
+            unfocusedPlaceholderColor = colors.mutedForeground,
+            disabledPlaceholderColor = colors.mutedForeground,
+        ),
+    )
 }

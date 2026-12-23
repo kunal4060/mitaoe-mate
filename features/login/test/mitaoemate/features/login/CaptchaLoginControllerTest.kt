@@ -13,12 +13,14 @@ class CaptchaLoginControllerTest {
         CaptchaChallengeOutcome.ManualRequired(reason)
 
     @Test
-    fun shippedGatesStayClosed() {
-        // Real login hard-disabled, auto-captcha uncalibrated: no gateway
-        // presence can start a real login in this build.
-        assertFalse(REAL_ERP_LOGIN_ENABLED)
+    fun shippedGatesManualOpenAutoUncalibrated() {
+        // Real login open for the manual-captcha flow (the student types
+        // the captcha himself); auto-captcha still uncalibrated, so no
+        // auto-filled answer may ever be used. A missing gateway still
+        // keeps the form unreachable rather than rendering a dead one.
+        assertTrue(REAL_ERP_LOGIN_ENABLED)
         assertFalse(AUTO_CAPTCHA_CALIBRATED)
-        assertFalse(canStartRealLogin(gatewayPresent = true))
+        assertTrue(canStartRealLogin(gatewayPresent = true))
         assertFalse(canStartRealLogin(gatewayPresent = false))
         assertEquals(1, MAX_AUTO_CAPTCHA_ATTEMPTS_PER_LOGIN)
     }

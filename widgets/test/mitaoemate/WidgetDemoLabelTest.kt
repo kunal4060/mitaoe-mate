@@ -36,4 +36,27 @@ class WidgetDemoLabelTest {
         assertFalse(isDemoUsername(""))
         assertFalse(isDemoUsername("DEMO2027"))
     }
+
+    @Test
+    fun namedOwnerDecidesTheWidgetLabel() {
+        // The bracketed owner names whose cache was loaded: a demo owner
+        // keeps its label whatever the shell says, and a real owner is
+        // never labelled on a stale Demo standing or shell username.
+        assertTrue(widgetDemoAccount(owner = " demo2026 ", accountUsername = "2026CS101", demoStanding = false))
+        assertFalse(widgetDemoAccount(owner = "2026CS101", accountUsername = "DEMO2026", demoStanding = true))
+    }
+
+    @Test
+    fun accountUsernameDecidesWhenNoOwnerIsNamed() {
+        assertTrue(widgetDemoAccount(owner = null, accountUsername = " Demo2026 ", demoStanding = false))
+        assertTrue(widgetDemoAccount(owner = "  ", accountUsername = "DEMO2026", demoStanding = false))
+        assertFalse(widgetDemoAccount(owner = null, accountUsername = "2026CS101", demoStanding = true))
+    }
+
+    @Test
+    fun standingDecidesOnlyWhenNobodyIsNamed() {
+        assertTrue(widgetDemoAccount(owner = null, accountUsername = null, demoStanding = true))
+        assertTrue(widgetDemoAccount(owner = "", accountUsername = " ", demoStanding = true))
+        assertFalse(widgetDemoAccount(owner = null, accountUsername = null, demoStanding = false))
+    }
 }

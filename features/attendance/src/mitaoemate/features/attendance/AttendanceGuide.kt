@@ -114,9 +114,15 @@ fun AttendanceGuide() {
                     )
                     Explained(
                         "Class history",
-                        "The per-class, date-wise history isn't wired yet, so a course's " +
-                            "detail page says so plainly instead of showing sample or " +
-                            "stale classes. ERP remains the source for date-wise records.",
+                        "Tap a course to see its per-class, date-wise history: the classes " +
+                            "in the order ERP prints them, each with its slot and session " +
+                            "type where ERP prints them and ERP's own status word " +
+                            "(Present, Absent, OD, or whatever else ERP printed). The " +
+                            "counts at the top are the history's own. No percent, streak " +
+                            "or skip/attend plan is worked out from the list. Where a " +
+                            "course's history isn't available in the app yet, its page " +
+                            "says so plainly instead of showing sample or stale classes — " +
+                            "ERP remains the source for those records.",
                     )
                 }
             }

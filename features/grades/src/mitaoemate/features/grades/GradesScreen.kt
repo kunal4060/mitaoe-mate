@@ -92,8 +92,11 @@ internal fun GradesScreen(data: GradesRecord, isDemo: Boolean) {
                     SectionCard(
                         Modifier.fillMaxWidth().animateItem(),
                         title = "Semester results",
-                        subtitle = "As printed by ERP, oldest first",
+                        // Printed order is all the record guarantees;
+                        // no semester number is inferred from position.
+                        subtitle = "As printed by ERP, in printed order",
                     ) {
+                        val titles = summaryTitles(data.summaries)
                         data.summaries.forEachIndexed { i, summary ->
                             if (i > 0) {
                                 HorizontalDivider(
@@ -101,7 +104,7 @@ internal fun GradesScreen(data: GradesRecord, isDemo: Boolean) {
                                     color = MaterialTheme.colorScheme.outlineVariant,
                                 )
                             }
-                            SummaryRow(summary, i)
+                            SummaryRow(summary, titles[i], i)
                         }
                     }
                 }
@@ -142,7 +145,12 @@ internal fun GradesScreen(data: GradesRecord, isDemo: Boolean) {
     }
 }
 
-/** Printed CGPA/SGPA headline; absent figures stay absent. */
+/**
+ * Printed CGPA/SGPA headline; absent figures stay absent. The
+ * figures mirror the last summary row, so the title is that
+ * row's term ([headlineTerm]), labelled latest published —
+ * never a later term whose result is not out yet.
+ */
 @Composable
 private fun HeadlineCard(data: GradesRecord, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
@@ -150,15 +158,18 @@ private fun HeadlineCard(data: GradesRecord, modifier: Modifier = Modifier) {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    listOfNotNull(data.semester, data.session).joinToString(" · ")
-                        .ifEmpty { "Results" },
+                    data.headlineTerm() ?: "Results",
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(Space.xs))
                 Text(
-                    "As printed by ERP",
+                    if (data.summaries.isNotEmpty()) {
+                        "Latest published result, as printed by ERP"
+                    } else {
+                        "As printed by ERP"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = scheme.onSurfaceVariant,
                 )
@@ -166,7 +177,7 @@ private fun HeadlineCard(data: GradesRecord, modifier: Modifier = Modifier) {
             data.cgpa?.takeIf { it.isFinite() }?.let { cgpa ->
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        cgpa.toDouble().fixed2(),
+                        cgpa.gpaLabel(),
                         Modifier.testTag("grades.cgpa"),
                         style = MaterialTheme.typography.headlineMedium.nums(),
                     )
@@ -179,9 +190,13 @@ private fun HeadlineCard(data: GradesRecord, modifier: Modifier = Modifier) {
             }
         }
         val facts = listOfNotNull(
-            data.sgpa?.takeIf { it.isFinite() }?.let { "SGPA ${it.toDouble().fixed2()}" },
-            data.totalCredits?.takeIf { it.isFinite() }
-                ?.let { "${it.toDouble().creditsLabel()} credits earned" },
+            data.sgpa?.takeIf { it.isFinite() }?.let { "SGPA ${it.gpaLabel()}" },
+            // "Earned" only for the summary sum; the legacy course
+            // sum is registered course credits, not earned ones.
+            data.totalCredits?.takeIf { it.isFinite() }?.let {
+                "${it.toDouble().creditsLabel()} credits" +
+                    if (data.summaries.isNotEmpty()) " earned" else ""
+            },
             data.summaries.size.takeIf { it > 0 }
                 ?.let { "$it ${if (it == 1) "semester" else "semesters"}" },
         )
@@ -199,21 +214,21 @@ private fun HeadlineCard(data: GradesRecord, modifier: Modifier = Modifier) {
 
 /** One printed summary row; every absent field is simply left out. */
 @Composable
-private fun SummaryRow(summary: GradesSummaryRecord, index: Int) {
+private fun SummaryRow(summary: GradesSummaryRecord, title: String, index: Int) {
     val scheme = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().testTag("grades.summary.$index")) {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    listOfNotNull(summary.session, summary.section).joinToString(" · ")
-                        .ifEmpty { "Semester ${index + 1}" },
+                    title,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 val detail = listOfNotNull(
                     summary.registeredCourses?.let { "$it courses" },
-                    summary.failedCourses?.takeIf { it > 0u }?.let { "$it failed" },
+                    // Printed 0 stays 0, as in the PDF table.
+                    summary.failedCourses?.let { "$it failed" },
                     creditsFact(summary),
                     summary.resultDate?.takeIf { it.isNotBlank() }?.let { "Declared $it" },
                 )
@@ -235,7 +250,7 @@ private fun SummaryRow(summary: GradesSummaryRecord, index: Int) {
                 Column(horizontalAlignment = Alignment.End) {
                     figures.forEach { (label, value) ->
                         Text(
-                            "$label ${value.toDouble().fixed2()}",
+                            "$label ${value.gpaLabel()}",
                             style = MaterialTheme.typography.titleSmall.nums(),
                         )
                     }
@@ -285,6 +300,8 @@ private fun CourseCard(course: GradesCourseRecord, modifier: Modifier = Modifier
                 val detail = listOfNotNull(
                     course.credits?.takeIf { it.isFinite() }
                         ?.let { "${it.toDouble().creditsLabel()} credits" },
+                    course.gradePoints?.takeIf { it.isFinite() }
+                        ?.let { "${it.toDouble().creditsLabel()} grade points" },
                     course.totalMarks?.takeIf { it.isFinite() }
                         ?.let { "${it.toDouble().creditsLabel()} marks" },
                 )

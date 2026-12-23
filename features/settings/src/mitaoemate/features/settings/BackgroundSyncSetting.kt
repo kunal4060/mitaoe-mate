@@ -12,11 +12,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.RefreshCw
-import mitaoemate.data.AppStore
-import mitaoemate.data.demo
-import mitaoemate.data.username
 import mitaoemate.ui.GroupItem
 import mitaoemate.ui.ItemSwitch
+import mitaoemate.ui.LocalUser
 
 /**
  * Background checking, honestly unavailable: signing in to the MITAOE ERP needs the captcha
@@ -40,12 +38,14 @@ fun BackgroundSyncSetting(content: @Composable ColumnScope.(on: Boolean) -> Unit
             "Check for changes",
             "sync.toggle",
             Lucide.RefreshCw,
-            // Demo by identity as well as standing: the account can name
-            // DEMO2026 before its standing flips to Demo during sign-in.
-            if (AppStore.view.account.demo ||
-                AppStore.view.account.username.equals("DEMO2026", ignoreCase = true)
-            ) {
-                "Not available in the demo: ERP login isn't available yet, so nothing is checked in the background. The demo shows offline sample data only."
+            // Shared demo judgement (AccountIdentity.kt): identity as well
+            // as standing, and a real identity wins over a stale Demo one.
+            // LocalUser is the extra identity (the saved account username
+            // is already judged inside): the shell can name DEMO2026 — or
+            // the real student — before the account slice catches up, and
+            // any real identity among them wins.
+            if (isDemoAccount(LocalUser.current)) {
+                "Not available in the demo: the demo shows offline sample data only, so nothing is checked in the background."
             } else {
                 "Not available: ERP sign-in needs a captcha only you can solve, so MITAOE Mate can't fetch in the background. Pull to refresh instead."
             },

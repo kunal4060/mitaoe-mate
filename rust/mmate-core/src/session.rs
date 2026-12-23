@@ -21,7 +21,8 @@ use crate::remote::route;
 use crate::store::account::{AccountFile, PreparedSeal, SavedPassword};
 use crate::store::cookies::SessionCookies;
 use crate::{
-    ACCOUNT, Account, Core, SESSION, STUDENT_FILES, Session, Slot, demo, obs, traced, traced_sync,
+    ACCOUNT, Account, Core, SELECTED, SEMESTERS, SESSION, STUDENT_FILES, Session, Slot, demo, obs,
+    traced, traced_sync,
 };
 use mmate_domain::account::SavedAccount;
 use mmate_domain::account::SignIn;
@@ -633,6 +634,162 @@ impl Core {
         .await
     }
 
+    /// The signed-in student's own ERP profile photo, fail-soft:
+    /// demo, demo preview and signed-out answer `Ok(None)`, as do
+    /// an absent/ambiguous photo element, a dead session and every
+    /// fetch failure — the photo is decoration, never a sync
+    /// failure, and initials are the placeholder. The bytes are
+    /// returned to the caller only: never persisted, never logged
+    /// here (the app-private avatar file is the UI's, deleted on
+    /// sign-out/switch), and an identity change mid-fetch drops
+    /// them instead of showing one student's photo on another's
+    /// profile.
+    ///
+    /// Route: menu label "Student Complete Detail" -> tab anchor
+    /// "Personal Details" -> that page's HTML held in memory ->
+    /// `ErpClient::fetch_profile_photo(html, page_url)` (which
+    /// re-discovers the src, origin-pins it and sniffs the raster
+    /// bytes; the src itself never leaves this call). The HTML
+    /// hop is done here because `fetch_page` discards the HTML
+    /// the photo seam needs; hrefs stay in memory, never logged
+    /// or persisted, and excluded (payment) labels refuse by type
+    /// in the anchor resolver. Whether the real profile page
+    /// carries a recognisable photo element is unverified (no
+    /// capture yet) — absent/ambiguous stays `Ok(None)`.
+    pub async fn fetch_profile_photo(
+        &self,
+        flow: String,
+    ) -> Result<Option<erp_client::ProfilePhoto>, CoreError> {
+        traced("fetch_profile_photo", &flow, async {
+            if self.is_demo() || self.is_demo_preview() || self.student().is_none() {
+                return Ok(None);
+            }
+            let epoch = self
+                .shared
+                .account_epoch
+                .load(std::sync::atomic::Ordering::Acquire);
+            let Ok(slot) = self.current() else {
+                return Ok(None);
+            };
+            let mut session = slot.write().await;
+            if demo::is(&session.account) {
+                return Ok(None);
+            }
+            let now = self.unix_now_u64();
+            let Some(transport) = crate::transport::erp_transport(&self.shared) else {
+                return Ok(None);
+            };
+            let Some(erp) = session.erp.as_mut() else {
+                return Ok(None);
+            };
+            if erp.state() == ErpSessionState::SignedOut {
+                return Ok(None);
+            }
+            if erp.menu().is_empty() && erp.refresh_menu(now).await.is_err() {
+                return Ok(None);
+            }
+            let Ok(parent_href) = erp
+                .menu()
+                .resolve("Academic", "Student Related", "Student Complete Detail")
+                .map(str::to_string)
+            else {
+                return Ok(None);
+            };
+            let Some((parent_html, parent_url)) =
+                Self::erp_get_html(erp, &transport, &parent_href, now).await
+            else {
+                return Ok(None);
+            };
+            let origin = erp_client::Origin::erp();
+            let anchors = erp_client::menu::discover_anchors(&parent_html, &parent_url, &origin);
+            let Ok(tab) =
+                erp_client::menu::resolve_anchor(&anchors, "Academic", "Personal Details")
+            else {
+                return Ok(None);
+            };
+            let tab_href = tab.href.clone();
+            let Some((profile_html, profile_url)) =
+                Self::erp_get_html(erp, &transport, &tab_href, now).await
+            else {
+                return Ok(None);
+            };
+            let photo = erp
+                .fetch_profile_photo(&profile_html, &profile_url, now)
+                .await
+                .ok()
+                .flatten();
+            // Identity moved while ERP answered: drop the bytes.
+            if !self.is_current(&slot)
+                || self
+                    .shared
+                    .account_epoch
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    != epoch
+            {
+                return Ok(None);
+            }
+            Ok(photo)
+        })
+        .await
+    }
+
+    /// One origin-pinned GET of a session page's HTML through the
+    /// phone transport, cookies from (and back into) the client's
+    /// jar, redirects followed same-origin only. `None` on any
+    /// failure, non-200, oversize or a login bounce — the caller
+    /// is fail-soft decoration. The URL is session-shaped: never
+    /// logged, never persisted.
+    async fn erp_get_html(
+        erp: &mut erp_client::ErpClient<crate::transport::ErpTransport>,
+        transport: &crate::transport::ErpTransport,
+        start_url: &str,
+        now: u64,
+    ) -> Option<(String, String)> {
+        use erp_client::Transport as _;
+        const MAX_HTML_BYTES: usize = 4 << 20;
+        let origin = erp_client::Origin::erp();
+        let mut url = origin.resolve(&origin.url_for_path("/"), start_url)?;
+        for _ in 0..6 {
+            let path = origin.path_of(&url);
+            let mut request =
+                erp_proto::http::Request::get(url.clone()).header("Accept", "text/html");
+            if let Some(cookie) =
+                erp.jar_mut()
+                    .cookie_header("https", erp_proto::ERP_HOST, &path, now)
+            {
+                request = request.header("Cookie", cookie);
+            }
+            let response = transport.send(request, MAX_HTML_BYTES).await.ok()?;
+            erp.jar_mut().store_from_response(
+                erp_proto::ERP_HOST,
+                &path,
+                &response.set_cookies,
+                now,
+            );
+            if (300..400).contains(&response.status) {
+                let location = response.header("location")?;
+                url = origin.resolve(&url, location)?;
+                continue;
+            }
+            if response.status != 200 {
+                return None;
+            }
+            let html = String::from_utf8(response.body).ok()?;
+            // A login bounce is not the profile page: the login
+            // form's password field is the signal (a bare tab page
+            // may carry no menu anchors to count).
+            let lower = html.to_ascii_lowercase();
+            if lower.contains("type=\"password\"")
+                || lower.contains("type='password'")
+                || lower.contains("type=password")
+            {
+                return None;
+            }
+            return Some((html, url));
+        }
+        None
+    }
+
     /// ERP accepted the sign-in: bridge its jar into the session's cookie
     /// store (host-pinned lines only, for the shared store/web view),
     /// install the session and save the account. Caller holds
@@ -674,6 +831,13 @@ impl Core {
                 .clone()
                 .or_else(|| session.client.registration_number().ok()),
         );
+        // Another student's data leaves BEFORE the new session is
+        // installed: installing first opened a window where the
+        // new identity could read (or a fetch could file into) the
+        // previous student's cache/docs, with teardown only
+        // landing later in `save`. Same-student re-login tears
+        // nothing down.
+        self.teardown_previous_student(&session.account.username, None);
         // Installed only now that ERP accepted: before this the pending
         // session was not the signed-in one, and a kill mid-captcha
         // restarts the previous saved account untouched.
@@ -697,6 +861,59 @@ impl Core {
         self.put(crate::Signed::In { slot, username });
     }
 
+    /// Whether signing in as `new_username` must first forget the
+    /// previous student's data: a different saved username, or no
+    /// saved username at all while an ERP cache / Docs library /
+    /// semester pick or list still exists on disk (an orphan a
+    /// failed sign-out teardown or a deleted account file left
+    /// behind - still another student's data, never the next
+    /// login's to inherit; the owner stamps are the second line,
+    /// this is the first). The semester files matter on their
+    /// own: a teardown that died after the cache/docs left but
+    /// before `semester.json` / `semesters.json` would otherwise
+    /// hand the next login the previous student's pick.
+    pub(crate) fn previous_student_teardown_needed(&self, new_username: &str) -> bool {
+        match self.saved_username() {
+            Some(saved) => !saved.eq_ignore_ascii_case(new_username),
+            None => {
+                let cache = self.erp_cache();
+                cache.namespace_exists(crate::erp_bridge::cache_io::CacheNamespace::Real)
+                    || cache.namespace_exists(crate::erp_bridge::cache_io::CacheNamespace::Demo)
+                    || self.docs_exists()
+                    || self.shared.fs.exists(&self.at(SELECTED))
+                    || self.shared.fs.exists(&self.at(SEMESTERS))
+            }
+        }
+    }
+
+    /// Forgets the previous student's files/cache/docs when
+    /// [`Self::previous_student_teardown_needed`] says so; answers
+    /// whether it did. `held` is the account lock when the caller
+    /// already holds it (`save_held`); the pre-install callers
+    /// pass `None` and `forget` takes it. Idempotent: the
+    /// pre-install teardown and `save_held`'s backstop can both
+    /// run for one switch.
+    pub(crate) fn teardown_previous_student(
+        &self,
+        new_username: &str,
+        held: Option<&AccountFile<'_>>,
+    ) -> bool {
+        if !self.previous_student_teardown_needed(new_username) {
+            return false;
+        }
+        info!("another account signed in: cached pages and forwarding address dropped");
+        self.queue_leave();
+        self.schedule.cancel_all();
+        match held {
+            Some(file) => self.forget_held(file, &STUDENT_FILES),
+            None => self.forget(&STUDENT_FILES),
+        }
+        // The JWT names the last student: set aside to sign out of their account, while the
+        // next server call proves this one.
+        self.set_aside_identity();
+        true
+    }
+
     fn unix_now_u64(&self) -> u64 {
         u64::try_from(self.shared.unix_now()).unwrap_or(0)
     }
@@ -704,7 +921,7 @@ impl Core {
     /// An `erp-client` failure as the student should see it. Gate
     /// refusals and outcome-unknown say plainly that nothing / one
     /// attempt was sent, so the student never retries blind.
-    fn erp_client_error(&self, error: ClientError) -> CoreError {
+    pub(crate) fn erp_client_error(&self, error: ClientError) -> CoreError {
         use erp_proto::error::ErpError as ProtoError;
         match error {
             ClientError::Gate(refusal) => CoreError::Other {
@@ -1042,7 +1259,8 @@ impl Core {
                 // header copy `save_held` kept in `session.json` for the kill
                 // window above, as a save of an already-shared session does.
                 // (No shared store: the jar is this session's own and the header
-                // copy is the only persisted one, so it stays.)
+                // copy is the only persisted one, so it stays. The CSRF token
+                // is in neither copy — `persisted_session` never writes it.)
                 if let Some(_file) = self.lock_account_if_current(slot) {
                     let saved_at_ms =
                         u64::try_from(self.shared.runtime.clock().now_ms()).unwrap_or(0);
@@ -1070,12 +1288,26 @@ impl Core {
     /// the file goes through here — the post-activation rewrite in
     /// [`Core::save`] once exported raw and left `username` empty,
     /// which the next launch read as another student's session.
+    ///
+    /// The CSRF token is never persisted: it is a session secret, and
+    /// `session.json` is plaintext. Nulling the cookies when the
+    /// sealed shared store holds them (see [`Core::save_held`]) used
+    /// to leave the token behind as the file's one plaintext secret;
+    /// with no shared store the ERP-scoped cookie header is the only
+    /// persisted copy and restore needs it, but the token is not
+    /// needed either way — a restore with cookies and no token is
+    /// marked restored and its first ERP fetch validates the cookies
+    /// and relearns the token, exactly as [`Core::finish_sign_in`]'s
+    /// resume already does. Migration-safe: the field still
+    /// deserialises, so a pre-fix file's token is read once on
+    /// restore and dropped by the next save through here.
     fn persisted_session(session: &Session, saved_at_ms: u64) -> PersistedErpSession {
         #[expect(
             clippy::disallowed_methods,
             reason = "saved to session.json on the phone; nothing leaves it"
         )]
         let mut saved = session.client.export_persisted_session(saved_at_ms);
+        saved.csrf_token = None;
         if saved.username.is_empty() {
             saved.username.clone_from(&session.account.username);
         }
@@ -1088,20 +1320,14 @@ impl Core {
     }
 
     fn save_held(&self, file: &AccountFile<'_>, session: &Session, sealed: PreparedSeal) -> bool {
-        // Another student signed in over the saved one ("Sign in again"): the last one's
-        // semesters, pick and pages are not theirs. Check `saved_username()` (no Keystore JNI).
-        if self
-            .saved_username()
-            .is_some_and(|saved| !saved.eq_ignore_ascii_case(&session.account.username))
-        {
-            info!("another account signed in: cached pages and forwarding address dropped");
-            self.queue_leave();
-            self.schedule.cancel_all();
-            self.forget_held(file, &STUDENT_FILES);
-            // The JWT names the last student: set aside to sign out of their account, while the
-            // next server call proves this one.
-            self.set_aside_identity();
-        }
+        // Another student signed in over the saved one ("Sign in
+        // again"), or an orphan cache/docs with no saved username:
+        // the last one's semesters, pick, pages and library are
+        // not theirs. The sign-in paths already tore down before
+        // installing; this is the backstop for every other save
+        // (restore, regno keep, developer swap). Check
+        // `saved_username()` (no Keystore JNI).
+        self.teardown_previous_student(&session.account.username, Some(file));
         let saved_at_ms = u64::try_from(self.shared.runtime.clock().now_ms()).unwrap_or(0);
         let mut account = session.account.clone();
         if let Ok(regno) = session.client.registration_number() {
@@ -1111,7 +1337,13 @@ impl Core {
         let mut saved = Self::persisted_session(session, saved_at_ms);
         let should_flush = session.cookies.is_shared();
         if should_flush {
-            // The shared store keeps (and saves) them; flush runs after releasing `locks.account`.
+            // The sealed shared store keeps (and saves) them, so no
+            // cookie header copy belongs in plaintext `session.json`
+            // either (the CSRF token is already never persisted —
+            // see `persisted_session`); flush runs after releasing
+            // `locks.account`. With no shared store the header copy
+            // stays: it is the only persisted cookies, restore needs
+            // them, and the export is already ERP-scoped.
             saved.cookies = None;
         }
         self.write(SESSION, &saved);

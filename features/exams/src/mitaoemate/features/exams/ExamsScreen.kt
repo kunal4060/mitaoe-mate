@@ -12,9 +12,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.CalendarX
 import com.composables.icons.lucide.Lucide
-import mitaoemate.data.AppStore
-import mitaoemate.data.demo
-import mitaoemate.data.username
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.EmptyView
 import mitaoemate.ui.GroupItem
@@ -38,18 +35,20 @@ import mitaoemate.ui.StatusChip
  */
 @Composable
 internal fun ExamsScreen(data: ExamsRecord, isDemo: Boolean) {
-    val account = AppStore.view.account
     Column(Modifier.fillMaxSize()) {
         if (isDemo) {
             DemoDataLabel(
                 Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs),
             )
         }
-        // Identity as well as standing, as DemoDataLabel judges it:
-        // during sign-in the account can name the demo user before
-        // its standing flips to Demo.
+        // The same identity-first verdict that chose the bundle
+        // (examsDataSource, via isDemo — account username and the
+        // shell's LocalUser together): DEMO2026 is demo-disabled
+        // even before its standing flips, and a real identity in
+        // either slice on a stale Demo standing is not
+        // demo-disabled. Re-judging the account here broke that.
         ImprovementExamEntry(
-            demo = account.demo || account.username.equals("DEMO2026", ignoreCase = true),
+            demo = isDemo,
             gateway = null,
             onOpen = {},
         )
@@ -62,7 +61,13 @@ internal fun ExamsScreen(data: ExamsRecord, isDemo: Boolean) {
             )
             return@Column
         }
-        val byDate = data.exams.groupBy { it.date }
+        // Group on the cleaned printed date: the same sitting date
+        // padded two ways in a cache envelope is one day, not two
+        // headings. The date text itself is never reformatted — the
+        // ERP's printed date (ISO or raw) is what the student checks
+        // against the portal, so no timezone or locale conversion
+        // may shift it here.
+        val byDate = data.exams.groupBy { it.date.clean() }
         LazyColumn(
             Modifier.fillMaxSize().testTag("exams.list"),
             contentPadding = PaddingValues(
@@ -71,7 +76,7 @@ internal fun ExamsScreen(data: ExamsRecord, isDemo: Boolean) {
         ) {
             item("exams.summary") {
                 val parts = buildList {
-                    data.semester?.takeIf { it.isNotBlank() }?.let(::add)
+                    data.semester?.clean()?.takeIf { it.isNotEmpty() }?.let(::add)
                     add("${data.regularCount} regular")
                     if (data.backlogCount > 0u) add("${data.backlogCount} backlog")
                 }
@@ -87,14 +92,12 @@ internal fun ExamsScreen(data: ExamsRecord, isDemo: Boolean) {
                 ListGroup(title = date) {
                     sittings.forEachIndexed { index, exam ->
                         GroupItem(
-                            title = exam.courseName?.takeIf { it.isNotBlank() } ?: exam.courseCode,
-                            tag = "exams.paper.$date.$index.${exam.courseCode}",
-                            supporting = listOf(exam.courseCode, exam.slotLabel)
-                                .filter { it.isNotBlank() }
-                                .joinToString(" · "),
+                            title = examTitle(exam),
+                            tag = "exams.paper.$date.$index.${exam.courseCode.clean()}",
+                            supporting = examSupporting(exam, data.semester),
                             trailing = {
                                 StatusChip(
-                                    label = exam.registrationKind,
+                                    label = exam.registrationKind.clean(),
                                     tone = if (exam.isBacklog) {
                                         AppTheme.tones.warning
                                     } else {
@@ -110,3 +113,58 @@ internal fun ExamsScreen(data: ExamsRecord, isDemo: Boolean) {
         }
     }
 }
+
+/** Printed text with padding/whitespace runs removed; nothing else changes. */
+private fun String.clean(): String = trim().replace(Regex("\\s+"), " ")
+
+/** Course name as printed, else its code, else a plain label — never blank. */
+internal fun examTitle(exam: ExamRecord): String =
+    exam.courseName?.clean()?.takeIf { it.isNotEmpty() }
+        ?: exam.courseCode.clean().ifEmpty { "Exam" }
+
+/**
+ * The line under a sitting: code (unless it already is the title),
+ * the slot, and the sitting's own semester when it differs from the
+ * record's. The per-row semester matters on real data: the ERP
+ * widget prints Semester per row and the bridge record's semester
+ * stays null, so dropping the row value hid which semester a
+ * backlog/other-semester sitting belongs to.
+ *
+ * The slot is the ERP's printed label verbatim whenever one exists
+ * (named slots like "Slot 2" and AM/PM ranges included — the label
+ * is the exact text, minutes are only derived from some shapes).
+ * Only a blank label falls back to the derived start/end minutes,
+ * formatted 24-hour; corrupt minutes (past the day, end before
+ * start) yield no time rather than an invented one.
+ */
+internal fun examSupporting(exam: ExamRecord, recordSemester: String?): String? {
+    val title = examTitle(exam)
+    val parts = buildList {
+        exam.courseCode.clean().takeIf { it.isNotEmpty() && it != title }?.let(::add)
+        examSlotText(exam)?.let(::add)
+        val semester = exam.semester?.clean()?.takeIf { it.isNotEmpty() }
+        if (semester != null && !semester.equals(recordSemester?.clean(), ignoreCase = true)) {
+            add(semester)
+        }
+    }
+    return parts.joinToString(" · ").takeIf { it.isNotEmpty() }
+}
+
+/** Printed slot label, else the derived minutes, else nothing. See [examSupporting]. */
+internal fun examSlotText(exam: ExamRecord): String? {
+    exam.slotLabel.clean().takeIf { it.isNotEmpty() }?.let { return it }
+    val start = exam.startMin?.toInt()?.takeIf { it < 1440 }
+    val end = exam.endMin?.toInt()?.takeIf { it <= 1440 }
+        ?.takeIf { start == null || it >= start }
+    return when {
+        start != null && end != null && end > start ->
+            "${minutesText(start)} - ${minutesText(end)}"
+        // A lone end would read as the start time; show nothing
+        // rather than a time the student could arrive by.
+        start != null -> minutesText(start)
+        else -> null
+    }
+}
+
+private fun minutesText(minutes: Int): String =
+    "${(minutes / 60).toString().padStart(2, '0')}:${(minutes % 60).toString().padStart(2, '0')}"

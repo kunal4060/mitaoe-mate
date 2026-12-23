@@ -5,64 +5,83 @@ widget surface; fees and marks never appear in a widget, on any host.
 No ERP login, credential, or personal data is touched by this increment.
 Decisions are flagged, not taken. Push/build is the coordinator's.
 
-## Counts (exact, 22 Dec 2026)
+**Current truth (23 Dec 2026):** `REAL_ERP_LOGIN_ENABLED = true` with **manual captcha only**; real ERP wiring is done (fetch / sweep / term discovery / owner stamp); demo stays separate and labelled; **payment never, fees read-only**; auto-captcha is uncalibrated/off; branch `wiring-real-erp` push is pending. Earlier demo-only / hard-disabled status lines below are dated history, not current truth. The 22 Dec widget audit's
+demo-only / ERP-not-reachable framing is likewise dated history:
+widget reachability was re-verified 23 Dec 2026 and the counts and
+"what a widget shows" sections below now describe the clean-bridge
+reads as built.
+**Post-wiring (23 Dec 2026, not pushed):** the 11 implemented pages'
+converters/accessors/watch rows are done and demo seeding covers the
+bundle's 26 keys into the demo namespace only, with demo-vs-real
+judged by the predicate-guarded multi-identity rule — so checklist
+items 4–5 below are superseded at the data-layer level. The widget
+`load()` swap is done too: attendance reads the clean bridge
+`ErpAttendance` record directly, and timetable/exams read Rust's
+`now()` derivation over the clean bridge timetable/exam envelopes
+(fetch stamps from `cachedTimetable`/`cachedExams`). The field
+mapping, FFI checklist, and decisions sections below are retained
+as dated history where superseded — do not quote them as current
+without rechecking. No push/CI-green/APK claimed; payment never,
+manual captcha only, auto-captcha uncalibrated/off.
+
+## Counts (exact, 23 Dec 2026)
 
 - Widgets: **3** (`TimetableWidget`, `AttendanceWidget`, `ExamsWidget`),
   3 manifest receivers, 3 `app/res/xml/*_widget.xml` providers
   (`home_screen|keyguard`, 30-minute `updatePeriodMillis`).
-- Source: 4 Kotlin files in `widgets/src/mitaoemate/`; tests: 7 files,
-  **58** `@Test`s (54 before this increment, +4 demo-label).
-- Fees/marks references in widget source: **0** (one comment hit for
-  "mark" is the word "marked"). There is no fees widget and no marks
-  widget, and none may be added under the standing rule.
+- Source: 4 Kotlin files in `widgets/src/mitaoemate/`; tests: **8**
+  files, **64** `@Test`s.
+- Fees/marks references in widget source: **0** (the only substring
+  hit is "feeding" in a timetable comment). There is no fees widget
+  and no marks widget, and none may be added under the standing rule.
 - Invented preview rows: **9** (3 per widget in `providePreview`).
-- Widget data reads: **4** legacy Core calls (`now` ×2,
-  `cachedAttendance`, `cachedTimetable` age-only, `cachedExams`
-  age-only). ERP-record reads from widgets: **0** — none can cross FFI
-  yet (below).
+- Widget data reads: **5** Core calls, all clean-bridge (`now` ×2,
+  derived in Rust over the clean bridge envelopes;
+  `cachedAttendance` → `ErpAttendance`; `cachedTimetable` →
+  `ErpTimetable` and `cachedExams` → `ErpExamSchedule`, age-only).
+  No legacy-cache reads remain in the widgets.
 
 ## What a widget shows today
 
-Every widget renders from the **legacy ERP-shaped cache**, through one
-seam: `Widgets.cached(context, name) { core, flow -> … }`
-(`Widgets.kt`), which boots `AppCore`, bounds the read (10 s), and
-degrades any failure — including a failed Rust `.so` load — to the
-empty-state message. Each widget's `load()` maps the legacy record
+Every widget renders from the **clean bridge cache** (the seeded/
+cached ERP envelopes under the stored current term), through one
+seam: `Widgets.cached(context, name) { core, flow, owner -> … }`
+(`Widgets.kt`), which boots `AppCore`, bounds the read (10 s),
+owner-brackets it (a sign-out or account switch across the load
+drops the snapshot), and degrades any failure — including a failed
+Rust `.so` load — to the empty-state message. Each widget's `load()`
+maps the clean bridge record (or Rust's `now()` derivation over it)
 into its own internal shape (`Agenda`/`ClassSlot`, `Line`,
 `WidgetPaper`); render code never touches Core types beyond that.
 
-| Widget | Legacy source today | Shape rendered |
+| Widget | Clean bridge source today | Shape rendered |
 |---|---|---|
-| Timetable | `core.now()` → `ClassUp` + `cachedTimetable().updatedAt` (age) | next class, today's rows, room chip |
-| Attendance | `core.cachedAttendance()` → `AttendanceCourse` list | at-risk-first courses, percent, advice/counts |
-| Exams | `core.now()` → `papersAhead` + `cachedExams().updatedAt` (age) | next paper countdown, venue/seat chips |
+| Timetable | `core.now()` → `ClassUp` (derived over the clean timetable envelope) + `cachedTimetable().fetchedAtUnix` (age) | next class, today's rows, room chip when present |
+| Attendance | `core.cachedAttendance()` → `ErpAttendance` courses | lowest-ERP-percent-first courses, ERP percent, present/total counts |
+| Exams | `core.now()` → `papersAhead` (derived over the clean exam envelope) + `cachedExams().fetchedAtUnix` (age) | next paper countdown, venue/seat chips when present |
 
-In the current demo-only build the only account that can populate that
-cache is the demo bundle (`DEMO2026`, gated in
-`core/.../data/DemoGate.kt`), so **what widgets show today is fictional
-demo data in legacy shape**. The `erp_bridge` records
-(`ErpAttendance`, `ErpTimetable`, `ErpExamSchedule`, `ErpNotices` in
-`rust/mmate-core/src/erp_bridge.rs`) are not reachable from Kotlin:
-only `ErpFees`/`ErpNotices` moved to `mmate-domain::erp_pages` with
-`boltffi::data` (docs/DATA-LAYER-BRIDGE.md, FFI increment), and even
-notices has no watch cache/fetch row (`row()` returns `None`; a watch
-refuses with `page not wired yet: notices`,
-`rust/mmate-core/src/sync/watch.rs`) and no `cached_*` Core method a
-widget could call. `erp_cache_read` exists but is `pub(crate)` with no
-caller outside teardown.
+A real account's widgets show that account's cached ERP records;
+the demo bundle (`DEMO2026`) seeds the demo namespace only and its
+snapshots are labelled `Demo · …` (below). The clean bridge records
+(`ErpAttendance`, `ErpTimetable`, `ErpExamSchedule` in
+`mmate-domain::erp_pages`) cross FFI and are what the `cached_*`
+Core methods return. Attendance shows counts only: the
+attend/skip verdict fields stay withheld while the threshold/OD
+rule is unmeasured, so no widget text may promise classes to
+attend or skip.
 
 ## Done in this increment (Kotlin only, no FFI change)
 
 Demo honesty, matching the screens' `DemoDataLabel` (PLAN §3c: demo
 mode is labelled on every screen — widgets were the exception):
 
-- `Widgets.demoData(core, flow)` resolves demo state **inside the
-  load**: `core.signedInUser(flow) == "DEMO2026"` (case-insensitive)
-  OR the shell standing `AppStore.view.account.demo`. The username
-  read is the authoritative signal in a cold widget process, where
+- `Widgets.demoData(owner)` resolves demo state from the owner the
+  load was bracketed under (the signed-in username read inside
+  `Widgets.cached`, before and after the cache reads). The bracketed
+  owner is the authoritative signal in a cold widget process, where
   `AppStore.view` is still the SignedOut placeholder until Rust's
-  first shell push; a failed read degrades to the shell signal and
-  never sinks the load.
+  first shell push; only with no named owner does the shell account
+  decide, and an owner change across the bracket drops the snapshot.
 - Each widget carries `demo: Boolean` on its internal shape and
   prefixes its label/heading/pill with `Demo · …` (empty heading →
   `Demo data`) via `widgetDemoLabel`, so the warning leads the
@@ -73,11 +92,13 @@ mode is labelled on every screen — widgets were the exception):
   same way: the picker no longer presents invented courses/percents
   as the student's own. `PREVIEW_SET` bumped to
   `preview_set_widgets_redacted_v3` so published previews redraw.
-- Each `load()` is marked as the real-data seam: when the ERP record
-  crosses FFI, only the load body changes; internal shapes, render,
-  redaction, boundary alarms, and freshness labels stay.
-- Tests: `WidgetDemoLabelTest` (4) pins prefix order, the empty-
-  heading case, real data never labelled, and the username match.
+- Each `load()` was the real-data seam, and the swap has since
+  landed as described above: only the load bodies changed; internal
+  shapes, render, redaction, boundary alarms, and freshness labels
+  stayed.
+- Tests: `WidgetDemoLabelTest` pins prefix order, the empty-
+  heading case, real data never labelled, and the username match
+  (part of the 8 files / 64 `@Test`s counted above).
 
 Not covered, flagged in the checklist: demo-preview over a real
 account (`enter_demo_preview` exists in FFI, no getter exposes the
@@ -103,7 +124,12 @@ widgets would show bundle data under a real username, unlabelled.
 - Text/row caps (`widgetText`, `WIDGET_MAX_ROWS = 50`) bound the
   RemoteViews parcel; ERP strings must pass through the same caps.
 
-## Field mapping: legacy widget input → erp_bridge record
+## Field mapping: legacy widget input → erp_bridge record (dated, 22 Dec 2026)
+
+Retained as the mapping the clean-bridge swap was built against;
+the swap has landed (above), so present-tense "needs"/"until then"
+lines below are history, not open work. Recheck against the widget
+`load()` bodies before quoting any of it as current.
 
 ### Attendance (`Line` ← `ErpAttendanceCourse`)
 
@@ -174,7 +200,7 @@ new product surface — **decision for Kunal, flagged only**. If
 built: title + date only, body and `attachment_url` never in a
 widget, same fail-closed redaction, demo label rule applies.
 
-## Exact FFI checklist (blocked items, in dependency order)
+## Exact FFI checklist (dated, 22 Dec 2026 — superseded where noted above)
 
 1. Move `ErpAttendance`/`ErpAttendanceCourse`, `ErpTimetable`/
    `ErpTimetableSlot`, `ErpExamSchedule`/`ErpExam` to
@@ -217,7 +243,7 @@ widget, same fail-closed redaction, demo label rule applies.
    `cachedAttendance`/`now` widget reads are deleted — not before,
    so a failed swap never leaves a widget with no data path.
 
-## Decisions flagged for Kunal (not taken here)
+## Decisions flagged for Kunal (dated, 22 Dec 2026 — some since settled in code; recheck before re-raising)
 
 - Notices widget: build or not (new surface; title/date only).
 - Attendance percent display precision: ERP-printed precision vs

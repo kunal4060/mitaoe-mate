@@ -11,16 +11,32 @@ decoded against the `erp-proto` page registry — names, cache paths,
 schema versions and TTLs are never re-literalised here), and
 `MockCore`, invented demo data served only behind `--demo`. A page
 with no usable envelope (not synced, corrupt, wrong page/schema/term,
-unreadable, or term-scoped with no term configured) is a structured
+unreadable, term-scoped with no term configured, or not owner-verified
+— see below) is a structured
 `cache_unavailable` error — never mock data, an empty list or zeroed
 numbers. How fresh/complete the underlying ERP sync is remains the
 app's Phase F/G work; this server only ever reports what the cache
 stamps prove, flagged stale past each page's registry TTL.
 
+**Current status (23 Dec 2026): app wiring is done locally, push is
+pending, and a live sitting is still unproven.** Until that live
+sitting passes, real-data behaviour must not be claimed as proven.
+Fees stay read-only in MCP (`fees_readonly` only): no payment tool,
+pay action, payment link or gateway field.
+
 ## Hard rules baked in
 
 - **No payment tool, ever** (§4d). `fees_readonly` returns printed
   balances only — no pay action, payment link or gateway field.
+- **Owner-verified cache, never account-blind.** Every envelope
+  carries the fetching student's owner stamp (SHA-256 hash of the
+  username); `CacheCore` binds it to the stamp in the app's
+  current-term record (`erp-pages/<namespace>/current-term.json`,
+  the owner manifest) on every read. Another student's envelope,
+  an unstamped pre-stamping orphan, or a missing/corrupt/unstamped
+  manifest is `cache_unavailable` — a previous student's cache is
+  never served because verification went missing. The stamp is
+  never emitted in an answer or error.
 - **No write tools yet.** `apply_od` / `submit_grievance` are a later
   phase (§9P), off by default, separate consent scope, two-step confirm.
   Filesystem access is read-only by construction (clippy bans the
@@ -164,7 +180,10 @@ cargo test
 `--cache-dir` is the app data folder containing `erp-pages/`;
 `--session`/`--semester` name the current term (labels only, never
 credentials) and may be omitted, in which case term-scoped pages
-report `cache_unavailable` while global pages still read.
+report `cache_unavailable` while global pages still read (owner
+verification against the app's current-term record applies either
+way; a cache the app has not term-stamped yet reports
+`cache_unavailable` until it syncs).
 `--demo-namespace` beside `--cache-dir` serves the fictional demo
 mirror through the real read path, disclosed as demo mode. Argument
 parsing is exact-shape: `--demo` combined with anything, repeated

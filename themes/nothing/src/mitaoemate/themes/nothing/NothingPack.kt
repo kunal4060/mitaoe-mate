@@ -165,6 +165,20 @@ private fun resolveNothingMono(dark: Boolean, pureBlack: Boolean): Pair<ColorSch
             surfaceContainer = Color(0xFFECECE7),
             surfaceContainerHigh = Color(0xFFE3E3DD),
             surfaceContainerHighest = Color(0xFFDADAD3),
+            // Fixed roles are identical in light, dark and pure-black (M3 definition):
+            // light accent tones, dark on-Fixed text, variant readable on FixedDim.
+            primaryFixed = Color(0xFFE2E2DD),
+            primaryFixedDim = Color(0xFFC6C6C0),
+            onPrimaryFixed = Color(0xFF111113),
+            onPrimaryFixedVariant = Color(0xFF3E3E44),
+            secondaryFixed = Color(0xFFDEDFE3),
+            secondaryFixedDim = Color(0xFFBFC2C9),
+            onSecondaryFixed = Color(0xFF141416),
+            onSecondaryFixedVariant = Color(0xFF3E3E44),
+            tertiaryFixed = Color(0xFFFFDAD8),
+            tertiaryFixedDim = Color(0xFFFFB4AC),
+            onTertiaryFixed = Color(0xFF410004),
+            onTertiaryFixedVariant = Color(0xFF9D211A),
         )
     } else {
         // Near-black by default (pure black halates under white text); the pure-black
@@ -209,6 +223,18 @@ private fun resolveNothingMono(dark: Boolean, pureBlack: Boolean): Pair<ColorSch
             surfaceContainer = mid,
             surfaceContainerHigh = Color(0xFF1B1B1F),
             surfaceContainerHighest = Color(0xFF242429),
+            primaryFixed = Color(0xFFE2E2DD),
+            primaryFixedDim = Color(0xFFC6C6C0),
+            onPrimaryFixed = Color(0xFF111113),
+            onPrimaryFixedVariant = Color(0xFF3E3E44),
+            secondaryFixed = Color(0xFFDEDFE3),
+            secondaryFixedDim = Color(0xFFBFC2C9),
+            onSecondaryFixed = Color(0xFF141416),
+            onSecondaryFixedVariant = Color(0xFF3E3E44),
+            tertiaryFixed = Color(0xFFFFDAD8),
+            tertiaryFixedDim = Color(0xFFFFB4AC),
+            onTertiaryFixed = Color(0xFF410004),
+            onTertiaryFixedVariant = Color(0xFF9D211A),
         )
     }
     val accentTone = if (!dark) {

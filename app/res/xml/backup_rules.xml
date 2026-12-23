@@ -2,8 +2,13 @@
 <!-- Android 11 and older: the same as data_extraction_rules.xml - only files/settings.json
      (the real settings store; there is no settings.xml SharedPreferences file), and the same
      warning applies in full: settings.json also carries student id / avatar
-     file name / Wrapped id lists and hide flags / sync course / download-folder URI / legacy
-     sync/OTP state, and whether that may leave the phone is UNDECIDED (Kunal's call, see
+     file name / Wrapped id lists and hide-name flag / download-folder (SAF tree) URI /
+     sync health (sync_paused, sync_otp_misses) / assistant consent and
+     developer-enabled/inspect-traffic toggles — and legacy keys otp_source,
+     outing_contact (a contact number), sync_course and wrapped_hide_hostel, no longer
+     StoredSettings fields (ignored on read, dropped on the next rewrite), may still sit
+     verbatim in a not-yet-rewritten upgraded file that backup copies as-is — and whether
+     that may leave the phone is UNDECIDED (Kunal's call, see
      docs/COORDINATION.md "Backup / data extraction"). The <include> also sets no
      requireFlags="clientSideEncryption", so on Android 9-11 the Drive copy is not
      conditioned on client-side encryption being available - part of the same decision. -->

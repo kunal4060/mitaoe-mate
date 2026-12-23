@@ -627,7 +627,7 @@ fn grades_watch_reads_results_envelope_and_refuses_fetch() {
     assert_eq!(
         err,
         CoreError::Other {
-            reason: "erp transport not wired yet: results".into(),
+            reason: "Your ERP sign-in expired. Sign in again to continue.".into(),
         }
     );
 
@@ -1000,8 +1000,8 @@ fn superseded_driver_does_not_overwrite_newer_refresh_or_data() {
 fn erp_fees_and_notices_read_bridge_envelopes_and_refuse_fetch() {
     // Watch increment: fees/notices rows read the bridge cache
     // envelopes (identity-gated namespaces); with nothing stored the
-    // watch reads nothing, and a real account's fetch refuses by
-    // name until the Phase F session transport lands — never mock
+    // watch reads nothing, and a real account's fetch refuses for
+    // the dead ERP session — never mock
     // data, never a legacy-shaped stand-in, never a silent re-login.
     let clock = ManualClock::default();
     let (core, _erp) = signed_in("erp-watch-rows", &clock);
@@ -1018,7 +1018,7 @@ fn erp_fees_and_notices_read_bridge_envelopes_and_refuse_fetch() {
         assert_eq!(
             err,
             CoreError::Other {
-                reason: format!("erp transport not wired yet: {}", page.name()),
+                reason: "Your ERP sign-in expired. Sign in again to continue.".into(),
             }
         );
     }
@@ -1065,7 +1065,7 @@ fn erp_fees_and_notices_read_bridge_envelopes_and_refuse_fetch() {
     assert_eq!(
         err,
         CoreError::Other {
-            reason: "erp transport not wired yet: timetable".into(),
+            reason: "Your ERP sign-in expired. Sign in again to continue.".into(),
         }
     );
     let term = erp_proto::term::TermKey::new("2026-27", "Sem 5").unwrap();

@@ -48,14 +48,19 @@
 //!    click deeper: the parent table's course-code row carries the popup
 //!    target, resolved the same way, keyed by the `course_code` argument.
 //!
-//! **Request builders are still stubs.** Structure and labels are
-//! recon-verified, but request mechanics (form fields, popup endpoints,
-//! semester/session toggle posts) are not captured yet, so each builder
-//! validates its arguments and then returns
-//! [`ErpError::ReconPending`] — even with a discovered href, no request
-//! may be sent until its mechanics are verified against a captured
-//! session. When they are, builders return the real [`Request`] built on
-//! `discovered_href`; the signature does not change.
+//! **Request builders are still stubs, popup GET excepted.**
+//! Structure and labels are recon-verified, but request mechanics
+//! (form fields, semester/session toggle posts) are not captured
+//! yet, so menu/tab/dashboard builders validate their arguments and
+//! then return [`ErpError::ReconPending`]; the session layer's
+//! verified fallback for those pages is a plain GET of the
+//! discovered menu/tab href (the read navigation the portal menu
+//! itself performs). Popup builders are wired one step further
+//! (see `popup_request`): a discovered *navigable* row href builds
+//! that same plain GET, while a `javascript:__doPostBack` / `#`
+//! row link — the ASP.NET shape the real tables may serve — stays
+//! an honest `ReconPending` until its postback mechanics are
+//! captured at a sitting. No builder guesses a form field.
 //!
 //! Write actions (OD Apply submit, course/elective/exam registration,
 //! feedback submit, grievance filing) are deliberately
@@ -682,8 +687,11 @@ pub struct PageSpec<T> {
     /// parse never overwrites a non-empty cache.
     pub empty_policy: EmptyPolicy,
     /// Validates arguments, then builds the request for the authenticated
-    /// session on `Query::discovered_href`. Stub until request mechanics
-    /// are captured: returns [`ErpError::ReconPending`].
+    /// session on `Query::discovered_href`. Stub
+    /// ([`ErpError::ReconPending`], session-layer GET fallback) until
+    /// request mechanics are captured — except popup pages, whose
+    /// builder GETs a discovered navigable row href and refuses
+    /// postback/fragment shapes honestly (see `popup_request`).
     pub build_request: fn(&Query) -> ErpResult<Request>,
     /// Parses a response body into typed data, stamped `fetched_at_unix`.
     pub parse: fn(&str, u64) -> ErpResult<T>,
@@ -845,6 +853,63 @@ fn recon_pending(page: &str) -> ErpResult<Request> {
     Err(ErpError::ReconPending(page.to_string()))
 }
 
+/// Popup request builder (`attendance_history`, `internal_marks_detail`).
+///
+/// What the real check verified (22 Dec 2026,
+/// docs/REAL-STRUCTURE-ANALYSIS-22DEC.md): the parent table's first
+/// cell is a link whose text is the course code (Attendance Details
+/// `Course Code` column; Internal Marks `Show` column). What it did
+/// **not** verify: the popup mechanics behind that link. The served
+/// href may be a plain navigable path (a browser click is then a
+/// GET — the same read navigation the menu itself performs), an
+/// ASP.NET `javascript:__doPostBack(...)` postback, or a bare `#`
+/// fragment with a script handler. Only the first is wired: a
+/// discovered navigable href builds a plain GET. No href yet, a
+/// postback/fragment href, or any other script-driven shape is an
+/// honest [`ErpError::ReconPending`] — the postback form fields
+/// (`__EVENTTARGET` & friends) are captured at the captcha sitting,
+/// never guessed here. A malformed href (controls, whitespace, a
+/// non-http(s) scheme that is not the postback shape) is
+/// `InvalidArgument` before any network use. The href itself is
+/// session-scoped: it is never echoed into an error.
+fn popup_request(page: &str, query: &Query) -> ErpResult<Request> {
+    query.require_arg("course_code")?;
+    let Some(href) = query.discovered_href else {
+        return recon_pending(page);
+    };
+    let href = href.trim();
+    if href.is_empty() || href.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(ErpError::InvalidArgument(format!(
+            "page {page} discovered href is malformed"
+        )));
+    }
+    // Fragment-only (`#`, `#popup`): the click is script-driven.
+    if href.starts_with('#') {
+        return recon_pending(page);
+    }
+    // A scheme is present when a `:` precedes any `/`, `?` or `#`.
+    let scheme = href.split_once(':').and_then(|(head, _)| {
+        (!head.is_empty()
+            && head
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            && !head.contains(['/', '?', '#']))
+        .then_some(head)
+    });
+    if let Some(scheme) = scheme {
+        if scheme.eq_ignore_ascii_case("javascript") {
+            // ASP.NET postback link: mechanics uncaptured.
+            return recon_pending(page);
+        }
+        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+            return Err(ErpError::InvalidArgument(format!(
+                "page {page} discovered href has an unsupported scheme"
+            )));
+        }
+    }
+    Ok(Request::get(href.to_string()))
+}
+
 /// Blank-primary-row helpers for the specs' `is_empty` checks. A
 /// vector of rows whose every meaningful field is blank is drift
 /// (an empty grid row in a changed layout, a corrupt cache), not
@@ -930,10 +995,7 @@ pub const ATTENDANCE_HISTORY: PageSpec<AttendanceHistoryData> = PageSpec {
     schema_version: SCHEMA_VERSION,
     term_scoped: true,
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
-    build_request: |q| {
-        q.require_arg("course_code")?;
-        recon_pending(attendance_history::PAGE)
-    },
+    build_request: |q| popup_request(attendance_history::PAGE, q),
     parse: attendance_history::parse_attendance_history,
     is_empty: |d| {
         d.entries.iter().all(|e| {
@@ -1005,10 +1067,7 @@ pub const INTERNAL_MARKS_DETAIL: PageSpec<InternalMarksDetailData> = PageSpec {
     schema_version: SCHEMA_VERSION,
     term_scoped: true,
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
-    build_request: |q| {
-        q.require_arg("course_code")?;
-        recon_pending(internal_marks_detail::PAGE)
-    },
+    build_request: |q| popup_request(internal_marks_detail::PAGE, q),
     parse: internal_marks_detail::parse_internal_marks_detail,
     is_empty: |d| {
         d.components
@@ -1744,6 +1803,91 @@ mod tests {
         }
         let fits = TermKey::new("é".repeat(42), "Sem 5").expect("term");
         assert!(ATTENDANCE.cache_path(&Query::for_term(&fits)).is_ok());
+    }
+
+    #[test]
+    fn popup_builder_gets_only_a_navigable_discovered_href() {
+        use crate::http::Method;
+
+        let args = [("course_code", "2310212T")];
+        for spec_build in [
+            ATTENDANCE_HISTORY.build_request,
+            INTERNAL_MARKS_DETAIL.build_request,
+        ] {
+            // Navigable row href (absolute or root-relative): the
+            // verified link click, as a plain GET.
+            for href in [
+                "https://mitaoe.mastersofterp.in/enc-session/popup",
+                "/enc-session/popup?course=2310212T",
+                "enc-session/popup",
+            ] {
+                let request = spec_build(&Query {
+                    term: None,
+                    args: &args,
+                    discovered_href: Some(href),
+                })
+                .expect("navigable popup href builds");
+                assert_eq!(request.method, Method::Get);
+                assert_eq!(request.url, href);
+                assert!(request.body.is_empty());
+            }
+            // Unverified mechanics stay honest ReconPending: no
+            // href discovered yet, ASP.NET postback link, bare
+            // fragment. Nothing is guessed, nothing sent.
+            for href in [
+                None,
+                Some("javascript:__doPostBack('ctl00$lnkccode','')"),
+                Some("JavaScript:__doPostBack('x','')"),
+                Some("#"),
+                Some("#popup"),
+            ] {
+                assert!(
+                    matches!(
+                        spec_build(&Query {
+                            term: None,
+                            args: &args,
+                            discovered_href: href,
+                        }),
+                        Err(ErpError::ReconPending(_))
+                    ),
+                    "{href:?} must refuse as ReconPending"
+                );
+            }
+            // Malformed hrefs refuse before any network use, and
+            // the href never echoes into the error.
+            for href in [
+                "",
+                "  ",
+                "data:text/html,x",
+                "mailto:a@b",
+                "/enc x",
+                "/enc\nx",
+            ] {
+                let error = spec_build(&Query {
+                    term: None,
+                    args: &args,
+                    discovered_href: Some(href),
+                })
+                .expect_err("malformed href refuses");
+                assert!(
+                    matches!(error, ErpError::InvalidArgument(_)),
+                    "{href:?}: {error:?}"
+                );
+                if href.len() > 2 {
+                    assert!(!format!("{error}").contains(href), "href echoed: {error}");
+                }
+            }
+            // Missing course_code is InvalidArgument even with a
+            // navigable href: the popup identity comes first.
+            assert!(matches!(
+                spec_build(&Query {
+                    term: None,
+                    args: &[],
+                    discovered_href: Some("/enc-session/popup"),
+                }),
+                Err(ErpError::InvalidArgument(_))
+            ));
+        }
     }
 
     #[test]

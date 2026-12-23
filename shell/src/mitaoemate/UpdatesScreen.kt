@@ -340,14 +340,22 @@ private fun openLink(url: String) {
 
 /**
  * Open-source licences for what ships today (PLAN F17). Coordinates are the
- * 22 external dependencies across the module.yaml files; grouped by licence
- * so the list stays readable. The bundled font's licence joins this list
- * when the font swap lands — no font is bundled yet.
+ * 22 external dependencies across the module.yaml files, plus the 24 direct
+ * Rust crates shipped in the native library; grouped by licence so the list
+ * stays readable. The bundled font's licence joins this list when the font
+ * swap lands — no font is bundled yet.
  */
 private val LICENCES = listOf(
     "MITAOE Mate — MIT License" to
+        "Copyright (c) 2026 vitapmate contributors\n" +
         "Copyright (c) 2026 mitaoemate contributors\n" +
         "Copyright (c) 2026 Kunal Ugale (MITAOE Mate)\n" +
+        "Permission is granted, free of charge, to use, copy, modify, merge, publish, " +
+        "distribute, sublicense and sell copies, provided the copyright and permission " +
+        "notices are included in all copies. Provided \"as is\", without warranty.",
+    "Vitap Mate — MIT License" to
+        "Copyright (c) 2026 vitapmate contributors\n" +
+        "Architecture and design based on Vitap Mate by itsAster0 and contributors. " +
         "Permission is granted, free of charge, to use, copy, modify, merge, publish, " +
         "distribute, sublicense and sell copies, provided the copyright and permission " +
         "notices are included in all copies. Provided \"as is\", without warranty.",
@@ -381,6 +389,28 @@ private val LICENCES = listOf(
     "Google Play services tasks — Android SDK License" to
         "com.google.android.gms:play-services-tasks, under the Android Software " +
         "Development Kit License Agreement.",
+    "Rust crates — MIT OR Apache-2.0" to
+        "aes-gcm, android_log-sys, async-channel, async-executor, async-lock, " +
+        "async-trait, base64, futures, futures-lite, getrandom, hex, hkdf, " +
+        "httpdate, log, serde, serde_json, sha2, thiserror. Each crate is " +
+        "dual-licensed under the MIT License and the Apache License, Version 2.0, " +
+        "at your option; you may obtain a copy of the Apache License at " +
+        "https://www.apache.org/licenses/LICENSE-2.0. Provided \"as is\", " +
+        "without warranty.",
+    "Rust crates — MIT License" to
+        "boltffi, tracing, tracing-log, tracing-subscriber. Permission is " +
+        "granted, free of charge, to use, copy, modify, merge, publish, " +
+        "distribute, sublicense and sell copies, provided the copyright and " +
+        "permission notices are included in all copies. Provided \"as is\", " +
+        "without warranty.",
+    "Rust crates — BSD-3-Clause" to
+        "ed25519-dalek, x25519-dalek. Redistribution and use in source and " +
+        "binary forms, with or without modification, are permitted provided " +
+        "the copyright notice, conditions and disclaimer are retained in " +
+        "redistributions, and neither the names of the copyright holders nor " +
+        "of contributors are used to endorse or promote derived products " +
+        "without specific prior written permission. Provided \"as is\", " +
+        "without warranty.",
 )
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -390,7 +420,7 @@ private fun Credits() {
     var licencesOpen by rememberSaveable { mutableStateOf(false) }
     ListGroup(
         "Credits",
-        footer = "Design inspired by MITAOE Mate by itsAster0 and contributors (MIT licensed). " +
+        footer = "Architecture and design based on Vitap Mate by itsAster0 and contributors (MIT licensed). " +
             "MITAOE Mate is unofficial and not affiliated with MITAOE or MasterSoft.",
     ) {
         Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
@@ -408,7 +438,8 @@ private fun Credits() {
                     Text(body, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(
-                    "Full licence texts are in the source repository.",
+                    "The full MIT licence text for MITAOE Mate and Vitap Mate is in the LICENSE " +
+                        "file in the source repository; the other licences above are summarised here.",
                     Modifier.padding(top = 12.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

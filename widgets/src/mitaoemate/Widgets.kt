@@ -72,6 +72,7 @@ import mitaoemate.data.AppStore
 import mitaoemate.data.Settings
 import mitaoemate.data.demo
 import mitaoemate.data.offMain
+import mitaoemate.data.username
 import mitaoemate.data.coreFlow
 import mitaoemate.observability.Log
 import mitaoemate.ui.relativeTime
@@ -158,7 +159,20 @@ object Widgets {
         return redactWidget(host)
     }
 
-    suspend fun <T> cached(context: Context, name: String, block: suspend (Core, String) -> T): T? {
+    /**
+     * One widget load, owner-bracketed: [block] receives the signed-in
+     * username read before its cache reads, and the same read repeats
+     * after them. The core envelope read is already identity-gated and
+     * owner-stamped, but that gate answers at read time only — an
+     * account switch landing between the demo-label check and the
+     * cache read showed the demo bundle unlabelled (or one student's
+     * snapshot under the next student's label), and a sign-out landing
+     * mid-load could still render the previous owner's rows. Any owner
+     * change across the bracket, or an owner read that fails on either
+     * side (unverifiable is not verified), drops the snapshot to the
+     * caller's empty state; the sign-out/switch refresh redraws it.
+     */
+    suspend fun <T> cached(context: Context, name: String, block: suspend (Core, String, String?) -> T): T? {
         // Core startup is guarded and bounded too: a throw or a hung boot must
         // degrade to the caller's empty state, not abort or stall provideGlance
         // before anything renders. Callers run loadSettings first (bounded by its
@@ -169,11 +183,45 @@ object Widgets {
         // a timeout apart from a block that legitimately returns null (no cache).
         val attempt = widgetAttempt {
             AppCore.start(context)
-            withTimeoutOrNull(CACHE_TIMEOUT_MS) { listOf(coreFlow("widget.$name", block)) }
+            withTimeoutOrNull(CACHE_TIMEOUT_MS) {
+                listOf(
+                    coreFlow("widget.$name") { core, flow ->
+                        val before = widgetAttempt { core.signedInUser(flow) }
+                        val value = block(core, flow, before.getOrNull())
+                        val after = widgetAttempt { core.signedInUser(flow) }
+                        if (widgetOwnerStable(before, after)) {
+                            value
+                        } else {
+                            Log.warn("widget", "$name owner changed during load; snapshot dropped")
+                            null
+                        }
+                    },
+                )
+            }
         }.onFailure { Log.warn("widget", "$name unavailable: ${it::class.simpleName}") }
         val result = attempt.getOrNull()
         if (attempt.isSuccess && result == null) Log.warn("widget", "$name timed out after ${CACHE_TIMEOUT_MS}ms")
         return result?.firstOrNull()
+    }
+
+    /**
+     * Whether [owner] (the username a load was bracketed under) is still
+     * the signed-in owner at render time. The bracket in [cached] ends
+     * when the load does; a sign-out or switch between load and
+     * `provideContent` — with its empty redraw already drawn — must not
+     * be overwritten by this snapshot landing after it. Bounded and
+     * fail-closed like [cached]: a timeout, a failed read, or a changed
+     * owner renders the empty face instead.
+     */
+    suspend fun ownerStillCurrent(context: Context, name: String, owner: String?): Boolean {
+        val attempt = widgetAttempt {
+            AppCore.start(context)
+            withTimeoutOrNull(CACHE_TIMEOUT_MS) {
+                listOf(coreFlow("widget.$name.owner") { core, flow -> widgetAttempt { core.signedInUser(flow) } })
+            }
+        }.onFailure { Log.warn("widget", "$name owner check unavailable: ${it::class.simpleName}") }
+        val current = attempt.getOrNull()?.firstOrNull() ?: return false
+        return widgetOwnerStable(Result.success(owner), current)
     }
 
     /** Cache-read budget once settings are in: a cold core boot plus one cached read. */
@@ -182,18 +230,24 @@ object Widgets {
     /**
      * Whether the cached data behind this snapshot is the demo bundle's, so
      * the face can label it (docs/WIDGETS-REAL-DATA.md): screens carry a
-     * DemoDataLabel, widgets showed the same fictional figures bare. The
-     * signed-in username is read inside the load because a cold widget
-     * process renders before the shell's first push lands in [AppStore]
-     * (its placeholder account is SignedOut); the shell standing is the
-     * second signal once warm, as the account screen checks both. A failed
-     * username read degrades to the shell signal alone, never sinks the load.
-     * Demo-preview over a real account is not covered: no FFI getter exposes
-     * it and no UI enters it today (checklist in the doc).
+     * DemoDataLabel, widgets showed the same fictional figures bare.
+     * [owner] is the username [cached] bracketed the load under, read
+     * inside the load because a cold widget process renders before the
+     * shell's first push lands in [AppStore] (its placeholder account is
+     * SignedOut), so a named owner decides: it names whose cache was
+     * loaded, and a stale shell standing or username must neither label
+     * a real owner's rows demo nor strip the label from the demo
+     * owner's. Only with no named owner does the shell account's
+     * username decide, and standing only when nobody is named at all
+     * (the canonical identity-first rule). Demo preview reads as the
+     * demo username too, but the core cache gate refuses preview reads,
+     * so a preview snapshot is the empty face, never unlabelled bundle
+     * data.
      */
-    fun demoData(core: Core, flow: String): Boolean =
-        AppStore.view.account.demo ||
-            isDemoUsername(widgetAttempt { core.signedInUser(flow) }.getOrNull())
+    fun demoData(owner: String?): Boolean {
+        val account = AppStore.view.account
+        return widgetDemoAccount(owner, account.username, account.demo)
+    }
 
     /**
      * Redraws [widget] just after its "Now"/"Next" flips ([inMs] from now; null cancels).
@@ -389,6 +443,35 @@ internal const val WIDGET_DEMO_USERNAME = "DEMO2026"
 
 internal fun isDemoUsername(username: String?): Boolean =
     username?.trim()?.equals(WIDGET_DEMO_USERNAME, ignoreCase = true) == true
+
+/**
+ * Identity-first demo judgement for a widget snapshot's label (see
+ * [Widgets.demoData]): the bracketed [owner] decides when named —
+ * DEMO2026 (trimmed, any case) is demo, any real owner is not,
+ * whatever the shell says — then the shell [accountUsername], and
+ * [demoStanding] only when both are null/blank.
+ */
+internal fun widgetDemoAccount(owner: String?, accountUsername: String?, demoStanding: Boolean): Boolean {
+    val namedOwner = owner?.trim()?.takeIf { it.isNotEmpty() }
+    if (namedOwner != null) return isDemoUsername(namedOwner)
+    val namedAccount = accountUsername?.trim()?.takeIf { it.isNotEmpty() }
+    return namedAccount?.let { isDemoUsername(it) } ?: demoStanding
+}
+
+/**
+ * Whether two owner reads bracket one identity: both must have
+ * succeeded (a failed read verifies nothing) and name the same
+ * student, compared as everywhere else identity is judged (trimmed,
+ * case-insensitive; blank reads as nobody). Signed out on both sides
+ * is stable — the core gate already answered that load with no data —
+ * but any move into, out of, or between accounts is not.
+ */
+internal fun widgetOwnerStable(before: Result<String?>, after: Result<String?>): Boolean {
+    if (before.isFailure || after.isFailure) return false
+    fun owner(result: Result<String?>): String? =
+        result.getOrNull()?.trim()?.lowercase()?.ifEmpty { null }
+    return owner(before) == owner(after)
+}
 
 /**
  * [text] with the demo-honesty prefix when [demo]: the label leads, so the

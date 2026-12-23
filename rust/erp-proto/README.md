@@ -1,14 +1,30 @@
-# erp-proto — MITAOE ERP data layer (recon-verified structure)
+# erp-proto — MITAOE ERP data layer (real-structure verified)
+
+> **Current truth (23 Dec 2026) — read this banner first; the 21 Dec
+> recon status below is dated history where it conflicts.** Parsers are
+> written against the **real ERP structure** captured 22 Dec (menu 20+5
+> +3 singles, 3 payment labels excluded-only, Complete Detail 11 tabs,
+> registry **22 active pages**; `marks_details`/`disciplinary`/
+> `revaluation_details`/`hostel_fees` disabled), not mock-fixture-only
+> guesses. Real login is enabled in the app with **manual captcha only**
+> (`REAL_ERP_LOGIN_ENABLED = true`); fetch/sweep/term discovery/owner
+> stamp are wired and the 11 implemented pages have bridge
+> converters/accessors/watch rows (post-wiring local tree, not pushed —
+> no CI-green/APK claimed; latest evidenced CI: App Build #78 FAILED,
+> Rust Check #42 GREEN). Auto-captcha is uncalibrated/off; **payment
+> never, fees read-only**. Live-session sitting verification is still
+> owed. Modelled on upstream **Vitap Mate**'s `page-proto` technique
+> (itsAster0/vitap-mate); MITAOE logic written clean.
 
 Sans-I/O protocol crate for the MITAOE MasterSoft ERP
-(`mitaoe.mastersofterp.in`), modelled exactly on MITAOE Mate's `page-proto`:
+(`mitaoe.mastersofterp.in`), modelled on Vitap Mate's `page-proto`:
 typed data, a `PageSpec` registry (name + args + navigation spec + cache
 file + request builder + parser + empty check), and pure parsers that turn a
 response body into typed data. No async runtime, networking, TLS or logging
 lives here; the app/engine transport carries the
 [`http::Request`]/[`http::Response`] shapes.
 
-## Status: ERP recon DONE (21 Dec 2026) — read this first
+## Status at recon (21 Dec 2026, dated history — banner above wins)
 
 - **Structure is verified** (read-only recon with the student's own login,
   done outside this repo; no credentials or real student data here): menu

@@ -94,7 +94,13 @@ internal interface ErpBrowserController {
     fun reload()
     fun back(done: (Boolean) -> Unit)
     fun pages(done: (List<ErpPage>) -> Unit)
-    fun openMenu(url: String)
+
+    /**
+     * Opens the menu page [url] names. [title] is its label: a stored recent's
+     * [url] is only the safe route (enc segment stripped), so the current menu
+     * item is matched by label + safe route when no `data-url` equals [url].
+     */
+    fun openMenu(url: String, title: String = "")
     fun applyPreferences()
     fun destroy()
 }
@@ -135,7 +141,12 @@ internal expect fun ErpWebSurface(
     modifier: Modifier = Modifier,
 )
 
-/** A URL for logs: its path only, never the query (ERP puts tokens there). */
+/**
+ * A URL's full path (query/fragment stripped), for the payment guard's segment scan.
+ * Never log this: ERP post-login paths carry a session-encrypted segment under the
+ * root, so the full path is session-equivalent in a shareable log. Logs use
+ * [erpLogRoute] (or a menu label) instead.
+ */
 internal fun erpUrlPath(url: String): String {
     if (url.isEmpty()) return ""
     val withoutQuery = url.substringBefore('#').substringBefore('?')
@@ -151,6 +162,36 @@ internal fun erpUrlPath(url: String): String {
         return if (pathStart >= 0) withoutQuery.substring(pathStart).replace('\\', '/') else ""
     }
     return withoutQuery
+}
+
+/**
+ * A URL route safe for shareable logs (`app.jsonl`): never the full path. The first
+ * path segment is always dropped — that is where ERP puts its session-encrypted
+ * segment — and a later segment is kept only when it is a plain route word
+ * (`StudentTimeTable`, `login`, `app.js`). Anything opaque, percent-encoded,
+ * numeric/id-like or carrying a `;jsessionid`-style path parameter reads as
+ * `redacted`, so a token in any segment position stays out of the log.
+ */
+internal fun erpLogRoute(url: String): String {
+    val segments = erpUrlPath(url).split('/').filter { it.isNotEmpty() }
+    if (segments.size <= 1) return ""
+    return segments.drop(1).take(6).joinToString("/") { segment ->
+        if (isPlainRouteSegment(segment)) segment else "redacted"
+    }
+}
+
+private fun isPlainRouteSegment(segment: String): Boolean {
+    if (segment.length !in 1..40) return false
+    if (segment.first() !in 'A'..'Z' && segment.first() !in 'a'..'z') return false
+    if (segment.any { it !in 'A'..'Z' && it !in 'a'..'z' && it !in '0'..'9' && it != '-' && it != '_' && it != '.' }) return false
+    // Token-shaped, not a route word: long, digit-bearing and mixed-case (an
+    // encrypted segment), or long with many digits (a hex/id segment). A plain
+    // CamelCase route name carries no digit and stays readable.
+    val digits = segment.count { it in '0'..'9' }
+    val mixedCase = segment.any { it in 'A'..'Z' } && segment.any { it in 'a'..'z' }
+    if (segment.length >= 12 && digits > 0 && mixedCase) return false
+    if (segment.length >= 16 && digits >= 4) return false
+    return true
 }
 
 /** Pure-Kotlin decimal byte formatter (`0 B`, `1.5 KB`, `3.4 MB`, `1.2 GB`). */

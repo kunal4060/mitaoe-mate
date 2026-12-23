@@ -21,12 +21,24 @@ import mitaoemate.ui.Space
 
 /**
  * Mock-honesty label (docs/PLAN.md section 3c: demo mode is labelled on every screen).
- * Fees renders the demo bundle until ERP sync lands, whatever account is signed in, so the
- * caller shows this whenever the data itself is demo ([FeesData.isDemo]) rather than
- * gating on the account — fictional figures are never shown unlabelled, and real ERP
- * figures are never mislabelled once sync lands. Features cannot depend on each
- * other, so each feature carries its own copy of this label.
+ * Unconditional: the caller gates it on [FeesData.isDemo] (FeesScreen, from
+ * `feesDataSource`), so a real ERP account never renders it, and the
+ * fictional bundle is labelled even when DEMO2026 is named before its
+ * standing flips to Demo — re-judging the account here (standing or
+ * username alone, without the shell's LocalUser slice) left exactly that
+ * transition unlabelled or mislabelled, and a real identity in either
+ * slice must win. Data source and label share that one judgement.
+ * Features cannot depend on each other, so each feature carries its own
+ * copy of this label.
  */
+/**
+ * Fictional-demo honesty only: ERP sync is wired for real accounts,
+ * so the label must not claim otherwise — the demo account simply
+ * never shows ERP data.
+ */
+internal const val DEMO_DATA_LABEL_TEXT =
+    "Demo data — fictional, not your ERP data. These fee figures are made up for the demo account."
+
 @Composable
 internal fun DemoDataLabel(modifier: Modifier = Modifier) {
     val tone = AppTheme.tones.warning
@@ -38,7 +50,7 @@ internal fun DemoDataLabel(modifier: Modifier = Modifier) {
     ) {
         Icon(Lucide.Info, null, Modifier.size(18.dp), tint = tone.onSubtle)
         Text(
-            "Demo data — not your ERP data. ERP sync isn't wired yet, so these fee figures are fictional.",
+            DEMO_DATA_LABEL_TEXT,
             style = MaterialTheme.typography.bodySmall,
             color = tone.onSubtle,
         )

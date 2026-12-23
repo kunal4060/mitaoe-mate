@@ -31,7 +31,7 @@ import mitaoemate.ui.dayLabel
 
 object TimetableWidget : GlanceAppWidget() {
     /** [day] is the IST epoch day [next]/[classes] belong to; [updatedAtMs] is when the timetable was fetched; [demo] labels fictional bundle/preview data. */
-    private class Agenda(val classes: List<ClassSlot>, val next: ClassSlot?, val day: Int, val updatedAtMs: Long, val demo: Boolean)
+    private class Agenda(val classes: List<ClassSlot>, val next: ClassSlot?, val day: Int, val updatedAtMs: Long, val demo: Boolean, val owner: String?)
 
     override val sizeMode = SizeMode.Exact
 
@@ -43,7 +43,7 @@ object TimetableWidget : GlanceAppWidget() {
             provideContent { WidgetTheme { WidgetRedacted("timetable", "widget_calendar", "timetable") } }
             return
         }
-        val agenda = load(context)
+        val agenda = load(context)?.takeIf { Widgets.ownerStillCurrent(context, "timetable", it.owner) }
         val h24 = DateFormat.is24HourFormat(context)
         // Re-read the clock at render: load and draw can straddle a class boundary.
         // istDay/istMinute take the raw clock and apply the debug shift themselves;
@@ -61,14 +61,14 @@ object TimetableWidget : GlanceAppWidget() {
         fun slot(start: Int, name: String, room: String) = ClassSlot(0, start, start + 50, "", name, ClassKind.THEORY, room, "", "", "", null)
         val today = listOf(slot(540, "Data Structures", ""), slot(600, "Operating Systems", ""), slot(840, "Computer Networks", ""))
         val at = System.currentTimeMillis()
-        provideContent { WidgetTheme { Widget(Agenda(today, today[0], day = 0, updatedAtMs = at - 5 * 60_000, demo = true), h24 = false, renderDay = 0, renderMinute = 545, renderMs = at) } }
+        provideContent { WidgetTheme { Widget(Agenda(today, today[0], day = 0, updatedAtMs = at - 5 * 60_000, demo = true, owner = WIDGET_DEMO_USERNAME), h24 = false, renderDay = 0, renderMinute = 545, renderMs = at) } }
     }
 
     private suspend fun load(context: Context): Agenda? {
         // `now` and the fetch stamp both read the clean bridge
         // timetable (envelope under the stored current term).
-        val agenda = Widgets.cached(context, "timetable") { c, f ->
-            val demo = Widgets.demoData(c, f)
+        val agenda = Widgets.cached(context, "timetable") { c, f, owner ->
+            val demo = Widgets.demoData(owner)
             val at = clockMs()
             val now = c.now(f, at)
             // The fetch stamp is only the age label: its read failing must not
@@ -77,9 +77,9 @@ object TimetableWidget : GlanceAppWidget() {
             Log.info("widget", "timetable", f, mapOf("up" to now.classUp::class.simpleName.orEmpty()))
             when (val up = now.classUp) {
                 ClassUp.NoTimetable -> null
-                ClassUp.NoneAhead -> Agenda(emptyList(), null, now.today, updatedAtMs, demo)
+                ClassUp.NoneAhead -> Agenda(emptyList(), null, now.today, updatedAtMs, demo, owner)
                 // Rows and the next-class scan both assume start order; don't trust it.
-                is ClassUp.Up -> Agenda(up.classes.sortedWith(compareBy({ it.start }, { it.end })), up.slot, up.day, updatedAtMs, demo)
+                is ClassUp.Up -> Agenda(up.classes.sortedWith(compareBy({ it.start }, { it.end })), up.slot, up.day, updatedAtMs, demo, owner)
             }
         }
         // Retire "Now" at the class end (and flip "Next" to "Now" at its start), not

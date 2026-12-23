@@ -82,10 +82,10 @@ class DocsIosTest {
         val bytes = png.bytes!!.readBytes(png.length.toInt())
         writeFileBytes(path, bytes)
         val decoded = decodeImage(bytes) { path }
-        assertEquals(4096, decoded.width)
-        // Height shrinks with the width (5000×50 at 4096 wide is ~41 high):
+        assertEquals(2048, decoded.width)
+        // Height shrinks with the width (5000×50 at 2048 wide is ~20 high):
         // width alone passed even if the aspect was not preserved.
-        assertTrue(decoded.height in 40..41, "height ${decoded.height}")
+        assertTrue(decoded.height in 20..21, "height ${decoded.height}")
         writeFileBytes(path, ByteArray(10))
         assertFails { decodeImage(ByteArray(10)) { path } }
     }

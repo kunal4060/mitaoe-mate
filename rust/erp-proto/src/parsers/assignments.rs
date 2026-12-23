@@ -35,7 +35,7 @@
 //! dashboard widget, which reads the same attribute through it.
 
 use crate::error::{ErpError, ErpResult};
-use crate::parsers::mock_html::{MAX_BODY_BYTES, require_mock_marker, short};
+use crate::parsers::mock_html::{MAX_BODY_BYTES, has_mock_marker, require_mock_marker, short};
 use crate::types::AssignmentsData;
 
 pub const PAGE: &str = "assignments";
@@ -68,7 +68,7 @@ const MAX_ANCHORS: usize = 128;
 const MAX_BARE_COUNT: u32 = 999;
 
 pub fn parse_assignments(html: &str, fetched_at_unix: u64) -> ErpResult<AssignmentsData> {
-    if html.contains("MOCK FIXTURE") {
+    if has_mock_marker(html) {
         require_mock_marker(PAGE, html)?;
         return Ok(AssignmentsData {
             count: mock_assignments_count(html)?,

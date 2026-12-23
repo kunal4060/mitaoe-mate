@@ -6,14 +6,16 @@ import androidx.compose.runtime.setValue
 
 /**
  * Kotlin-side mirror of the bridge record `ErpNotices`
- * (rust/mmate-domain/src/erp_pages.rs), field for field. ERP prints
+ * (rust/mmate-domain/src/erp_pages.rs), minus the attachment URL
+ * (below). ERP prints
  * most notice fields optionally, so they stay optional here — absent
  * is never invented downstream (docs/SCREENS-DATA-AUDIT.md N1).
- * [NoticeRecord.attachmentUrl] is only ever a plain public https
- * URL; session hrefs are dropped by the parser before this exists.
- * NoticesPage feeds the FFI record through a 1:1 field copy into
- * this mirror, then [toNotices]; the demo bundle arrives through
- * the same adapter.
+ * The attachment URL is deliberately absent: ERP attachment hrefs
+ * can carry session material, so the feature never copies or stores
+ * one — only the printed label / has-attachment flag cross the seam
+ * (NoticesPage drops the FFI record's URL). NoticesPage feeds the
+ * FFI record into this mirror, then [toNotices]; the demo bundle
+ * arrives through the same adapter.
  */
 data class NoticesRecord(
     val notices: List<NoticeRecord>,
@@ -30,7 +32,6 @@ data class NoticeRecord(
     val expiresOn: String?,
     val hasAttachment: Boolean,
     val attachmentLabel: String?,
-    val attachmentUrl: String?,
 )
 
 /**
@@ -50,7 +51,6 @@ data class Notice(
     val category: String?,
     val body: List<String>,
     val attachment: String? = null,
-    val attachmentUrl: String? = null,
     val expiresOn: String? = null,
     val unread: Boolean = false,
     /** True only for fictional demo notices; never shown to a non-demo account. */
@@ -148,104 +148,11 @@ internal fun NoticesRecord.toNotices(
             } else {
                 null
             },
-            // Defence in depth behind the parser: only a plain public
-            // https URL is kept, and only when an attachment was
-            // actually printed — a URL riding along with
-            // hasAttachment=false is dropped like its label, never
-            // retained for a later open. Anything else (a relative
-            // session href, a credentialed/control-char URL, no host)
-            // is dropped, never rendered or opened.
-            attachmentUrl = if (record.hasAttachment) {
-                record.attachmentUrl?.trim()?.takeIf { isPlainHttpsUrl(it) }
-            } else {
-                null
-            },
             expiresOn = record.expiresOn?.let { noticeDateLabel(it) },
             unread = record.id?.noticeId()?.takeIf { it.isNotEmpty() }?.let { it in unread } ?: false,
             isDemo = isDemo,
         )
     }
-}
-
-/**
- * Only a plain public https URL is ever retained: printable ASCII only
- * (anything else must arrive percent-encoded, so no bidi/control/unicode
- * spoofing rides in), a real public hostname (no userinfo, no IP literal,
- * no localhost/intranet suffix, no invalid label or port), and no
- * session/signed-URL material in the path, query or fragment — a
- * `?sessionid=`/`?token=`/signature link is a live credential, however
- * public its host looks, and is dropped like a relative session href.
- */
-private fun isPlainHttpsUrl(url: String): Boolean {
-    if (url.length > 2048) return false
-    if (!url.startsWith("https://", ignoreCase = true)) return false
-    if (url.any { it.code < 0x21 || it.code > 0x7E || it in "<>\"{}|^`\\" }) return false
-    val rest = url.substring(8)
-    val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
-    if (authority.isEmpty() || '@' in authority || '[' in authority) return false
-    val host = authority.substringBefore(':').lowercase().removeSuffix(".")
-    if (':' in authority) {
-        val port = authority.substringAfter(':')
-        if (port.isEmpty() || port.any { !it.isDigit() } ||
-            (port.length > 1 && port.startsWith('0')) ||
-            (port.toIntOrNull() ?: 0) !in 1..65535
-        ) return false
-    }
-    val labels = host.split('.')
-    if (host.length > 253 || labels.size < 2) return false
-    if (labels.any { label ->
-            label.isEmpty() || label.length > 63 || label.startsWith('-') || label.endsWith('-') ||
-                label.any { it !in 'a'..'z' && it !in '0'..'9' && it != '-' }
-        }
-    ) return false
-    val tld = labels.last()
-    // A numeric TLD is an IP literal in some spelling (127.1, 0177.0.0.1),
-    // never a public hostname; a punycode TLD is the one digit/hyphen form.
-    if (!(tld.all { it in 'a'..'z' } && tld.length >= 2) &&
-        !(tld.startsWith("xn--") && tld.length > 4)
-    ) return false
-    if (host == "localhost" || labels.last() in setOf("localhost", "local", "internal", "intranet", "home", "corp", "lan")) {
-        return false
-    }
-    // Percent-decoded once for the marker scan, so %73essionid cannot hide;
-    // a malformed escape or a decoded NUL/backslash is not a plain URL.
-    val decoded = percentDecoded(url) ?: return false
-    if (decoded.any { it.code < 0x20 || it.code == 0x7F || it == '\\' }) return false
-    val lower = decoded.lowercase()
-    if (listOf("jsessionid", "phpsessid", "asp.net_sessionid").any { it in lower }) return false
-    val params = lower.substringAfter('?', "").substringBefore('#') +
-        "&" + lower.substringAfter('#', "")
-    for (param in params.split('&', ';')) {
-        val key = param.substringBefore('=').trim()
-        if (key.isEmpty()) continue
-        if (key == "auth" || key == "sig" || key == "key" || key == "otp" ||
-            listOf(
-                "session", "token", "secret", "password", "passwd", "signature",
-                "csrf", "api_key", "apikey", "credential", "auth_", "_auth",
-            ).any { it in key }
-        ) return false
-    }
-    // A JWT-shaped value under an innocuous parameter name is still a token.
-    if (Regex("eyJ[A-Za-z0-9_-]{8,}\\.").containsMatchIn(decoded)) return false
-    return true
-}
-
-private fun percentDecoded(url: String): String? {
-    val out = StringBuilder(url.length)
-    var i = 0
-    while (i < url.length) {
-        if (url[i] == '%') {
-            if (i + 2 >= url.length) return null
-            val hex = url.substring(i + 1, i + 3)
-            val value = hex.toIntOrNull(16) ?: return null
-            out.append(value.toChar())
-            i += 3
-        } else {
-            out.append(url[i])
-            i++
-        }
-    }
-    return out.toString()
 }
 
 private val NOTICE_MONTH_NAMES = listOf(
@@ -272,8 +179,34 @@ internal fun noticeDateLabel(printed: String): String? {
 }
 
 /**
+ * The one demo-account predicate, shared by NoticesPage (which picks
+ * the data source) and the screens (which gate demo notices), on the
+ * canonical identity-first rule (shell/settings AccountIdentity):
+ * DEMO2026 (trimmed, any case) is the demo account even before its
+ * standing flips, but a real identity in either slice ([username]
+ * from the account, [localUser] from the shell) wins over a stale
+ * Demo standing, so fictional notices never reach a real student.
+ * Standing decides only when nobody is named (null/blank is
+ * transition noise, not a real account). The earlier
+ * `demo || DEMO2026` form handed fictional notices to a real account
+ * carrying a stale Demo standing.
+ */
+internal fun isDemoAccount(
+    demo: Boolean,
+    username: String?,
+    localUser: String? = null,
+): Boolean {
+    val identities = listOf(username, localUser)
+        .mapNotNull { it?.trim()?.takeIf { name -> name.isNotEmpty() } }
+    return identities.none { !it.equals(DEMO_USERNAME, ignoreCase = true) } &&
+        (demo || identities.any { it.equals(DEMO_USERNAME, ignoreCase = true) })
+}
+
+private const val DEMO_USERNAME = "DEMO2026"
+
+/**
  * Demo gate: fictional notices render only on the demo account. A real account gets
- * only real ERP notices (none until sync lands), never demo notices presented as its
+ * only real ERP notices, never demo notices presented as its
  * own — labelled or not.
  */
 internal fun List<Notice>.visibleNotices(demoAccount: Boolean): List<Notice> =
@@ -293,9 +226,8 @@ internal fun List<Notice>.visibleNotices(demoAccount: Boolean): List<Notice> =
         .map { notice ->
             // Sanitise here too, not only in the adapter: a directly
             // constructed Notice (demo bundle, a future source) must not
-            // carry bidi/control text or a session attachment URL past
-            // the gate just because it skipped toNotices. An attachment
-            // URL with no attachment label is dropped with the label.
+            // carry bidi/control text past the gate just because it
+            // skipped toNotices.
             val attachment = notice.attachment.noticeField()
             val clean = notice.copy(
                 title = notice.title.sanitizedNoticeText(),
@@ -307,11 +239,6 @@ internal fun List<Notice>.visibleNotices(demoAccount: Boolean): List<Notice> =
                 body = notice.body.map { it.sanitizedNoticeText().trim() }
                     .filter { it.isNotEmpty() },
                 attachment = attachment,
-                attachmentUrl = if (attachment != null) {
-                    notice.attachmentUrl?.trim()?.takeIf { isPlainHttpsUrl(it) }
-                } else {
-                    null
-                },
                 expiresOn = notice.expiresOn?.let { noticeDateLabel(it) },
             )
             val id = notice.id.noticeId()
@@ -326,7 +253,7 @@ internal fun List<Notice>.visibleNotices(demoAccount: Boolean): List<Notice> =
 
 /**
  * True when [item] names a demo notice this account may not see — the
- * detail screen's "isn't synced yet" state. Matched against the
+ * detail screen's "not available" state. Matched against the
  * transformed ids (trimmed/synthetic) the list actually routed with,
  * not the raw ids: a blank-id demo notice routes by its synthetic id,
  * which no raw row carries.
@@ -405,7 +332,6 @@ private fun Notice.syntheticId(): String {
         body.size.toString(),
         body.joinToString("\n") { field(it) },
         field(attachment.orEmpty()),
-        field(attachmentUrl.orEmpty()),
         noticeDateKey(expiresOn).let { key ->
             if (key == Int.MIN_VALUE) field(expiresOn.orEmpty()) else "expires:$key"
         },

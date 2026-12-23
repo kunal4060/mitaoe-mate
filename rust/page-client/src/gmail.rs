@@ -1,5 +1,6 @@
 //! Transport-agnostic Google OAuth2 and Gmail REST client for ERP's sign-in
-//! OTP. Shared by the phone app (`mmate-core`, over OkHttp) and the server
+//! OTP. Shared by the phone app (`mmate-core`, over `HttpURLConnection`
+//! by default / opt-in `HttpEngine`/Cronet on API 34+) and the server
 //! engine (`erp-engine`, over `reqwest`), so both refresh tokens, search for
 //! the newest mail from [`SENDER`], parse the 6-digit code via
 //! `page_proto::gmail`, and trash or mark-read the email the exact same way.

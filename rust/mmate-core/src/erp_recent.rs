@@ -9,6 +9,19 @@
 //! read while signed out) is removed from the file on first access, keeping that student's
 //! other pages under their name. A url held under a payment title is dropped under every
 //! title, and a payment visit purges its url from the store likewise.
+//!
+//! Only a url's scheme, host and safe route are ever stored: its query,
+//! fragment and userinfo are stripped on record and on load (an entry stored
+//! before that stripping is rewritten sanitized on first access, whoever owns
+//! it), so a session-encrypted query a menu `data-url` might one day carry
+//! cannot persist in the plaintext JSON. The path gets the same treatment: a
+//! MasterSoft `data-url` may carry the session-encrypted material as a path
+//! segment (`/<enc>/my-time-table`), so an enc-shaped segment is stripped on
+//! record, keeping label + safe route only, and a stored entry still carrying
+//! one is dropped outright on first access rather than offered or rewritten
+//! redacted. Payment detection still judges the original url first — a pay
+//! token hiding in the query must refuse the page, not be stripped into an
+//! innocent-looking shortcut.
 
 #[cfg(test)]
 mod tests;
@@ -505,13 +518,17 @@ pub(crate) fn is_payment_like_url(url: &str) -> bool {
     })
 }
 
-/// `page` with its fields trimmed: a padded url is the same page as its
-/// trimmed spelling, never a second entry beside it.
 /// The identity of a url for dedupe/purge matching: spellings a server
-/// treats as the same page (a trailing slash, a fragment, host case,
-/// percent-encoded unreserved characters) are one page here too, so a
-/// payment page stored as `…/x/` cannot leave its `…/x` twin offered
-/// under an innocent title. Path/query case stays: those can differ.
+/// treats as the same page (a trailing slash, host case, percent-encoded
+/// unreserved characters) are one page here too, so a payment page stored
+/// as `…/x/` cannot leave its `…/x` twin offered under an innocent title.
+/// Query, fragment and userinfo are no part of the identity — they are
+/// stripped before storage (see [`sanitized_url`]), so two visits differing
+/// only in a session query are the same recent page. Neither is an
+/// enc-shaped path segment or a matrix parameter: the stored form is the
+/// safe route, so a visit under a fresh session segment keys as the same
+/// page (and a payment visit purges its stored safe-route twin). Path case
+/// stays: it can select a different page.
 fn url_key(url: &str) -> String {
     // Browsers strip ASCII tab/newline anywhere in a URL, so the tabbed
     // spelling is the same page as the plain one (see `is_payment_page`).
@@ -519,14 +536,11 @@ fn url_key(url: &str) -> String {
         .chars()
         .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
         .collect();
-    // Fragment and an empty query name the same page; the query itself is
-    // kept verbatim (order/case can select a different page).
-    let url = stripped.trim().split('#').next().unwrap_or_default();
-    let (main, query) = match url.split_once('?') {
-        Some((main, query)) if !query.is_empty() => (main, Some(query)),
-        Some((main, _)) => (main, None),
-        None => (url, None),
-    };
+    // Everything from the first `?`/`#` is query/fragment: never stored,
+    // never part of the key. Leading/trailing C0 controls go too, as the
+    // URL parser strips them: `\x01https://…` is the plain page.
+    let trimmed = stripped.trim_matches(|c: char| c <= ' ');
+    let main = trimmed.split(['?', '#']).next().unwrap_or_default();
     // Browsers treat backslashes as slashes in special-scheme URLs, so
     // `https:\\erp\opaque` is the same page as its slash spelling.
     let main = main.replace('\\', "/");
@@ -575,6 +589,8 @@ fn url_key(url: &str) -> String {
         let absolute = path.starts_with('/');
         let mut segments: Vec<&str> = Vec::new();
         for segment in path.split('/') {
+            // Matrix parameters are session material, not route identity.
+            let segment = segment.split(';').next().unwrap_or_default();
             match segment {
                 "" | "." => {}
                 ".." => {
@@ -584,6 +600,7 @@ fn url_key(url: &str) -> String {
                         segments.push(segment);
                     }
                 }
+                _ if enc_shaped_segment(segment) => {}
                 _ => segments.push(segment),
             }
         }
@@ -598,7 +615,22 @@ fn url_key(url: &str) -> String {
     }
     // Scheme-relative and http spellings open the same page in the web
     // view; userinfo, a default port and a trailing-dot host do not make
-    // a different page either.
+    // a different page either. A special scheme with its slashes missing
+    // or multiplied (`https:host/x`, `https:///host/x`) is the same page
+    // to the browser too, so its authority is read the same way here —
+    // otherwise the userinfo `sanitized_url` strips from that spelling
+    // would still key it apart from its plain twin.
+    let decoded = match decoded.split_once(':') {
+        Some((scheme, rest))
+            if matches!(
+                scheme.to_ascii_lowercase().as_str(),
+                "http" | "https" | "ws" | "wss" | "ftp"
+            ) =>
+        {
+            format!("{scheme}://{}", rest.trim_start_matches('/'))
+        }
+        _ => decoded,
+    };
     let (scheme, rest) = match decoded.split_once("://") {
         Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest.to_owned()),
         None => match decoded.strip_prefix("//") {
@@ -606,7 +638,7 @@ fn url_key(url: &str) -> String {
             None => (String::new(), decoded.clone()),
         },
     };
-    let key = if scheme.is_empty() {
+    if scheme.is_empty() {
         normalise_path(&rest)
     } else {
         let scheme = if scheme == "http" { "https" } else { &scheme };
@@ -629,13 +661,13 @@ fn url_key(url: &str) -> String {
         };
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         format!("{scheme}://{host}{}", normalise_path(path))
-    };
-    match query {
-        Some(query) => format!("{key}?{query}"),
-        None => key,
     }
 }
 
+/// `page` with its fields trimmed: a padded url is the same page as its
+/// trimmed spelling, never a second entry beside it. The url itself is
+/// otherwise untouched here — payment detection must judge the original,
+/// query included, before [`sanitized`] strips it for storage.
 fn trimmed(page: ErpRecentPage) -> ErpRecentPage {
     ErpRecentPage {
         url: page.url.trim().to_owned(),
@@ -644,12 +676,336 @@ fn trimmed(page: ErpRecentPage) -> ErpRecentPage {
     }
 }
 
-/// `pages` as they may be offered or stored: trimmed, no blank url/title, no
-/// payment page, first of each url only, at most [`KEEP`]. A url that appears
-/// under a payment title anywhere in the list is dropped under every title:
-/// the menu's data-url is opaque, so an innocent label on the same url cannot
+/// `segment` percent-decoded (bounded, printable ASCII only), so an
+/// enc-shaped segment spelled `%41%42…` is judged as the token it opens.
+fn percent_decoded_segment(segment: &str) -> String {
+    fn once(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let hex = (bytes.get(i) == Some(&b'%') && i + 2 < bytes.len())
+                .then(|| {
+                    let digit = |byte: u8| (byte as char).to_digit(16);
+                    match (
+                        bytes.get(i + 1).copied().and_then(digit),
+                        bytes.get(i + 2).copied().and_then(digit),
+                    ) {
+                        (Some(hi), Some(lo)) => u8::try_from(hi * 16 + lo).ok(),
+                        _ => None,
+                    }
+                })
+                .flatten()
+                .filter(|byte| (0x20..=0x7e).contains(byte));
+            match hex {
+                Some(byte) => {
+                    out.push(byte as char);
+                    i += 3;
+                }
+                None => {
+                    let ch = text
+                        .get(i..)
+                        .and_then(|tail| tail.chars().next())
+                        .unwrap_or_default();
+                    out.push(ch);
+                    i += ch.len_utf8().max(1);
+                }
+            }
+        }
+        out
+    }
+    let mut current = segment.to_owned();
+    for _ in 0..3 {
+        let next = once(&current);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+/// True when a path `segment` is shaped like session-encrypted material
+/// rather than a route slug: a long opaque token (base64/base64url/hex,
+/// mixed case with digits, a UUID, a long single-case blob). MasterSoft
+/// menu urls put that material in the path (`/<enc>/my-time-table`), and
+/// `erp_recent.json` is plaintext offered again across sessions, so such a
+/// segment must never persist verbatim. Route slugs survive: hyphen/
+/// underscore words (`student-complete-detail`, `student_complete_detail_2026`),
+/// camel-case without digits, and short segments are not token-shaped. A
+/// long camel-case segment carrying digits is sacrificed — erring wide
+/// only costs a shortcut segment, never a page.
+fn enc_shaped_segment(segment: &str) -> bool {
+    // A matrix parameter (`attendance;jsessionid=…`) is judged by the
+    // route before it; the parameter itself is stripped by the caller.
+    let core = segment.split(';').next().unwrap_or_default();
+    let decoded = percent_decoded_segment(core);
+    let token = decoded.trim_end_matches('=');
+    if token.len() < 20 {
+        return false;
+    }
+    let bytes = token.as_bytes();
+    let uuid = token.len() == 36
+        && bytes.iter().enumerate().all(|(n, b)| {
+            if matches!(n, 8 | 13 | 18 | 23) {
+                *b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        });
+    if uuid {
+        return true;
+    }
+    // Token charset only: a slug's `@`, `:` or other punctuation, and any
+    // non-ASCII, means this is not an opaque ASCII blob.
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_' | b'.' | b'='))
+    {
+        return false;
+    }
+    let upper = bytes.iter().any(u8::is_ascii_uppercase);
+    let lower = bytes.iter().any(u8::is_ascii_lowercase);
+    let digit = bytes.iter().any(u8::is_ascii_digit);
+    if upper && lower && digit {
+        return true;
+    }
+    if token.len() >= 32 && bytes.iter().all(u8::is_ascii_hexdigit) {
+        return true;
+    }
+    // A long single-case blob with digits and no word separators
+    // (lowercase hex/base32-style): the separator-free shape is what a
+    // slug never has at this length.
+    token.len() >= 32
+        && digit
+        && (upper || lower)
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+}
+
+/// `path` with every enc-shaped segment removed and every matrix
+/// parameter (`;jsessionid=…`) stripped, keeping the safe route. Returns
+/// the path unchanged when nothing was removed (spelling, backslashes and
+/// trailing slash preserved verbatim), else the rebuilt route and whether
+/// any route segment remains.
+fn safe_route_path(path: &str) -> (String, bool, bool) {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut changed = false;
+    for segment in path.split(['/', '\\']) {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            kept.push(segment);
+            continue;
+        }
+        let core = segment.split(';').next().unwrap_or_default();
+        if core.len() != segment.len() {
+            changed = true;
+        }
+        if core.is_empty() || enc_shaped_segment(core) {
+            changed = true;
+            continue;
+        }
+        kept.push(core);
+    }
+    if !changed {
+        return (path.to_owned(), false, true);
+    }
+    let leading = match path.chars().next() {
+        Some('/') => "/",
+        Some('\\') => "\\",
+        _ => "",
+    };
+    let segments: Vec<&str> = kept.into_iter().filter(|s| !s.is_empty()).collect();
+    let remains = segments.iter().any(|s| !matches!(*s, "." | ".."));
+    let mut route = format!("{leading}{}", segments.join("/"));
+    if path.ends_with(['/', '\\']) && remains && !route.ends_with('/') {
+        route.push('/');
+    }
+    (route, true, remains)
+}
+
+/// Where the authority starts in `main` (a url already cut at its query/
+/// fragment), if it has one: after `scheme://` (backslashes count, as the
+/// browser reads them; a special scheme needs no slashes at all), or after
+/// a scheme-relative `//`.
+fn authority_start(main: &str) -> Option<usize> {
+    let scheme_end = main.find(':').filter(|&colon| {
+        let scheme = main.get(..colon).unwrap_or_default();
+        scheme
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    match scheme_end {
+        Some(colon) => {
+            let after = main.get(colon + 1..).unwrap_or_default();
+            let slashes = after
+                .bytes()
+                .take_while(|byte| matches!(byte, b'/' | b'\\'))
+                .count();
+            let special = matches!(
+                main.get(..colon)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "http" | "https" | "ws" | "wss" | "ftp"
+            );
+            (special || slashes >= 2).then_some(colon + 1 + slashes)
+        }
+        None => {
+            let slashes = main
+                .bytes()
+                .take_while(|byte| matches!(byte, b'/' | b'\\'))
+                .count();
+            (slashes >= 2).then_some(slashes)
+        }
+    }
+}
+
+/// The path portion of `main` (query/fragment already cut), and the byte
+/// offset it starts at. No authority means the whole url is the path
+/// (relative/opaque); an authority with no slash after it has no path.
+fn path_of(main: &str) -> Option<(usize, &str)> {
+    match authority_start(main) {
+        Some(start) => {
+            let rest = main.get(start..).unwrap_or_default();
+            rest.find(['/', '\\'])
+                .map(|at| (start + at, rest.get(at..).unwrap_or_default()))
+        }
+        None => Some((0, main)),
+    }
+}
+
+/// True when `authority`'s host is enc-shaped: the blob parked in host
+/// position. Userinfo is stripped separately and the port is not
+/// material; a dotted host is a name, not a blob, however long and
+/// mixed-case its spelling.
+fn enc_shaped_host(authority: &str) -> bool {
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default();
+    !host.contains('.') && enc_shaped_segment(host)
+}
+
+/// True when `url`'s path (or its authority, where a slash-starved
+/// spelling parks the blob in host position) still carries enc-shaped
+/// material or a matrix parameter: a stored entry like that predates the
+/// stripping and is dropped on load, never offered or rewritten redacted.
+fn has_enc_segment(url: &str) -> bool {
+    let stripped: String = url
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .collect();
+    let trimmed = stripped.trim_matches(|c: char| c <= ' ');
+    let main = trimmed.split(['?', '#']).next().unwrap_or_default();
+    if let Some(start) = authority_start(main) {
+        let rest = main.get(start..).unwrap_or_default();
+        let authority = rest.split(['/', '\\']).next().unwrap_or_default();
+        if enc_shaped_host(authority) {
+            return true;
+        }
+    }
+    let Some((_, path)) = path_of(main) else {
+        return false;
+    };
+    path.split(['/', '\\']).any(|segment| {
+        segment.contains(';') && segment.split(';').nth(1).is_some_and(|p| p.contains('='))
+            || enc_shaped_segment(segment)
+    })
+}
+
+/// `url` as it may be stored or offered: scheme, host and safe route only.
+/// The query and fragment go (a menu `data-url` query can carry
+/// session-encrypted material, and `erp_recent.json` is plaintext), and so
+/// does any userinfo (`https://user:secret@host/…` keeps only the host it
+/// really opens). Enc-shaped path segments and matrix parameters go too
+/// (see [`enc_shaped_segment`]): `/<enc>/my-time-table` is stored as the
+/// label's safe route `/my-time-table`, never with the session material
+/// verbatim. Relative/opaque urls and their `@` segments otherwise stay —
+/// only an authority's userinfo is credentials. Existing logic accepts
+/// relative urls and any host (the web view's own guard judges where a
+/// shortcut may go); a url that is nothing but query/fragment, or nothing
+/// but enc material with no safe route left, sanitizes to empty and is
+/// dropped as blank by the callers.
+fn sanitized_url(url: &str) -> String {
+    // Browsers strip ASCII tab/newline anywhere in a URL (see
+    // `is_payment_page`): the stored spelling must not keep them either,
+    // or the offered shortcut opens a page its printed url does not spell.
+    // Leading/trailing C0 controls and space go likewise, as the URL
+    // parser strips them — left in, `\x01https://user:secret@host/…`
+    // hides its scheme and the userinfo would persist.
+    let stripped: String = url
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
+        .collect();
+    let trimmed = stripped.trim_matches(|c: char| c <= ' ');
+    let main = trimmed.split(['?', '#']).next().unwrap_or_default();
+    // An enc-shaped authority is the blob parked in host position
+    // (`https:///<enc>/route`): there is no safe host to keep.
+    if authority_start(main).is_some_and(|start| {
+        let rest = main.get(start..).unwrap_or_default();
+        let authority = rest.split(['/', '\\']).next().unwrap_or_default();
+        enc_shaped_host(authority)
+    }) {
+        return String::new();
+    }
+    let no_userinfo = match authority_start(main) {
+        Some(start) => {
+            let rest = main.get(start..).unwrap_or_default();
+            let authority = rest.split(['/', '\\']).next().unwrap_or_default();
+            // The last `@` in the authority ends the userinfo; an `@` in
+            // the path beyond it is an ordinary path character and stays.
+            match authority.rfind('@') {
+                Some(at) => format!(
+                    "{}{}",
+                    main.get(..start).unwrap_or_default(),
+                    rest.get(at + 1..).unwrap_or_default()
+                ),
+                None => main.to_owned(),
+            }
+        }
+        None => main.to_owned(),
+    };
+    let Some((path_start, path)) = path_of(&no_userinfo) else {
+        return no_userinfo;
+    };
+    let (route, changed, remains) = safe_route_path(path);
+    if changed && !remains {
+        // Nothing but enc material: no safe route to offer.
+        return String::new();
+    }
+    format!(
+        "{}{route}",
+        no_userinfo.get(..path_start).unwrap_or_default()
+    )
+}
+
+/// `page` trimmed, with its url sanitized for storage (see
+/// [`sanitized_url`]). Only ever applied after payment detection has
+/// judged the original url.
+fn sanitized(page: ErpRecentPage) -> ErpRecentPage {
+    let page = trimmed(page);
+    ErpRecentPage {
+        url: sanitized_url(&page.url),
+        ..page
+    }
+}
+
+/// `pages` as they may be offered or stored: trimmed, url sanitized to
+/// scheme/host/safe route (see [`sanitized_url`]), no blank url/title, no
+/// payment page, first of each url only, at most [`KEEP`]. A stored page
+/// still carrying an enc-shaped path segment predates the stripping and is
+/// dropped outright, not redacted and kept: its route was never proven
+/// safe, and the next visit re-records it clean. A url that appears under
+/// a payment title anywhere in the list is dropped under every title: the
+/// menu's data-url is opaque, so an innocent label on the same url cannot
 /// prove it is a different page (the Kotlin recent filter drops both too, but
 /// only if both reach it — deduping here first would hide the payment copy).
+/// Payment detection runs on the original urls, before sanitizing: a pay
+/// token in a query the sanitizer would strip still blocks its page (and,
+/// the key being the stripped form, every query variant of it).
 fn clean_pages(pages: Vec<ErpRecentPage>) -> Vec<ErpRecentPage> {
     let pages: Vec<ErpRecentPage> = pages.into_iter().map(trimmed).collect();
     // Owned urls: a borrowed set would still hold `pages` when the
@@ -662,6 +1018,8 @@ fn clean_pages(pages: Vec<ErpRecentPage>) -> Vec<ErpRecentPage> {
     let mut seen = HashSet::new();
     let mut clean: Vec<ErpRecentPage> = pages
         .into_iter()
+        .filter(|page| !has_enc_segment(&page.url))
+        .map(sanitized)
         .filter(|page| {
             !page.url.is_empty()
                 && !page.title.is_empty()
@@ -699,7 +1057,10 @@ impl StoredRecent {
     /// holds under a payment title (the same opaque page, relabelled).
     fn refuses(&self, page: &ErpRecentPage) -> bool {
         let page = trimmed(page.clone());
-        page.url.is_empty()
+        // A url that is nothing but query/fragment, or nothing but an
+        // enc-shaped segment with no safe route, sanitizes to blank:
+        // there is no page to record, only the material being stripped.
+        sanitized_url(&page.url).is_empty()
             || page.title.is_empty()
             || is_payment_page(&page)
             || self
@@ -708,9 +1069,13 @@ impl StoredRecent {
                 .any(|old| url_key(&old.url) == url_key(&page.url) && is_payment_page(old))
     }
 
-    /// True when the stored list holds a page cleaning would drop (payment, blank,
-    /// duplicate, or beyond [`KEEP`]), so an access rewrites it clean. Owner-independent:
-    /// another student's payment page is purged too, not left until they return.
+    /// True when the stored list holds a page cleaning would drop or rewrite
+    /// (payment, blank, duplicate, beyond [`KEEP`], a url still carrying the
+    /// query/fragment/userinfo sanitizing strips, or an enc-shaped path
+    /// segment cleaning drops), so an access rewrites it clean.
+    /// Owner-independent: another student's payment page is purged too, and
+    /// their stored query sanitized and enc entry dropped, not left until
+    /// they return.
     fn needs_purge(&self) -> bool {
         clean_pages(self.pages.clone()) != self.pages
     }
@@ -739,6 +1104,10 @@ impl StoredRecent {
         let mut pages = if refused {
             existing
         } else {
+            // Recorded sanitized: the refusal/payment checks above judged
+            // the original url, query included; only scheme/host/path is
+            // ever written (or returned) from here.
+            let page = sanitized(page);
             let mut pages = vec![page.clone()];
             pages.extend(
                 existing
@@ -778,7 +1147,11 @@ impl Core {
     }
 
     /// The signed-in student's recent ERP pages. A stored payment page is purged from the
-    /// file itself, not just hidden, so it can never be offered or reopened again.
+    /// file itself, not just hidden, so it can never be offered or reopened again; a
+    /// stored url still carrying query/fragment/userinfo is likewise rewritten
+    /// sanitized on this first access, whoever owns the list, and a stored
+    /// entry still carrying an enc-shaped path segment is dropped from the
+    /// file outright.
     pub fn erp_recent(&self, flow: String) -> Vec<ErpRecentPage> {
         // Demo preview is pure RAM: the real student's list is neither shown
         // nor purged on disk from inside it.

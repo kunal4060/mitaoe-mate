@@ -44,6 +44,15 @@ class ImprovementExamGateTest {
     }
 
     @Test
+    fun notWiredNoteBlamesOnlyInAppRegistrationNotErpSync() {
+        // The gateway is unwired, ERP read sync is not: the note
+        // must not claim ERP sync is missing.
+        assertFalse(IMPROVEMENT_EXAM_NOT_WIRED_NOTE.contains("ERP sync"))
+        assertTrue(IMPROVEMENT_EXAM_NOT_WIRED_NOTE.contains("can't be submitted from the app"))
+        assertTrue(IMPROVEMENT_EXAM_DEMO_NOTE.contains("Not available in demo"))
+    }
+
+    @Test
     fun paymentAndUnknownOutcomesSendStudentToErp() {
         assertTrue(
             improvementExamOutcomeText(

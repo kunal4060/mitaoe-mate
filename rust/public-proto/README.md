@@ -22,8 +22,10 @@ fetches, this crate parses and validates.
   `UnrecognisedLayout`, never as a silent empty result.
 - **Workspace member**, same as `erp-proto` (shared lockfile/lints/deny);
   CI also checks it in isolation.
-- **Not compiled in the authoring VM** (no cargo there). First CI
-  `cargo test` in this directory is the real check.
+- **CI has run; per-head green is still pending (23 Dec 2026).**
+  App Build #78 failed and Rust Check #42 was green only on an older
+  head — neither is a green run at the current head, so this crate
+  must not be claimed CI-green until a per-head CI run passes.
 
 ## Guards baked into the types (PLAN.md §3b/§4b)
 

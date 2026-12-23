@@ -4,7 +4,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import mitaoemate.core.ActivityEntry
+import mitaoemate.core.ActivityRun
+import mitaoemate.core.Problem
+import mitaoemate.core.ProblemKind
+import mitaoemate.core.SyncOutcome
 
 class ShellRemainingTest {
     @Test
@@ -64,6 +71,177 @@ class ShellRemainingTest {
         assertEquals("Syncing", thing(""))
         assertEquals("Syncing", thing("Refreshing "))
         assertEquals("Attendance", thing("  Refreshing attendance…"))
+    }
+
+    @Test
+    fun `update exemption is the true demo only, identity first`() {
+        // DEMO2026 named (trimmed, any case, either slice) is exempt even
+        // before its standing flips to Demo.
+        assertTrue(demoUpdateExempt(standingDemo = false, " DEMO2026 ", null))
+        assertTrue(demoUpdateExempt(standingDemo = false, null, "demo2026"))
+        assertTrue(demoUpdateExempt(standingDemo = true, "DEMO2026", " demo2026 "))
+        // Standing decides only when nobody is named (blank/null slices).
+        assertTrue(demoUpdateExempt(standingDemo = true, null, "  "))
+        assertFalse(demoUpdateExempt(standingDemo = false, null, ""))
+        // A real named identity is never exempt: not on a stale Demo
+        // standing, and not beside a demo identity in the other slice.
+        assertFalse(demoUpdateExempt(standingDemo = true, "24BCE1234", null))
+        assertFalse(demoUpdateExempt(standingDemo = true, " 24BCE1234 ", null))
+        assertFalse(demoUpdateExempt(standingDemo = true, "DEMO2026", "24BCE1234"))
+        assertFalse(demoUpdateExempt(standingDemo = false, "24BCE1234", " DEMO2026 "))
+    }
+
+    @Test
+    fun `fetch all runs only for a named real identity`() {
+        // Standing is not an input: a real username fetches even under a
+        // stale Demo standing, and the demo cannot fetch before its
+        // standing flips — padded or lower-case included.
+        assertTrue(fetchAllCanRun("24BCE1234"))
+        assertTrue(fetchAllCanRun(" 24BCE1234 "))
+        assertFalse(fetchAllCanRun("DEMO2026"))
+        assertFalse(fetchAllCanRun(" demo2026 "))
+        // Nobody named: no credentials to fetch with.
+        assertFalse(fetchAllCanRun(null))
+        assertFalse(fetchAllCanRun(""))
+        assertFalse(fetchAllCanRun("   "))
+        // Guarded multi-identity with the shell's LocalUser slice: a real
+        // identity there fetches while the account slice still names
+        // DEMO2026 or nobody, and a real account username wins over a
+        // DEMO2026 LocalUser; demo or nobody in both slices never fetches.
+        assertTrue(fetchAllCanRun("DEMO2026", localUser = " 24BCE1234 "))
+        assertTrue(fetchAllCanRun(null, localUser = "24BCE1234"))
+        assertTrue(fetchAllCanRun("  ", localUser = "24BCE1234"))
+        assertTrue(fetchAllCanRun("24BCE1234", localUser = " demo2026 "))
+        assertFalse(fetchAllCanRun("DEMO2026", localUser = " demo2026 "))
+        assertFalse(fetchAllCanRun(null, localUser = "DEMO2026"))
+        assertFalse(fetchAllCanRun(null, localUser = "  "))
+    }
+
+    @Test
+    fun `fetch all owner is the authorising real identity and rechecks stay owner-bound`() {
+        // The account slice wins when both name a student; LocalUser alone
+        // authorises (and owns) the run while the account slice lags.
+        assertEquals("24BCE1234", fetchAllOwner(" 24BCE1234 ", localUser = "24BCE9999"))
+        assertEquals("24BCE1234", fetchAllOwner("DEMO2026", localUser = " 24BCE1234 "))
+        assertEquals("24BCE1234", fetchAllOwner(null, localUser = "24BCE1234"))
+        assertEquals<String?>(null, fetchAllOwner("DEMO2026", localUser = " demo2026 "))
+        assertEquals<String?>(null, fetchAllOwner(null, localUser = "  "))
+        // Rechecks compare the owner with the live account username,
+        // padding/case aside; another account (or nobody, or a blank
+        // owner) never matches, so a mid-run sign-out/in cannot inherit
+        // the status or the store cap.
+        assertTrue(sameFetchAllOwner("24BCE1234", " 24bce1234 "))
+        assertFalse(sameFetchAllOwner("24BCE1234", "24BCE9999"))
+        assertFalse(sameFetchAllOwner("24BCE1234", "DEMO2026"))
+        assertFalse(sameFetchAllOwner("24BCE1234", null))
+        assertFalse(sameFetchAllOwner(null, "24BCE1234"))
+        assertFalse(sameFetchAllOwner("  ", "  "))
+    }
+
+    @Test
+    fun `fetch all final status never dresses a zero fetch as updated`() {
+        assertEquals("Updated 1 page", fetchAllFinalStatus(SyncOutcome.DONE, 1u, 0u))
+        assertEquals("Updated 3 pages", fetchAllFinalStatus(SyncOutcome.DONE, 3u, 0u))
+        assertEquals(
+            "Updated 2 pages (1 page couldn't load)",
+            fetchAllFinalStatus(SyncOutcome.DONE, 2u, 1u),
+        )
+        // DONE with every page failed is a failure, not "Updated 0 pages".
+        assertEquals(
+            "Couldn't update — 1 page couldn't load",
+            fetchAllFinalStatus(SyncOutcome.DONE, 0u, 1u),
+        )
+        assertEquals(
+            "Nothing updated — no pages were fetched",
+            fetchAllFinalStatus(SyncOutcome.DONE, 0u, 0u),
+        )
+    }
+
+    @Test
+    fun `fetch all stopped runs say what landed before stopping`() {
+        assertEquals(
+            "Updated 2 pages, then stopped — ERP didn't accept your password",
+            fetchAllFinalStatus(SyncOutcome.REJECTED, 2u, 0u),
+        )
+        assertEquals(
+            "Stopped — ERP didn't accept your password",
+            fetchAllFinalStatus(SyncOutcome.REJECTED, 0u, 0u),
+        )
+        assertEquals(
+            "Updated 1 page, then stopped — sign in again to finish refreshing",
+            fetchAllFinalStatus(SyncOutcome.STOPPED_AT_OTP, 1u, 0u),
+        )
+        // A cancellation is stated, not silently reverted to the idle subtitle.
+        assertEquals(
+            "Stopped — updated 2 pages before cancelling",
+            fetchAllFinalStatus(SyncOutcome.CANCELLED, 2u, 0u),
+        )
+        assertEquals(
+            "Refresh stopped — nothing was updated",
+            fetchAllFinalStatus(SyncOutcome.CANCELLED, 0u, 0u),
+        )
+        assertEquals(
+            "Updated 1 page, then couldn't finish. Try again.",
+            fetchAllFinalStatus(SyncOutcome.FAILED, 1u, 1u),
+        )
+        assertEquals(
+            "Couldn't refresh right now. Try again.",
+            fetchAllFinalStatus(null, 0u, 0u),
+        )
+    }
+
+    @Test
+    fun `fetch all final status ages instead of reading as current`() {
+        val finished = 1_000_000L
+        // In-flight progress carries no age; a final result does.
+        assertEquals("Updating semesters…", fetchAllStatusLabel("Updating semesters…", null, finished))
+        assertEquals(
+            "Updated 1 page · just now",
+            fetchAllStatusLabel("Updated 1 page", finished, finished + 30_000),
+        )
+        assertEquals(
+            "Updated 1 page · 2 h ago",
+            fetchAllStatusLabel("Updated 1 page", finished, finished + 2 * 3_600_000L),
+        )
+        // Clock moved back: never a future/negative age.
+        assertEquals(
+            "Updated 1 page · just now",
+            fetchAllStatusLabel("Updated 1 page", finished, finished - 3_600_000L),
+        )
+        assertNull(fetchAllStatusLabel(null, finished, finished))
+    }
+
+    @Test
+    fun `background failure is not masked by an unrelated later success`() {
+        fun entry(id: ULong, label: String, run: ActivityRun) =
+            ActivityEntry(id, "flow.$id", label, 0L, run)
+        fun failed(kind: ProblemKind) = ActivityRun.Failed(
+            10L,
+            Problem(kind, "t", "m", "f", retryable = true, userInitiated = false, scope = null),
+        )
+        // Finished newest first: unrelated success on top, offline sync failure below.
+        val masked = listOf(
+            entry(2uL, "Refreshing marks", ActivityRun.Done(5L)),
+            entry(1uL, "Syncing semesters", failed(ProblemKind.OFFLINE)),
+        )
+        assertEquals(ProblemKind.OFFLINE, unresolvedProblem(masked)?.kind)
+        // The same work succeeding later (any verb) resolves it.
+        val resolved = listOf(
+            entry(3uL, "Updating semesters", ActivityRun.Done(5L)),
+            entry(2uL, "Refreshing marks", ActivityRun.Done(5L)),
+            entry(1uL, "Syncing semesters", failed(ProblemKind.OFFLINE)),
+        )
+        assertNull(unresolvedProblem(resolved))
+        // A cancellation of the retry neither raises nor clears the failure.
+        val cancelled = listOf(
+            entry(3uL, "Syncing semesters", ActivityRun.Cancelled(5L)),
+            entry(1uL, "Syncing semesters", failed(ProblemKind.ERP_DOWN)),
+        )
+        assertEquals(ProblemKind.ERP_DOWN, unresolvedProblem(cancelled)?.kind)
+        // Running work alone is no verdict; a lone cancellation is not a problem.
+        assertNull(unresolvedProblem(listOf(entry(1uL, "Syncing semesters", ActivityRun.Running))))
+        assertNull(unresolvedProblem(listOf(entry(1uL, "Syncing semesters", ActivityRun.Cancelled(5L)))))
+        assertNull(unresolvedProblem(emptyList()))
     }
 
     @Test

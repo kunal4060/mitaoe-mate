@@ -70,8 +70,9 @@
 //!   flagged, never a write action (payment never happens).
 //!
 //! The transport is a seam ([`Transport`]): reqwest for
-//! desktop/MCP/tests (feature `reqwest`), the phone's OkHttp
-//! through FFI later, a scripted mock in tests (feature
+//! desktop/MCP/tests (feature `reqwest`), the phone's
+//! `HttpURLConnection` (default) / opt-in `HttpEngine`/Cronet (API 34+)
+//! through FFI, a scripted mock in tests (feature
 //! `test-util`). Nothing here logs; passwords, cookies, captcha
 //! answers and discovered hrefs never appear in `Debug` or error
 //! text. The origin pin is by construction: only the ERP origin
@@ -137,7 +138,7 @@ pub use improvement_exam::{
     PaymentFlag, PaymentSignal, PreparedImprovementExam,
 };
 pub use login::{LoginForm, LoginOutcome};
-pub use menu::MenuMap;
+pub use menu::{MenuMap, discover_row_href};
 pub use od_apply::{
     MAX_OD_ATTACHMENT_BYTES, OD_ATTACHMENT_EXTENSIONS, OdApplyError, OdApplyForm, OdApplyOutcome,
     OdAttachment, OdFieldKind, OdFieldOption, OdFieldValue, OdFormField, OdFormSchema,

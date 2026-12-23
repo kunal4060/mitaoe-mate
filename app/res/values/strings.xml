@@ -10,14 +10,14 @@
   <string name="shortcut_exams_long">Open exams</string>
   <string name="shortcut_disabled">This shortcut is no longer available. Open MITAOE Mate and pin it again.</string>
   <string name="widget_timetable_description">Your next class and today\'s timetable</string>
-  <string name="widget_attendance_description">Courses closest to the attendance threshold, with classes to attend or skip</string>
+  <string name="widget_attendance_description">Courses closest to the attendance threshold, with present and total class counts</string>
   <string name="widget_exams">Exams</string>
   <string name="widget_exams_description">A countdown to your next exam, with its venue and seat</string>
-  <!-- Core UI strings: the 99 below mirror design Strings.kt (nav, attendance,
+  <!-- Core UI strings: the 111 below mirror design Strings.kt (nav, attendance,
        timetable, login, settings) exactly, per locale; the 13 above/below them
        (app_name, shortcut_*, widget_*, tile_in_class) are Android-only.
        Compose reads the typed table; only the 13 Android-only ones are referenced
-       by Android-side surfaces, the 99 mirrored ones keep the translations
+       by Android-side surfaces, the 111 mirrored ones keep the translations
        reviewable as resources. Keep in sync. -->
   <string name="timetable">Timetable</string>
   <string name="attendance">Attendance</string>
@@ -32,12 +32,27 @@
   <string name="erp">ERP</string>
   <string name="wrapped">Wrapped</string>
   <string name="inspector">Inspector</string>
+  <string name="dashboard">Dashboard</string>
+  <string name="assignments">Assignments</string>
+  <string name="admit_card">Admit card</string>
+  <string name="exam_registration">Exam registration</string>
+  <string name="registered_courses">Registered courses</string>
+  <string name="od">OD</string>
+  <string name="fees">Fees</string>
+  <string name="placement">Placement</string>
+  <string name="notices">Notices</string>
+  <string name="student_detail">Student detail</string>
+  <string name="mentor">Mentor</string>
+  <string name="feedback">Feedback</string>
+  <string name="grievance">Grievance</string>
+  <string name="apply_and_submit">Apply &amp; submit</string>
   <string name="edit_tabs">Edit tabs</string>
   <string name="in_the_bar">in the bar</string>
   <string name="classes_group">Classes</string>
   <string name="exams_group">Exams and results</string>
   <string name="campus_group">Campus</string>
   <string name="tools_group">Tools</string>
+  <string name="support_group">Support</string>
   <string name="app_group">App</string>
   <string name="back">Back</string>
   <string name="close">Close</string>
@@ -75,7 +90,6 @@
   <string name="hide_password">Hide password</string>
   <string name="sign_in">Sign in</string>
   <string name="signing_in">Signing in…</string>
-  <string name="login_subtitle">Your timetable, attendance and marks from the MITAOE ERP, on your phone. ERP login is coming soon — explore the demo meanwhile.</string>
   <string name="login_subtitle_paused">Your timetable, attendance and marks from the MITAOE ERP, on your phone.</string>
   <string name="enter_username">Enter your ERP username</string>
   <string name="enter_password">Enter your ERP password</string>
@@ -88,7 +102,6 @@
   <string name="couldnt_check">Couldn\'t check right now</string>
   <string name="couldnt_open_demo">Couldn\'t open demo</string>
   <string name="try_again_moment">Try again in a moment.</string>
-  <string name="login_disclaimer">Unofficial app: MITAOE Mate is not affiliated with MITAOE or MasterSoft.\n\nERP login coming soon — demo only in this build. This build never asks for your MITAOE ERP username or password, and it creates no ERP session. Please don\'t enter your ERP password anywhere in this app.\n\nThe demo opens sample data so you can look around. It is not your ERP account and shows none of your real timetable, attendance or marks.</string>
   <string name="choose_semester">Choose your semester</string>
   <string name="choose_semester_body">The app shows this semester\'s timetable, attendance and marks. You can change it later in Settings.</string>
   <string name="demo_sample_label">Demo account · sample data</string>

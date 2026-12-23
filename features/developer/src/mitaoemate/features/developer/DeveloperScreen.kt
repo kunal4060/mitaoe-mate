@@ -35,6 +35,7 @@ import mitaoemate.core.tunables
 import mitaoemate.data.AppCore
 import mitaoemate.data.AppStore
 import mitaoemate.data.demo
+import mitaoemate.data.username
 import mitaoemate.data.AppScope
 import mitaoemate.data.SemesterChoice
 import mitaoemate.data.Settings
@@ -50,6 +51,7 @@ import mitaoemate.ui.GroupItem
 import mitaoemate.ui.INSPECTOR
 import mitaoemate.ui.ItemSwitch
 import mitaoemate.ui.LocalNav
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.Page
 import mitaoemate.ui.Route
 import mitaoemate.ui.SettingsGroup
@@ -88,7 +90,7 @@ private fun DeveloperScreenContent(host: DeveloperHost) {
     var turningOff by remember { mutableStateOf(false) }
     val haptics = rememberHaptics()
     val rows = host.rows
-    val demo = AppStore.view.account.demo
+    val demo = developerDemo(AppStore.view.account.username, AppStore.view.account.demo, LocalUser.current)
     val onSwitch = host.onSwitch
 
     fun <T : Any> act(name: String, done: (T) -> Pair<String, String>?, work: suspend (Core, String) -> T) = scope.launch {
@@ -293,6 +295,22 @@ private fun DeveloperScreenContent(host: DeveloperHost) {
     }
 
     if (previewUpdate) UpdatePreviewDialog(host.onPreviewUpdate, host.onPreviewConfig) { previewUpdate = false }
+}
+
+/**
+ * The demo judgement behind this screen's toast wordings (no action is gated on
+ * it — toast-only, as before): guarded multi-identity over the account
+ * [username] and the shell's [localUser] slice, standing only when nobody is
+ * named. A padded or differently-cased DEMO2026 in either slice is still the
+ * demo account even before its standing flips, but any real identity in
+ * either slice wins over a stale standing (and over DEMO2026 in the other
+ * slice), and a blank identity is nobody named, not a real account.
+ */
+internal fun developerDemo(username: String?, standingDemo: Boolean, localUser: String? = null): Boolean {
+    val identities = listOf(username, localUser)
+        .mapNotNull { it?.trim()?.takeIf { name -> name.isNotEmpty() } }
+    return identities.none { !it.equals("DEMO2026", ignoreCase = true) } &&
+        (standingDemo || identities.any { it.equals("DEMO2026", ignoreCase = true) })
 }
 
 /** Clears cached pages: running fetches stop (they'd save again) and open pages read nothing, so they fetch. */

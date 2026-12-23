@@ -43,7 +43,7 @@
 
 use crate::error::{ErpError, ErpResult};
 use crate::parsers::mock_html::{
-    MAX_BODY_BYTES, MAX_ROWS, MockRow, PageBudget, mock_page_attr, mock_rows,
+    MAX_BODY_BYTES, MAX_ROWS, MockRow, PageBudget, has_mock_marker, mock_page_attr, mock_rows,
 };
 use crate::term::MAX_TERM_LABEL_CHARS;
 use crate::types::{ExamRegistrationData, ExamRegistrationRow, LabelValue};
@@ -68,7 +68,7 @@ pub fn parse_exam_registration(
     html: &str,
     fetched_at_unix: u64,
 ) -> ErpResult<ExamRegistrationData> {
-    if html.contains("MOCK FIXTURE") {
+    if has_mock_marker(html) {
         parse_mock_exam_registration(html, fetched_at_unix)
     } else {
         parse_real_exam_registration(html, fetched_at_unix)

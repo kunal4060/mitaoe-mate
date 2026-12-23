@@ -1,5 +1,23 @@
 # erp-client
 
+> **Status (23 Dec 2026) — read first; supersedes stale framing
+> below:**
+>
+> - **Captcha: manual only.** The student reads and types every
+>   captcha and taps sign-in themselves. The auto-solver is
+>   enabled in the flow but uncalibrated, so it declines on every
+>   challenge and never autofills the field — "pre-fill wiring"
+>   below means the hook exists, not that any answer is filled in.
+> - **Transport: wired locally, push pending, live sitting
+>   unproven.** The phone transport (`HttpURLConnection` by
+>   default; opt-in `HttpEngine`/Cronet on API 34+) is wired in
+>   the local tree, but that wiring is not pushed yet and has
+>   not been proven in a live sitting against the real ERP with
+>   a real login. Do not claim
+>   live login works until that sitting passes.
+> - **Payment: never.** No payment page is ever navigated, no
+>   Pay Now, fees read-only — in the app and MCP alike.
+
 MITAOE MasterSoft ERP transport client: the session dance
 `erp-proto` describes, performed over a transport seam. Written
 clean for MasterSoft (PLAN §2c); design in
@@ -28,7 +46,8 @@ clean for MasterSoft (PLAN §2c); design in
 
 Transports: reqwest (feature `reqwest`, rustls+ring+webpki
 roots, redirects never followed, streaming body caps) for
-desktop/MCP/tests; the phone brings OkHttp through FFI later;
+desktop/MCP/tests; the phone brings `HttpURLConnection` (default) /
+opt-in `HttpEngine`/Cronet (API 34+) through FFI;
 `mock::ScriptedTransport` (feature `test-util`) drives tests.
 Default features pull no HTTP stack.
 

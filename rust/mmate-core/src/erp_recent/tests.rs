@@ -413,3 +413,399 @@ fn more_url_spelling_variants_do_not_leave_an_innocent_twin() {
         assert!(stored.of("23bce1234").is_empty(), "{payment} vs {innocent}");
     }
 }
+
+#[test]
+fn a_visit_is_recorded_without_query_fragment_or_userinfo() {
+    // The menu data-url's query can carry session-encrypted material and
+    // erp_recent.json is plaintext: only scheme/host/path is recorded, the
+    // path (and a non-default port) preserved verbatim.
+    for (visited, stored) in [
+        (
+            "https://user:secret@erp.example.edu:8443/student/attendance/view?enc=SESSION#top",
+            "https://erp.example.edu:8443/student/attendance/view",
+        ),
+        (
+            "https://erp.example.edu/student/Attendance/View?enc=SESSION",
+            "https://erp.example.edu/student/Attendance/View",
+        ),
+        (
+            "//user:secret@erp.example.edu/fees/details?enc=SESSION#due",
+            "//erp.example.edu/fees/details",
+        ),
+        // Backslash spellings the browser reads as slashes, userinfo and all.
+        (
+            r"https:\\user:secret@erp.example.edu\attendance?enc=SESSION",
+            r"https:\\erp.example.edu\attendance",
+        ),
+        // A special scheme with no slashes still has an authority.
+        (
+            "https:user:secret@erp.example.edu/attendance?enc=SESSION",
+            "https:erp.example.edu/attendance",
+        ),
+        // A leading C0 control the URL parser strips must not hide the
+        // scheme (and with it the userinfo) from the stripper.
+        (
+            "\u{1}https://user:secret@erp.example.edu/attendance?enc=SESSION",
+            "https://erp.example.edu/attendance",
+        ),
+        // Relative/opaque urls keep their path; only query/fragment go, and
+        // an `@` in a path segment is not userinfo.
+        ("attendance/view?enc=SESSION#top", "attendance/view"),
+        (
+            "/student/@me/attendance?enc=SESSION",
+            "/student/@me/attendance",
+        ),
+        (
+            "https://erp.example.edu/student/@me?enc=SESSION",
+            "https://erp.example.edu/student/@me",
+        ),
+    ] {
+        let next =
+            StoredRecent::default().visited("23bce1234", titled(visited, "Attendance", "Academic"));
+        assert_eq!(next.pages.len(), 1, "{visited}");
+        assert_eq!(next.pages[0].url, stored, "{visited}");
+        assert!(!next.needs_purge(), "{visited}");
+    }
+    // A url that is nothing but query/fragment has no page to record.
+    for visited in ["?enc=SESSION", "#top", "  ?enc=SESSION  "] {
+        let next =
+            StoredRecent::default().visited("23bce1234", titled(visited, "Attendance", "Academic"));
+        assert!(next.pages.is_empty(), "{visited}");
+    }
+}
+
+#[test]
+fn stored_query_fragment_and_userinfo_are_sanitized_on_load() {
+    // Entries stored before the stripping: offered sanitized, the store
+    // flagged for its rewrite, and the cleaned form stable under it.
+    let stored = || -> StoredRecent {
+        serde_json::from_str(
+            r#"{"user":"23BCE1234","pages":[
+            {"url":"https://user:secret@erp.example.edu/attendance/view?enc=SESSION#top","title":"Attendance","section":"Academic"},
+            {"url":"fees/details?enc=SESSION","title":"Fees Details","section":"Academic"}
+        ]}"#,
+        )
+        .unwrap()
+    };
+    assert!(stored().needs_purge());
+    let urls: Vec<String> = stored()
+        .of("23bce1234")
+        .iter()
+        .map(|page| page.url.clone())
+        .collect();
+    assert_eq!(
+        urls,
+        ["https://erp.example.edu/attendance/view", "fees/details"]
+    );
+    let cleaned = stored().cleaned();
+    assert_eq!(cleaned.user, "23BCE1234");
+    assert!(!cleaned.needs_purge());
+    assert!(
+        cleaned
+            .pages
+            .iter()
+            .all(|page| !page.url.contains(['?', '#', '@'])),
+        "{cleaned:?}"
+    );
+}
+
+#[test]
+fn a_signed_out_read_rewrites_a_stored_query_sanitized() {
+    use std::fs;
+    let dir =
+        std::env::temp_dir().join(format!("mmate-core-recent-sanitize-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(FILE),
+        r#"{"user":"23BCE1234","pages":[{"url":"https://user:secret@erp.example.edu/attendance?enc=SESSION#top","title":"Attendance","section":"Academic"}]}"#,
+    )
+    .unwrap();
+
+    // Nobody signed in: nothing is offered, but the plaintext file no
+    // longer holds the query/userinfo, and the owner's page stays theirs.
+    let core = Core::for_test(&dir);
+    assert!(core.erp_recent("f".into()).is_empty());
+    let raw = fs::read_to_string(dir.join(FILE)).unwrap();
+    assert!(!raw.contains("SESSION") && !raw.contains("secret"), "{raw}");
+    let after: StoredRecent = serde_json::from_str(&raw).unwrap();
+    assert_eq!(after.user, "23BCE1234");
+    assert_eq!(after.pages.len(), 1);
+    assert_eq!(after.pages[0].url, "https://erp.example.edu/attendance");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn differing_queries_are_one_recent_page() {
+    // Dedupe keys on the stripped form: a stored list holding the same
+    // path under two session queries (and a userinfo spelling) is one
+    // entry, and revisiting it under a third query moves that entry
+    // first instead of adding a twin.
+    let stored = || StoredRecent {
+        user: "23BCE1234".into(),
+        pages: vec![
+            titled(
+                "https://erp.example.edu/attendance?enc=ONE",
+                "Attendance",
+                "Academic",
+            ),
+            titled("fees/details", "Fees Details", "Academic"),
+            titled(
+                "https://user:secret@erp.example.edu/attendance?enc=TWO#top",
+                "Attendance again",
+                "Academic",
+            ),
+        ],
+    };
+    assert!(stored().needs_purge());
+    let shown = stored().of("23bce1234");
+    let urls: Vec<&str> = shown.iter().map(|page| page.url.as_str()).collect();
+    assert_eq!(urls, ["https://erp.example.edu/attendance", "fees/details"]);
+
+    let next = stored().visited(
+        "23bce1234",
+        titled("fees/details?enc=THREE", "Fees Details", "Academic"),
+    );
+    let urls: Vec<&str> = next.pages.iter().map(|page| page.url.as_str()).collect();
+    assert_eq!(urls, ["fees/details", "https://erp.example.edu/attendance"]);
+    assert!(!next.needs_purge());
+}
+
+#[test]
+fn a_payment_token_in_the_query_still_refuses_and_purges() {
+    // Sanitizing must not launder a payment page into an innocent
+    // shortcut: detection judges the original url, so the pay token in
+    // the query refuses the visit, drops the stored entry, and a payment
+    // visit purges its path under every query variant.
+    let next = StoredRecent::default().visited(
+        "23bce1234",
+        titled(
+            "https://erp.example.edu/login?next=/applepay",
+            "Receipt",
+            "Academic",
+        ),
+    );
+    assert!(next.pages.is_empty());
+
+    let stored = StoredRecent {
+        user: "23BCE1234".into(),
+        pages: vec![
+            titled(
+                "https://erp.example.edu/login?next=/applepay",
+                "Receipt",
+                "Academic",
+            ),
+            titled("fees/details", "Fees Details", "Academic"),
+        ],
+    };
+    assert!(stored.needs_purge());
+    let urls: Vec<String> = stored
+        .of("23bce1234")
+        .iter()
+        .map(|page| page.url.clone())
+        .collect();
+    assert_eq!(urls, ["fees/details"]);
+
+    let stored = StoredRecent {
+        user: "23BCE1234".into(),
+        pages: vec![titled(
+            "https://erp.example.edu/opaque?enc=ONE",
+            "Fees Details",
+            "Academic",
+        )],
+    };
+    let next = stored.visited(
+        "23bce1234",
+        titled(
+            "https://erp.example.edu/opaque?enc=TWO",
+            "Online Payment",
+            "Academic",
+        ),
+    );
+    assert!(next.pages.is_empty());
+}
+
+/// A session-encrypted-looking path segment: long, mixed case, digits.
+const ENC_BLOB: &str = "Ab3dEf6hIjKlMnOpQrStUvWxYz012345";
+const ENC_BLOB_2: &str = "Zy9xWv8uTs7rQp6oNm5lKj4iHg3fEd2c";
+
+#[test]
+fn a_visit_is_recorded_without_the_encrypted_path_segment() {
+    // MasterSoft may carry the session-encrypted material as the first
+    // path segment (`/<enc>/my-time-table`): only label + safe route is
+    // stored, never the blob verbatim in the plaintext JSON.
+    for (visited, stored) in [
+        (
+            format!("https://mitaoe.mastersofterp.in/{ENC_BLOB}/my-time-table?enc=SESSION#top"),
+            "https://mitaoe.mastersofterp.in/my-time-table",
+        ),
+        (
+            format!("{ENC_BLOB}/student/attendance"),
+            "student/attendance",
+        ),
+        (
+            format!("/{ENC_BLOB}/student-complete-detail/"),
+            "/student-complete-detail/",
+        ),
+        // A matrix parameter is session material too; the route stays.
+        (
+            "https://erp.example.edu/attendance;jsessionid=ABC123DEF456".to_owned(),
+            "https://erp.example.edu/attendance",
+        ),
+        // Long route slugs are not token-shaped and stay verbatim.
+        (
+            "https://erp.example.edu/student-complete-detail".to_owned(),
+            "https://erp.example.edu/student-complete-detail",
+        ),
+        (
+            "https://erp.example.edu/student_complete_detail_2026".to_owned(),
+            "https://erp.example.edu/student_complete_detail_2026",
+        ),
+        (
+            "https://erp.example.edu/studentCompleteDetail".to_owned(),
+            "https://erp.example.edu/studentCompleteDetail",
+        ),
+    ] {
+        let next =
+            StoredRecent::default().visited("23bce1234", titled(&visited, "Page", "Academic"));
+        assert_eq!(next.pages.len(), 1, "{visited}");
+        assert_eq!(next.pages[0].url, stored, "{visited}");
+        assert!(!next.pages[0].url.contains(ENC_BLOB), "{visited}");
+        assert!(!next.needs_purge(), "{visited}");
+    }
+    // Nothing but enc material has no safe route to record.
+    for visited in [
+        format!("https://mitaoe.mastersofterp.in/{ENC_BLOB}"),
+        format!("https://mitaoe.mastersofterp.in/{ENC_BLOB}/"),
+        ENC_BLOB.to_owned(),
+    ] {
+        let next =
+            StoredRecent::default().visited("23bce1234", titled(&visited, "Page", "Academic"));
+        assert!(next.pages.is_empty(), "{visited}");
+    }
+    // The same route under a fresh session segment is the same recent
+    // page, not a twin: identity keys on the safe route.
+    let stored = StoredRecent::default().visited(
+        "23bce1234",
+        titled(
+            &format!("https://mitaoe.mastersofterp.in/{ENC_BLOB}/my-time-table"),
+            "Time Table",
+            "Academic",
+        ),
+    );
+    let next = stored.visited(
+        "23bce1234",
+        titled(
+            &format!("https://mitaoe.mastersofterp.in/{ENC_BLOB_2}/my-time-table"),
+            "Time Table",
+            "Academic",
+        ),
+    );
+    assert_eq!(next.pages.len(), 1);
+    assert_eq!(
+        next.pages[0].url,
+        "https://mitaoe.mastersofterp.in/my-time-table"
+    );
+}
+
+#[test]
+fn stored_encrypted_path_entries_are_dropped_on_load() {
+    // Migration: an entry stored before the stripping, blob and all, is
+    // dropped outright on load — not offered, not rewritten redacted —
+    // while a safe entry beside it stays.
+    let stored = || -> StoredRecent {
+        serde_json::from_str(&format!(
+            r#"{{"user":"23BCE1234","pages":[
+            {{"url":"https://mitaoe.mastersofterp.in/{ENC_BLOB}/my-time-table","title":"Time Table","section":"Academic"}},
+            {{"url":"https://erp.example.edu/attendance;jsessionid=ABC123DEF456","title":"Attendance","section":"Academic"}},
+            {{"url":"fees/details","title":"Fees Details","section":"Academic"}}
+        ]}}"#
+        ))
+        .unwrap()
+    };
+    assert!(stored().needs_purge());
+    let urls: Vec<String> = stored()
+        .of("23bce1234")
+        .iter()
+        .map(|page| page.url.clone())
+        .collect();
+    assert_eq!(urls, ["fees/details"]);
+    let cleaned = stored().cleaned();
+    assert!(!cleaned.needs_purge());
+    let raw = serde_json::to_string(&cleaned).unwrap();
+    assert!(
+        !raw.contains(ENC_BLOB) && !raw.contains("jsessionid"),
+        "{raw}"
+    );
+}
+
+#[test]
+fn a_signed_out_read_drops_a_stored_encrypted_path_entry() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("mmate-core-recent-enc-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(FILE),
+        format!(
+            r#"{{"user":"23BCE1234","pages":[{{"url":"https://mitaoe.mastersofterp.in/{ENC_BLOB}/my-time-table","title":"Time Table","section":"Academic"}},{{"url":"fees/details","title":"Fees Details","section":"Academic"}}]}}"#
+        ),
+    )
+    .unwrap();
+
+    // Nobody signed in: nothing is offered, but the plaintext file no
+    // longer holds the blob, and the owner's safe page stays theirs.
+    let core = Core::for_test(&dir);
+    assert!(core.erp_recent("f".into()).is_empty());
+    let raw = fs::read_to_string(dir.join(FILE)).unwrap();
+    assert!(!raw.contains(ENC_BLOB), "{raw}");
+    let after: StoredRecent = serde_json::from_str(&raw).unwrap();
+    assert_eq!(after.user, "23BCE1234");
+    assert_eq!(after.pages.len(), 1);
+    assert_eq!(after.pages[0].url, "fees/details");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_payment_page_behind_an_encrypted_segment_still_refuses_and_purges() {
+    // Stripping the enc segment must not launder a payment route, and a
+    // payment visit under a fresh session segment purges the stored
+    // safe-route twin under every title.
+    let next = StoredRecent::default().visited(
+        "23bce1234",
+        titled(
+            &format!("https://mitaoe.mastersofterp.in/{ENC_BLOB}/online-payment"),
+            "Receipt",
+            "Academic",
+        ),
+    );
+    assert!(next.pages.is_empty());
+
+    let next = StoredRecent::default().visited(
+        "23bce1234",
+        titled(
+            &format!("https://mitaoe.mastersofterp.in/{ENC_BLOB}/attendance"),
+            "Online Payment",
+            "Academic",
+        ),
+    );
+    assert!(next.pages.is_empty());
+
+    let stored = StoredRecent {
+        user: "23BCE1234".into(),
+        pages: vec![titled(
+            "https://mitaoe.mastersofterp.in/my-time-table",
+            "Time Table",
+            "Academic",
+        )],
+    };
+    let next = stored.visited(
+        "23bce1234",
+        titled(
+            &format!("https://mitaoe.mastersofterp.in/{ENC_BLOB_2}/my-time-table"),
+            "Online Payment",
+            "Academic",
+        ),
+    );
+    assert!(next.pages.is_empty());
+}

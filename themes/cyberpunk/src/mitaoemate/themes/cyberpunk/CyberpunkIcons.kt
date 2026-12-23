@@ -123,10 +123,88 @@ private val Inspector: ImageVector by lazy {
     hudIcon("Inspector", listOf(PANEL, "M6 15H9L11 10L13.5 17L15.5 13H18"), listOf(node(11f, 10f)))
 }
 
-private val CoursePage: ImageVector by lazy {
+private val CourseRegistered: ImageVector by lazy {
     hudIcon(
-        "CoursePage",
+        "CourseRegistered",
         listOf("M3 5H9.5L12 7L14.5 5H21V19H14.5L12 21L9.5 19H3Z", "M12 7V21", "M6 10H9", "M15 10H18"),
+    )
+}
+
+private val Dashboard: ImageVector by lazy {
+    hudIcon(
+        "Dashboard",
+        listOf("M3 11L12 3.5L21 11", "M5.5 9V20.5H18.5V9", "M10 20.5V14.5H14V20.5"),
+        listOf(node(12f, 11f)),
+    )
+}
+
+private val Assignments: ImageVector by lazy {
+    hudIcon(
+        "Assignments",
+        listOf(PANEL, "M8.5 8L10 9.5L13 6.5", "M15 8.5H18", "M8.5 13L10 14.5L13 11.5", "M15 13.5H18", "M8 18H16"),
+    )
+}
+
+private val ExamRegistration: ImageVector by lazy {
+    hudIcon(
+        "ExamRegistration",
+        listOf("M5 3H14L19 8V21H5Z", "M14 3V8H19", "M8.5 14.5L11 17L15.5 11.5"),
+        listOf(node(16.5f, 18f)),
+    )
+}
+
+private val AdmitCard: ImageVector by lazy {
+    hudIcon(
+        "AdmitCard",
+        listOf("M3 6L5 4H19L21 6V18L19 20H5L3 18Z", "M9 9.5L10.5 11L9 12.5L7.5 11Z", "M13.5 9.5H18", "M13.5 13H16.5", "M6 17H18"),
+        listOf(node(8f, 16.5f)),
+    )
+}
+
+private val Placement: ImageVector by lazy {
+    hudIcon(
+        "Placement",
+        listOf("M9 7V5L10.5 3.5H13.5L15 5V7", "M3 8.5L5 7H19L21 8.5V19L19.5 20.5H4.5L3 19Z", "M3 13H9.5", "M14.5 13H21"),
+        listOf(node(12f, 13f)),
+    )
+}
+
+private val Write: ImageVector by lazy {
+    hudIcon(
+        "Write",
+        listOf("M4 20L5.5 14.5L16 4L20 8L9.5 18.5Z", "M13.5 6.5L17.5 10.5", "M4 22.5H14"),
+        listOf(node(18.5f, 18.5f)),
+    )
+}
+
+private val Mentor: ImageVector by lazy {
+    hudIcon(
+        "Mentor",
+        listOf("M8 4H12L14 6V10L12 12H8L6 10V6Z", "M3 21V17.5L6 14.5H14L17 17.5V21", "M18.5 3.5L20 6L22.5 7.5L20 9L18.5 11.5L17 9L14.5 7.5L17 6Z"),
+    )
+}
+
+private val Grievance: ImageVector by lazy {
+    hudIcon(
+        "Grievance",
+        listOf("M6 21.5V3.5", "M6 5H19L15.5 9L19 13H6"),
+        listOf(node(6f, 3.5f)),
+    )
+}
+
+private val Feedback: ImageVector by lazy {
+    hudIcon(
+        "Feedback",
+        listOf("M4 4H18L21 7V15L18 18H10L5 21.5V18H4Z", "M8 9H16", "M8 13H13"),
+        listOf(node(16.5f, 13f)),
+    )
+}
+
+private val StudentDetail: ImageVector by lazy {
+    hudIcon(
+        "StudentDetail",
+        listOf(PANEL, "M9 8L10.5 9.5L9 11L7.5 9.5Z", "M13.5 8.5H18", "M13.5 12H18", "M7 16.5H17"),
+        listOf(node(9f, 15f)),
     )
 }
 
@@ -147,7 +225,17 @@ internal object CyberpunkIcons {
         "docs" -> Docs
         "profile" -> Profile
         "erp", "erp" -> Portal
-        "coursepage" -> CoursePage
+        "course-registered" -> CourseRegistered
+        "dashboard" -> Dashboard
+        "assignments" -> Assignments
+        "exam-registration" -> ExamRegistration
+        "admit-card" -> AdmitCard
+        "placement" -> Placement
+        "write" -> Write
+        "mentor" -> Mentor
+        "grievance" -> Grievance
+        "feedback" -> Feedback
+        "student-detail" -> StudentDetail
         "inspector" -> Inspector
         else -> null
     }

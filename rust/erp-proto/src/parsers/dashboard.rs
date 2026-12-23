@@ -22,8 +22,8 @@ use crate::error::{ErpError, ErpResult};
 use crate::parsers::exam_schedule::parse_exam_rows;
 use crate::parsers::holidays::parse_holiday_rows;
 use crate::parsers::mock_html::{
-    MAX_BODY_BYTES, PageBudget, mock_page_f32, mock_page_u32, mock_rows, parse_fields,
-    parse_slot_range, short,
+    MAX_BODY_BYTES, PageBudget, has_mock_marker, mock_page_f32, mock_page_u32, mock_rows,
+    parse_fields, parse_slot_range, short,
 };
 use crate::parsers::notices::parse_notice_rows;
 use crate::parsers::placement::parse_placement_rows;
@@ -49,7 +49,7 @@ fn checked_percent(value: Option<f32>, field: &str) -> ErpResult<Option<f32>> {
 }
 
 pub fn parse_dashboard(html: &str, fetched_at_unix: u64) -> ErpResult<DashboardData> {
-    if html.contains("MOCK FIXTURE") {
+    if has_mock_marker(html) {
         parse_dashboard_mock(html, fetched_at_unix)
     } else {
         parse_dashboard_real(html, fetched_at_unix)

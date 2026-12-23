@@ -16,25 +16,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
-import mitaoemate.data.AppStore
-import mitaoemate.data.demo
-import mitaoemate.data.username
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Space
 
 /**
  * Mock-honesty label (docs/PLAN.md section 3c: demo mode is labelled on every screen).
- * Shown only for the demo account, whose pages are the fictional sample bundle, so a
- * real ERP account is never mislabelled once sync lands. Features cannot depend on
- * each other, so each feature carries its own copy of this label.
+ * Unconditional: the caller gates it on [ProfileScreen]'s `isDemo` flag (from
+ * `profileDataSource`), so a real ERP account never renders it — not even on
+ * a stale Demo standing — and the fictional bundle is labelled even when
+ * DEMO2026 is named before its standing flips to Demo. Data source and label
+ * share that one judgement; re-judging the account here (standing or username
+ * alone, without the shell's LocalUser slice) mislabelled exactly the
+ * stale-standing real account. Features cannot depend on each other, so
+ * each feature carries its own copy of this label.
  */
 @Composable
 internal fun DemoDataLabel(modifier: Modifier = Modifier) {
-    // By identity too, not standing alone: DEMO2026 can be named before its
-    // standing flips to Demo (sign-in transition), and that window must not
-    // present the fictional bundle unlabelled as if it were ERP data.
-    val account = AppStore.view.account
-    if (!account.demo && !account.username?.trim().equals("DEMO2026", ignoreCase = true)) return
     val tone = AppTheme.tones.warning
     Row(
         modifier.fillMaxWidth().background(tone.subtle, MaterialTheme.shapes.medium)

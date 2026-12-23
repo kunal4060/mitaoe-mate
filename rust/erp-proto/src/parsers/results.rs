@@ -45,7 +45,7 @@
 
 use crate::error::{ErpError, ErpResult};
 use crate::parsers::mock_html::{
-    MAX_BODY_BYTES, MAX_ROWS, PageBudget, mock_page_attr, mock_page_f32, mock_rows,
+    MAX_BODY_BYTES, MAX_ROWS, PageBudget, has_mock_marker, mock_page_attr, mock_page_f32, mock_rows,
 };
 use crate::term::MAX_TERM_LABEL_CHARS;
 use crate::types::{ResultCourse, ResultData, ResultSummary};
@@ -87,7 +87,7 @@ pub fn parse_results(html: &str, fetched_at_unix: u64) -> ErpResult<ResultData> 
     // Fixtures only: the explicit mock marker selects the mock format.
     // A real ERP body never carries it and goes through the
     // exact-header table extraction below.
-    if html.contains("MOCK FIXTURE") {
+    if has_mock_marker(html) {
         return parse_mock(html, fetched_at_unix);
     }
     parse_real_table(html, fetched_at_unix)

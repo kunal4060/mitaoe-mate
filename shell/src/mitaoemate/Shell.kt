@@ -63,6 +63,7 @@ import mitaoemate.ui.LocalNav
 import mitaoemate.ui.LocalOpenDetail
 import mitaoemate.ui.LocalRoute
 import mitaoemate.ui.LocalTabReselect
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.logKey
 import mitaoemate.ui.MORE
 import mitaoemate.ui.Nav
@@ -517,6 +518,10 @@ fun Shell(nav: Nav) {
 
 @Composable
 private fun Entry(route: Route, tabStates: SaveableStateHolder) {
+    // The route gate judges the same identities as More's tile: the account
+    // slice plus LocalUser, so a restored ERP route is refused for the demo
+    // and admitted for a real student either slice already names.
+    val localUser = LocalUser.current
     when (route) {
         Route.Tabs -> TabsScreen()
         Route.ThemeStudio -> ThemeStudioScreen()
@@ -524,7 +529,7 @@ private fun Entry(route: Route, tabStates: SaveableStateHolder) {
         is Route.FlowLog -> FlowScreen(route.flow)
         is Route.Detail -> {
             val owner = featureById(route.feature)
-            if (owner == null || !available(owner)) return Page(route.title, "detail") { ComingSoon(route.feature) }
+            if (owner == null || !available(owner, localUser)) return Page(route.title, "detail") { ComingSoon(route.feature) }
             val detail = owner.detail ?: return Page(route.title, "detail") { ComingSoon(route.feature) }
             val nav = LocalNav.current
             val openDetail = remember(route.feature, nav) { DetailOpener(route.feature) { feature, item, title -> nav.push(Route.Detail(feature, item, title)) } }
@@ -574,7 +579,7 @@ private fun Entry(route: Route, tabStates: SaveableStateHolder) {
             else -> {
                 // Title is not the raw id: a stale/forged route id must not be shown to
                 // the student (ComingSoon's own rule); the tag stays the id for tests.
-                val f = featureById(route.id)?.takeIf { available(it) } ?: return Page("This screen", route.id) { ComingSoon(route.id) }
+                val f = featureById(route.id)?.takeIf { available(it, localUser) } ?: return Page("This screen", route.id) { ComingSoon(route.id) }
                 if (f.fullScreen) return Box(Modifier.fillMaxSize().testTag("screen.${f.id}")) { f.content() }
                 val nav = LocalNav.current
                 val openDetail = remember(f.id, nav) { DetailOpener(f.id) { feature, item, title -> nav.push(Route.Detail(feature, item, title)) } }

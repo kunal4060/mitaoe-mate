@@ -9,7 +9,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import mitaoemate.data.Downloads
 
-internal actual const val DOWNLOAD_DEFAULT_LABEL: String = Downloads.DEFAULT_LABEL
+// A getter, not a const (as on iOS): the default folder is API-aware —
+// Downloads/mitaoemate on API 29+, the app's own App Downloads/mitaoemate on
+// API 28, where no storage permission is declared — so a compile-time label
+// named the wrong folder on API 28. defaultLabel(), not label(): label()
+// names the student's chosen folder when one is set, and this row offers
+// switching back to the default.
+internal actual val DOWNLOAD_DEFAULT_LABEL: String get() = Downloads.defaultLabel()
 
 internal actual const val DOWNLOAD_FOLDER_CHOOSABLE: Boolean = true
 
@@ -67,7 +73,7 @@ internal actual fun dismissDownloadFolderPrompt() {
     // accidental outside-tap/back-press (or cancelling the system picker, which
     // routes here) silently made the choice the prompt exists to ask about, and it
     // was never asked again. Leaving the prompt pending keeps the dialog up until
-    // the student explicitly picks a folder or "Use Downloads/mitaoemate"; a core
+    // the student explicitly picks a folder or the default; a core
     // API to abort the waiting save would let dismissal cancel instead.
 }
 

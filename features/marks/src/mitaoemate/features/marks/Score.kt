@@ -30,17 +30,26 @@ internal fun Float.percentLabel(): String = toDouble().percentLabel()
  * ([MarksCourseRecord.obtainedTotal],
  * [MarksCourseRecord.percentOfDeclaredMax]) — nothing here
  * recomputes them. The only derived number is a component's own
- * obtained/max percentage. There is no weightage, no course total
- * out of 100 and no SGPA to derive.
+ * obtained/max percentage; the one fallback is the tab's printed
+ * obtained figure, shown figure-only while no components are
+ * joined ([MarksCourseRecord.obtainedFallback]). There is no
+ * weightage, no course total out of 100 and no SGPA to derive.
  */
 
 /** A component's usable maximum; null when unprinted or corrupt. */
 internal val MarksComponentRecord.validMax: Float?
     get() = max?.takeIf { it.isFinite() && it > 0f }
 
-/** This component's obtained as a share of its printed max. */
+/**
+ * This component's obtained as a share of its printed max. An
+ * undeclared component has no percent even if the record somehow
+ * carries obtained/max figures for it: those figures are not a
+ * declared result, so no chip, bar or TalkBack percent may be
+ * derived from them (its label stays "Not declared").
+ */
 internal val MarksComponentRecord.percent: Double?
     get() {
+        if (!isDeclared) return null
         val got = obtained?.takeIf { it.isFinite() && it >= 0f } ?: return null
         val cap = validMax ?: return null
         return (got.toDouble() / cap.toDouble() * 100.0).takeIf { it.isFinite() }
@@ -50,9 +59,39 @@ internal val MarksComponentRecord.percent: Double?
 internal val MarksComponentRecord.displayBand: ScoreBand
     get() = if (!isDeclared) ScoreBand.NOT_POSTED else bandOf(percent)
 
-/** Band from the bridge's percent of declared max. */
+/**
+ * The tab's printed obtained figure, as a fallback only: it is
+ * shown when the detail popup has not been joined yet (no
+ * components) and the bridge therefore resolved no obtained total
+ * over declared components. Without components there is no printed
+ * maximum behind the figure, so it renders figure-only — no
+ * percent and no max are invented for it. Once components exist,
+ * the declared rows and their total are the whole story and the
+ * printed figure is not shown alongside them.
+ */
+internal val MarksCourseRecord.obtainedFallback: Float?
+    get() = if (components.isEmpty() && obtainedTotal == null) {
+        obtained?.takeIf { it.isFinite() }
+    } else {
+        null
+    }
+
+/** The course figure the card prints: bridge total, else the fallback. */
+internal val MarksCourseRecord.displayObtained: Float?
+    get() = obtainedTotal ?: obtainedFallback
+
+/**
+ * The percent the card may print beside [displayObtained]. Withheld
+ * for the printed-figure fallback even if the record carries a
+ * percent of declared max: with no components joined, that percent
+ * has no declared maximum to be a percent of.
+ */
+internal val MarksCourseRecord.displayPercent: Float?
+    get() = if (obtainedFallback != null) null else percentOfDeclaredMax
+
+/** Band from the percent the card may print; none for the fallback. */
 internal val MarksCourseRecord.displayBand: ScoreBand
-    get() = bandOf(percentOfDeclaredMax?.toDouble())
+    get() = bandOf(displayPercent?.toDouble())
 
 internal val MarksComponentRecord.scoreLabel: String
     get() = when {

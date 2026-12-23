@@ -5,10 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -18,6 +15,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
+import mitaoemate.ui.AppDialog
+import mitaoemate.ui.Button
 import mitaoemate.ui.Space
 
 /**
@@ -136,7 +135,7 @@ const val IMPROVEMENT_EXAM_TITLE = "Improvement Exam Registration"
 const val IMPROVEMENT_EXAM_DEMO_NOTE =
     "Not available in demo — this submits to your real ERP account."
 const val IMPROVEMENT_EXAM_NOT_WIRED_NOTE =
-    "ERP sync isn't wired yet, so registration can't be submitted from the app yet."
+    "Registration can't be submitted from the app yet."
 const val IMPROVEMENT_EXAM_PAYMENT_NOTE =
     "If the ERP asks for exam fees, the app stops there — payment is completed on the ERP portal, never in the app."
 
@@ -167,9 +166,11 @@ fun ImprovementExamEntry(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        // Design Button (theme-pack rendered), not raw Material:
+        // a null onPress is its disabled state, so the demo /
+        // no-gateway gate disables exactly as before.
         Button(
-            onClick = onOpen,
-            enabled = reason == null,
+            onPress = if (reason == null) onOpen else null,
             modifier = Modifier.testTag("exams.improvement_open"),
         ) {
             Text(IMPROVEMENT_EXAM_TITLE)
@@ -198,69 +199,60 @@ fun ImprovementExamConfirmDialog(
     // confirmation (or a reset after the one submit) starts unlatched;
     // the Rust single-use token remains the hard guard.
     var confirmClicked by remember(summary, alreadySubmitted) { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = { if (!submitting) onDismiss() },
-        title = { Text("Confirm $IMPROVEMENT_EXAM_TITLE") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
-                summary.lines.forEach { line ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Space.md),
-                    ) {
-                        // Weighted both sides: a long served label or
-                        // chosen course name wraps in its own half
-                        // instead of squeezing the other to nothing.
-                        Text(
-                            line.fieldLabel.trim().ifEmpty { "Field" },
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            line.chosen.joinToString(", ").ifEmpty { "—" },
-                            style = MaterialTheme.typography.bodyMedium,
-                            textAlign = TextAlign.End,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+    // Design AppDialog (theme-pack surface/buttons), not raw
+    // Material AlertDialog: dismissEnabled locks every exit
+    // (Cancel, scrim, back) while submitting, and confirmEnabled
+    // carries the one-confirmation latch + gate unchanged.
+    AppDialog(
+        onDismiss = { if (!submitting) onDismiss() },
+        title = "Confirm $IMPROVEMENT_EXAM_TITLE",
+        // A blank served label must not leave an unlabelled
+        // submit button on a real ERP write.
+        confirm = summary.submitLabel.trim().ifEmpty { "Confirm registration" },
+        onConfirm = {
+            if (!confirmClicked) {
+                confirmClicked = true
+                onConfirm()
+            }
+        },
+        confirmEnabled = !confirmClicked && ImprovementExamGate.canSubmit(
+            summaryShown = true,
+            submitting = submitting,
+            alreadySubmitted = alreadySubmitted,
+        ),
+        dismissEnabled = !submitting,
+        confirmTag = "exams.improvement_confirm",
+        dismissTag = "exams.improvement_cancel",
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(Space.sm)) {
+            summary.lines.forEach { line ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Space.md),
+                ) {
+                    // Weighted both sides: a long served label or
+                    // chosen course name wraps in its own half
+                    // instead of squeezing the other to nothing.
+                    Text(
+                        line.fieldLabel.trim().ifEmpty { "Field" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        line.chosen.joinToString(", ").ifEmpty { "—" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-                Text(
-                    IMPROVEMENT_EXAM_PAYMENT_NOTE,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (!confirmClicked) {
-                        confirmClicked = true
-                        onConfirm()
-                    }
-                },
-                enabled = !confirmClicked && ImprovementExamGate.canSubmit(
-                    summaryShown = true,
-                    submitting = submitting,
-                    alreadySubmitted = alreadySubmitted,
-                ),
-                modifier = Modifier.testTag("exams.improvement_confirm"),
-            ) {
-                // A blank served label must not leave an unlabelled
-                // submit button on a real ERP write.
-                Text(summary.submitLabel.trim().ifEmpty { "Confirm registration" })
-            }
-        },
-        dismissButton = {
-            OutlinedButton(
-                onClick = onDismiss,
-                enabled = !submitting,
-                modifier = Modifier.testTag("exams.improvement_cancel"),
-            ) {
-                Text("Cancel")
-            }
-        },
-    )
+            Text(
+                IMPROVEMENT_EXAM_PAYMENT_NOTE,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 /** Student-facing line for a terminal outcome. */

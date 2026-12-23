@@ -35,8 +35,14 @@ settings:
     versionName: "0.1.0"
     namespace: mitaoemate
     minSdk: 28
-    # Compose 1.13 needs Android 37.1 to compile against.
+    # Pinned explicitly: the toolchain otherwise defaults targetSdk from
+    # compileSdk, so a compileSdk/toolchain bump would silently change the
+    # runtime behaviour level the app opts into. 37 is what APK #78 shipped.
+    targetSdk: 37
+    # Compose 1.13 needs Android 37.1 to compile against. apiLevel stated
+    # explicitly too, so the pin does not rely on the toolchain default (37).
     compileSdk:
+      apiLevel: 37
       minorApiLevel: 1
     # armeabi-v7a: phones on 32-bit Android (mise run rust-android builds both).
     abiFilters: [arm64-v8a, armeabi-v7a]
@@ -45,10 +51,9 @@ settings:
         - META-INF/*.version
         - kotlin/**
         - DebugProbesKt.bin
-        # Licence texts and build metadata nothing reads at run time.
-        - META-INF/**/LICENSE.txt
-        - META-INF/AL2.0
-        - META-INF/LGPL2.1
+        # Build metadata nothing reads at run time. Licence texts
+        # (META-INF/**/LICENSE.txt, AL2.0, LGPL2.1) are deliberately NOT
+        # excluded: Apache-2.0 attribution / PLAN F17 requires them in the APK.
         - META-INF/*.textproto
         - META-INF/kotlin-project-structure-metadata.json
         - "*.proto"

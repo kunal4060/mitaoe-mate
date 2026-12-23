@@ -1,14 +1,33 @@
 # ERP data layer — MITAOE Mate
 
+> **Current truth (23 Dec 2026) — read this banner first; the 21 Dec
+> recon status below is dated history where it conflicts.** Real-structure
+> analysis (22 Dec) superseded the recon-only picture: menu 20+5 (+3
+> singles, 3 payment labels excluded-only), Student Complete Detail
+> **11 tabs**, registry **22 active pages** (`marks_details` /
+> `disciplinary` / `revaluation_details` disabled — no real page;
+> `hostel_fees` disabled, no verified non-payment source). Parsers are
+> written against that real structure, not mock-only guesses.
+> `REAL_ERP_LOGIN_ENABLED = true` with **manual captcha only**; real ERP
+> wiring is done (fetch / sweep / term discovery / owner stamp) and the
+> 11 implemented pages have bridge converters/accessors/watch rows
+> (post-wiring, local tree not pushed — no CI-green/APK claimed for it;
+> latest evidenced CI: App Build #78 FAILED, Rust Check #42 GREEN).
+> Demo stays separate and labelled; **payment never, fees read-only**;
+> auto-captcha is uncalibrated/off. Live-session sitting verification
+> (student-present, manual captcha) is still owed — wiring done is not
+> a live-session proof. Upstream inspiration is **Vitap Mate** by
+> itsAster0 (itsAster0/vitap-mate), not MITAOE Mate.
+
 How MITAOE Mate gets a student's own data out of the MasterSoft ERP
-(`mitaoe.mastersofterp.in`) and into the app: same technique as MITAOE Mate
+(`mitaoe.mastersofterp.in`) and into the app: same technique as Vitap Mate
 (authenticated session + page parsing, sans-I/O proto crate, `PageSpec`
 registry, cache-first offline, background sync + change inbox), own
-branding, MIT licence credit retained. Kunal's order: **all** ERP data
+branding, MIT licence credit to Vitap Mate in README (LICENSE holder pending verification). Kunal's order: **all** ERP data
 into the app — every menu item, dashboard widget and tab below has a page
 or an explicit write-action note — **except payment** (below).
 
-**No payment in app (decision: Kunal, 21 Dec 2026 — like MITAOE Mate,
+**No payment in app (decision: Kunal, 21 Dec 2026 — like Vitap Mate,
 which does not do payments; PLAN §4d).** Do not copy/build the payment
 part: no Online Payment / Online Payment Hostel flows, no HDFC gateway,
 no Pay Now / pay button, no payment WebView, in app or MCP. Fees
@@ -17,7 +36,7 @@ printed on read-only fee pages). The ERP payment pages exist (recon
 fact) but are **OUT OF SCOPE — not parsed, not navigated to**: no page
 spec resolves, fetches or captures them.
 
-**Status (21 Dec 2026): ERP recon DONE.** Read-only recon with the
+**Status (21 Dec 2026, dated history — see banner above): ERP recon DONE.** Read-only recon with the
 student's own login (performed outside this repo) verified the ERP's
 structure: menu, dashboard widgets, Student Complete Detail tabs and the
 columns in `rust/erp-proto/src/types.rs`. No credentials and no real
@@ -101,7 +120,7 @@ the tab's fields rather than fetching them.
 
 MasterSoft URLs carry **session-encrypted path segments**: there is no
 fixed URL per page, and a path from one session is meaningless in the
-next. Navigation is by visible label, like MITAOE Mate's page specs, never
+next. Navigation is by visible label, like Vitap Mate's page specs, never
 by guessed URL:
 
 1. After login, the session layer reads the ERP menu and builds a
@@ -302,7 +321,7 @@ read page, none runs in background sync, and each future action spec
 needs explicit user confirmation on the exact payload before sending
 (same rule as mail/PRs). The read sides above exist so the app can show
 status before/after. **Payment is not a write action here at all**: no
-payment in app or MCP (Kunal, 21 Dec 2026, like MITAOE Mate; PLAN §4d) —
+payment in app or MCP (Kunal, 21 Dec 2026, like Vitap Mate; PLAN §4d) —
 no gateway hand-off, no pay button, no payment WebView; the Online
 Payment pages are not parsed, captured or navigated to, and fees are
 read-only display.

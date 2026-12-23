@@ -16,24 +16,24 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
-import mitaoemate.data.AppStore
-import mitaoemate.data.demo
-import mitaoemate.data.username
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Space
 
 /**
  * Mock-honesty label (docs/PLAN.md section 3c: demo mode is labelled on every screen).
- * Shown only for the demo account, whose pages are the fictional sample bundle, so a
- * real ERP account is never mislabelled once sync lands. Features cannot depend on
- * each other, so each feature carries its own copy of this label.
+ * The caller decides: [TimetableScreen]'s `demo` flag and the class
+ * sheet's gate are both the identity-first judgement from
+ * `timetableDataSource` (the canonical AccountIdentity rule — DEMO2026
+ * is demo whatever the standing, a real identity in either slice
+ * (account username or shell LocalUser) is never demo on a stale
+ * Demo standing, and standing decides only when nobody is named),
+ * so this label carries no second gate of its own — a
+ * standing-or-identity check here would label a real account's classes
+ * fictional on stale standing. Features cannot depend on each other,
+ * so each feature carries its own copy of this label.
  */
 @Composable
 internal fun DemoDataLabel(modifier: Modifier = Modifier) {
-    val account = AppStore.view.account
-    // Standing or identity: DEMO2026 named before its standing flips
-    // is still fictional data and must be labelled as such.
-    if (!account.demo && !account.username?.trim().equals("DEMO2026", ignoreCase = true)) return
     val tone = AppTheme.tones.warning
     Row(
         modifier.fillMaxWidth().background(tone.subtle, MaterialTheme.shapes.medium)
@@ -44,9 +44,8 @@ internal fun DemoDataLabel(modifier: Modifier = Modifier) {
         Icon(Lucide.Info, null, Modifier.size(18.dp), tint = tone.onSubtle)
         Text(
             "Demo data — not your ERP data. These classes are fictional.",
-            // Weighted so the long label wraps in the space left by the
-            // icon instead of measuring at full row width and clipping
-            // its ending (the "fictional" part) off the card.
+            // Weighted so the label uniformly fills the width left
+            // by the icon, matching the other DemoDataLabel copies.
             modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             color = tone.onSubtle,

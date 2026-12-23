@@ -86,7 +86,8 @@ impl fmt::Display for TransportError {
 impl std::error::Error for TransportError {}
 
 /// One HTTP hop. Implementations: [`crate::ReqwestTransport`]
-/// (feature `reqwest`), the phone's OkHttp bridge (future FFI), and
+/// (feature `reqwest`), the phone's `HttpURLConnection` (default) /
+/// opt-in `HttpEngine`/Cronet (API 34+) bridge through FFI, and
 /// [`crate::mock::ScriptedTransport`] in tests (feature
 /// `test-util`).
 ///

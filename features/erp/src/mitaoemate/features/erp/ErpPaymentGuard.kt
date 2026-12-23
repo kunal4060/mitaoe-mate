@@ -21,8 +21,13 @@ import mitaoemate.platform.isSafeExternalUrl
 internal const val ERP_PAYMENT_NOTICE =
     "Online payment isn't available in MITAOE Mate, so that page was stopped. Fees here are read-only."
 
-/** ERP menu labels that must never be listed, opened or recorded. Keep in sync with pagespec. */
-internal val ERP_EXCLUDED_MENU_LABELS = listOf("Online Payment", "Online Payment Hostel")
+/**
+ * ERP menu labels that must never be listed, opened or recorded. Keep in sync with pagespec.
+ * "Apply for Exam Fees" is the exam-fee payment/submit route under a non-payment name:
+ * fees stay read-only, so applying for (and paying) them never opens here either.
+ */
+internal val ERP_EXCLUDED_MENU_LABELS =
+    listOf("Online Payment", "Online Payment Hostel", "Apply for Exam Fees")
 
 /**
  * Labels compared the way Rust's `is_excluded_menu_label` compares them: ASCII alphanumerics
@@ -333,20 +338,70 @@ private val PAY_ACTION_NORMALIZED = EXCLUDED_NORMALIZED + setOf(
     "easebuzz",
     "cashfree",
     "juspay",
+    // The exam-fee application, however it is printed (the needle check in
+    // isBlockedErpTitle catches it with words around it too).
+    "applyforexamfee",
+    "applyexamfee",
+    "applyexamfees",
+    "examfee",
+    "examfees",
+    "examinationfee",
+    "examinationfees",
+    "applyforexaminationfee",
+    "applyforexaminationfees",
+    // The reversed flat spellings of the same application.
+    "feeexam",
+    "feesexam",
+    "feeexamination",
+    "feesexamination",
 )
 
+/**
+ * True when a normalised label/route carries the exam-fee needle ("examfee" inside
+ * "applyforexamfees", "examinationfee" inside "applyforexaminationfees"), mirroring
+ * Rust's pagespec needle. "Exam Feedback" is not an exam fee — its normalised form
+ * starts with the same letters — so the feedback spelling is removed first; a label
+ * naming both ("Exam Feedback and Exam Fees") still carries the needle afterwards.
+ */
+private fun containsExamFeeNeedle(normalized: String): Boolean {
+    val withoutFeedback = normalized
+        .replace("examinationfeedback", "")
+        .replace("examfeedback", "")
+    // Forward and reversed flat spellings ("examfee", "feesexamination");
+    // the feedback removal above keeps "feeexamfeedback" (fees beside exam
+    // feedback) out of the reversed needles.
+    return "examfee" in withoutFeedback || "examinationfee" in withoutFeedback ||
+        "feeexam" in withoutFeedback || "feesexam" in withoutFeedback ||
+        "feeexamination" in withoutFeedback || "feesexamination" in withoutFeedback
+}
+
+/**
+ * True when [words] name an exam fee with the words apart or reversed ("Fees for
+ * Exam", "Apply Exam Fee"), which the flat needle cannot see. "Fees Details" and
+ * "Exam Feedback" each carry only one side of the pair and stay listed.
+ */
+private fun isExamFeeWords(words: List<String>): Boolean =
+    words.any { it == "exam" || it == "examination" } &&
+        words.any { it == "fee" || it == "fees" }
+
 /** True when [title] is one of the excluded ERP payment menu items, however the portal prints it. */
-internal fun isExcludedErpLabel(title: String): Boolean =
-    normalizeErpLabel(title).let { it.isNotEmpty() && it in EXCLUDED_NORMALIZED }
+internal fun isExcludedErpLabel(title: String): Boolean {
+    val normalized = normalizeErpLabel(title)
+    return normalized.isNotEmpty() &&
+        (normalized in EXCLUDED_NORMALIZED || containsExamFeeNeedle(normalized) ||
+            isExamFeeWords(titleWords(title)))
+}
 
 /**
  * True when [title] names a payment page or pay action and must never be opened or recorded.
  * The exact-label set alone is not enough: "Proceed to Pay Fees", "Pay Fees Now" and
  * "PayHostel" are the same route with words added, so a standalone (or camel-case) "pay"
  * word blocks too. "Payroll"/"Fees Payable" stay listed — they are information, not an action:
- * the "pay" in "payable" is not the verb, so a label ending exactly in "...payable" after a
- * fee/bill/hostel/online prefix is not caught by that prefix ("feespay" itself, and
- * "feespaynow", still are).
+ * the "pay" in "payable" is not the verb, so "...payable" after a
+ * fee/bill/hostel/online prefix, with only a benign amount/details suffix
+ * ("Fees Payable Details", "Bill Payable Amount"), is not caught by that
+ * prefix ("feespay" itself, and "feespayablenow", still are). The exam-fee application ("Apply for Exam Fees" and its
+ * variants) blocks the same way, by needle and by word pair; "Exam Feedback" does not.
  */
 internal fun isBlockedErpTitle(title: String): Boolean {
     val normalized = normalizeErpLabel(title)
@@ -354,9 +409,9 @@ internal fun isBlockedErpTitle(title: String): Boolean {
     // "checkout" anywhere, like "payment": this ERP has no library module for
     // it to mean instead, and "feecheckout" has no word boundary to split on.
     if (normalized in PAY_ACTION_NORMALIZED || "payment" in normalized || "checkout" in normalized) return true
+    if (containsExamFeeNeedle(normalized)) return true
     if (PAY_ACTION_PREFIXES.any { prefix ->
-            normalized.startsWith(prefix) &&
-                !(prefix in PAYABLE_PREFIXES && normalized.removePrefix(prefix) == "able")
+            normalized.startsWith(prefix) && !isPayableExemption(normalized, prefix)
         }
     ) return true
     // Flat compounds with a word glued in front ("upipay", "hostelfeepay",
@@ -378,7 +433,11 @@ internal fun isBlockedErpTitle(title: String): Boolean {
     val words = titleWords(title)
     if (words.any { it in PAY_ACTION_WORDS }) return true
     // "Paying Fees" is the action; "Paying Guest" (hostel information) is not.
-    return words.zipWithNext().any { (first, second) -> first == "paying" && (second == "fee" || second == "fees") }
+    if (words.zipWithNext().any { (first, second) -> first == "paying" && (second == "fee" || second == "fees") }) {
+        return true
+    }
+    // The exam fee with its words apart or reversed ("Fees for Exam").
+    return isExamFeeWords(words)
 }
 
 /** Pay-action tokens that block anywhere in a flat compound, not only at its start. */
@@ -390,10 +449,32 @@ private val PAY_ACTION_TOKENS = listOf(
 
 /**
  * Prefixes whose "pay" can be the start of the adjective "payable" ("Fees Payable",
- * "Bill Payable"): an amount-due heading, read-only information. Only the exact
- * "...payable" ending is exempt from the prefix rule — any other suffix still blocks.
+ * "Bill Payable"): an amount-due heading, read-only information. The exemption
+ * is not exact-ending only — "Fees Payable Details" and "Bill Payable Amount"
+ * are the same heading with its noun attached — but only a benign
+ * amount/details suffix is exempt: "Fees Payable Now" is the pay action and
+ * still blocks, as do the payment/checkout needles anywhere in the label.
  */
 private val PAYABLE_PREFIXES = setOf("feepay", "feespay", "onlinepay", "hostelpay", "billpay")
+
+/** Benign nouns that may follow "...payable" in an amount-due heading, longest first. */
+private val PAYABLE_BENIGN_SUFFIXES = listOf(
+    "information", "details", "detail", "amounts", "amount", "balance",
+    "status", "summary", "history", "statement", "total", "info",
+)
+
+/** True when [normalized]'s [prefix] is the "pay" of a benign "...payable…" heading. */
+private fun isPayableExemption(normalized: String, prefix: String): Boolean {
+    if (prefix !in PAYABLE_PREFIXES) return false
+    var rest = normalized.removePrefix(prefix)
+    if (!rest.startsWith("able")) return false
+    rest = rest.removePrefix("able")
+    while (rest.isNotEmpty()) {
+        val suffix = PAYABLE_BENIGN_SUFFIXES.firstOrNull { rest.startsWith(it) } ?: return false
+        rest = rest.removePrefix(suffix)
+    }
+    return true
+}
 
 /** Concatenated pay actions with a suffix the exact set cannot enumerate ("paynowplease"). */
 private val PAY_ACTION_PREFIXES = listOf(
@@ -551,18 +632,29 @@ private fun percentDecodedErpPath(path: String): String {
 /**
  * Every URL that is a payment page in any of [lists]. Search judges its menu list and its
  * recents together: a URL that is a payment page in one list must not be offered from the
- * other under an innocent title recorded earlier.
+ * other under an innocent title recorded earlier. A stored recent carries only the safe
+ * route (its enc segment stripped), so the same page is also matched by safe route: a
+ * payment menu item (`/<enc>/student/content`, judged by its label) blocks the innocent
+ * recent (`/student/content`) recorded for it, and the reverse.
  */
-internal fun blockedErpPageUrls(vararg lists: List<ErpPage>): Set<String> =
-    lists.flatMap { list -> list.filter(::isBlockedErpPage) }.map { it.url }.toSet()
+internal fun blockedErpPageUrls(vararg lists: List<ErpPage>): Set<String> {
+    val all = lists.flatMap { it }
+    val blocked = all.filter(::isBlockedErpPage)
+    val blockedUrls = blocked.map { it.url }.toSet()
+    val blockedRoutes = blocked.map { erpSafeRoute(it.url) }.filter { it.isNotEmpty() }.toSet()
+    return all.filter {
+        it.url in blockedUrls || erpSafeRoute(it.url).let { route -> route.isNotEmpty() && route in blockedRoutes }
+    }.map { it.url }.toSet()
+}
 
 /**
  * [this] without any payment page: search results, recents and history all pass through here.
  * A URL that appears under both a payment title and an innocent one is dropped entirely —
  * the menu's data-url is opaque, so the innocent label cannot prove it is a different page.
+ * The safe route counts as the same URL here too, for the stored-recent spelling above.
  */
 internal fun List<ErpPage>.withoutBlockedErpPages(): List<ErpPage> {
-    val blockedUrls = filter(::isBlockedErpPage).map { it.url }.toSet()
+    val blockedUrls = blockedErpPageUrls(this)
     return filter { it.url !in blockedUrls }
 }
 
@@ -574,13 +666,36 @@ internal fun List<ErpPage>.withoutBlockedErpPages(): List<ErpPage> {
  * query/fragment tail is segment-scanned only ([isPaymentLikeUrlTail], never logged):
  * an ERP SPA `#/checkout` route or `?next=/payonline` is the payment page with the
  * route in the tail, while an opaque ERP token there is not substring-scanned.
+ * The exam-fee route is judged here too, since the shared platform list has no
+ * exam-fee needle: an "Apply for Exam Fees" endpoint behind an innocent label,
+ * a form action posting to it, or a redirect landing on it is a payment page.
  */
 internal fun isPaymentLikeErpUrl(url: String): Boolean {
     val address = erpAddress(url) ?: return false
     if (isPaymentLikeHostAndPath(address.host, erpUrlPath(url))) return true
     val afterAuthority = url.substringAfter("://", "")
         .let { it.substring(it.indexOfFirst { c -> c == '/' || c == '?' || c == '#' }.coerceAtLeast(0)) }
-    return isPaymentLikeUrlTail(afterAuthority.removePrefix(erpUrlPath(url)))
+    val tail = afterAuthority.removePrefix(erpUrlPath(url))
+    return isPaymentLikeUrlTail(tail) || isExamFeeErpRoute(address.host, erpUrlPath(url), tail)
+}
+
+/**
+ * True when [host]/[path] (or a query/fragment [tail] segment) is the exam-fee
+ * route, however spelled: flat ("applyForExamFees", percent-encoded), segmented
+ * ("exam/fees", "fees/exam") or in the tail ("?next=/examfee", "#/apply/exam/fee").
+ * The tail is segment-scanned like everywhere here, with adjacent exam/fee
+ * segments counting as the route; "examFeedback" and "feesDetails" are not it.
+ */
+private fun isExamFeeErpRoute(host: String, path: String, tail: String): Boolean {
+    val decodedPath = percentDecodedErpPath(path)
+    if (containsExamFeeNeedle(normalizeErpLabel(host + decodedPath))) return true
+    if (isExamFeeWords(titleWords(host + " " + decodedPath))) return true
+    val tailSegments = percentDecodedErpPath(tail).lowercase()
+        .split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
+    if (tailSegments.any { containsExamFeeNeedle(it) }) return true
+    return tailSegments.zipWithNext().any { (first, second) ->
+        isExamFeeWords(listOf(first, second))
+    }
 }
 
 /** What the ERP WebView may do with a navigation it is asked about. */

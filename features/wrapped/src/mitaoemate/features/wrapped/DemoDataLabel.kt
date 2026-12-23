@@ -21,6 +21,38 @@ import mitaoemate.data.AppStore
 import mitaoemate.data.demo
 import mitaoemate.data.username
 import mitaoemate.ui.AppTheme
+import mitaoemate.ui.LocalUser
+
+/**
+ * Guarded multi-identity demo judgement — the same gate as the shell's
+ * Wrapped card: DEMO2026 (trimmed, any case) named in either slice
+ * ([username] from the account, [localUser] from the shell) before its
+ * standing flips must still be labelled fictional (on the share image
+ * too), but any real identity named anywhere wins over a stale Demo
+ * standing, so a real student is never labelled demo. Standing decides
+ * only when nobody is named: a blank name in both slices is nobody
+ * named, not a real account, and must not suppress the demo standing
+ * (an unlabelled share image otherwise).
+ */
+internal fun wrappedDemoAccount(
+    demoStanding: Boolean,
+    username: String?,
+    localUser: String? = null,
+): Boolean {
+    val identities = listOf(username, localUser)
+        .mapNotNull { it?.trim()?.takeIf { name -> name.isNotEmpty() } }
+    return identities.none { !it.equals(DEMO_USERNAME, ignoreCase = true) } &&
+        (demoStanding || identities.any { it.equals(DEMO_USERNAME, ignoreCase = true) })
+}
+
+private const val DEMO_USERNAME = "DEMO2026"
+
+/** [wrappedDemoAccount] on the live account plus the shell's identity slice. */
+@Composable
+internal fun demoDataActive(): Boolean {
+    val account = AppStore.view.account
+    return wrappedDemoAccount(account.demo, account.username, LocalUser.current)
+}
 
 /**
  * Mock-honesty label (docs/PLAN.md section 3c: demo mode is labelled on every screen).
@@ -31,17 +63,6 @@ import mitaoemate.ui.AppTheme
  * for the demo account, so a real ERP account is never mislabelled once sync lands.
  * Features cannot depend on each other, so each feature carries its own copy.
  */
-internal fun demoDataActive(): Boolean {
-    // Identity first, standing only when nobody is named — the same gate
-    // as the shell's Wrapped card: DEMO2026 named before its standing
-    // flips must still be labelled fictional (on the share image too),
-    // and a real username must never be labelled demo on a stale standing.
-    // A blank username is nobody named, not a real account: it must not
-    // suppress the demo standing (an unlabelled share image otherwise).
-    val user = AppStore.view.account.username?.trim()?.takeIf { it.isNotEmpty() }
-    return user?.equals("DEMO2026", ignoreCase = true) ?: AppStore.view.account.demo
-}
-
 @Composable
 internal fun DemoDataBadge(modifier: Modifier = Modifier) {
     if (!demoDataActive()) return

@@ -292,6 +292,30 @@ class ErpWebStateTest {
     }
 
     @Test
+    fun erpLogRouteNeverCarriesTheFullPathOrSessionSegment() {
+        // The first segment (ERP's session-encrypted segment under the root) is
+        // always dropped; only plain later route words survive for the log.
+        assertEquals("", erpLogRoute(""))
+        assertEquals("", erpLogRoute("https://mitaoe.mastersofterp.in"))
+        assertEquals("", erpLogRoute("https://mitaoe.mastersofterp.in/Ab3dEf7Gh9JkLm2Np5Qr8StUvWx"))
+        assertEquals("login", erpLogRoute("https://mitaoe.mastersofterp.in/erp/login"))
+        assertEquals("content", erpLogRoute("https://mitaoe.mastersofterp.in/erp/content?token=<redacted>#top"))
+        assertEquals("common/StudentTimeTable", erpLogRoute("academics/common/StudentTimeTable?x=1"))
+        assertEquals("js/app.js", erpLogRoute("https://mitaoe.mastersofterp.in/assets/js/app.js"))
+        val encrypted = "Ab3dEf7Gh9JkLm2Np5Qr8StUvWx"
+        val route = erpLogRoute("https://anything@mitaoe.mastersofterp.in/$encrypted/student/StudentProfile?token=<redacted>")
+        assertEquals("student/StudentProfile", route)
+        assertFalse(route.contains(encrypted))
+        // A token in a later segment is redacted too: opaque, encoded, numeric
+        // and jsessionid-style segments never reach the log as written.
+        assertEquals("redacted", erpLogRoute("https://mitaoe.mastersofterp.in/erp/$encrypted"))
+        assertEquals("redacted", erpLogRoute("https://mitaoe.mastersofterp.in/erp/abcdef1234567890abcdef12"))
+        assertEquals("redacted", erpLogRoute("https://mitaoe.mastersofterp.in/erp/%41b3dEf7Gh9Jk"))
+        assertEquals("redacted", erpLogRoute("https://mitaoe.mastersofterp.in/erp/login;jsessionid=ABC123"))
+        assertEquals("downloadPdf/redacted", erpLogRoute("https://mitaoe.mastersofterp.in/$encrypted/downloadPdf/123456"))
+    }
+
+    @Test
     fun jsStringLiteralEscapesQuotesBackslashesAndControls() {
         assertEquals("\"plain\"", ErpScripts.jsStringLiteral("plain"))
         assertEquals("\"a\\\"b\\\\c\\/d\\ne\\u0000\\u2028\"", ErpScripts.jsStringLiteral("a\"b\\c/d\ne\u0000\u2028"))
@@ -337,7 +361,7 @@ class ErpWebStateTest {
         assertNull(erpAddress("https://mitaoe.mastersofterp.in:65536/erp/content"))
         assertEquals(ErpAddress("[::1]", secure = true, erp = false), erpAddress("https://[::1]/notice"))
         assertNull(erpAddress("https://[::1]443/notice"))
-        // The log path never carries userinfo or the query tail.
+        // The guard's full path never carries userinfo or the query tail (and is never logged).
         assertEquals("/erp/content", erpUrlPath("https://anything@mitaoe.mastersofterp.in/erp/content?token=x"))
         // A script-closing tag in a menu url stays escaped inside the literal.
         assertEquals("\"<\\/script>\\u2029\"", ErpScripts.jsStringLiteral("</script>\u2029"))

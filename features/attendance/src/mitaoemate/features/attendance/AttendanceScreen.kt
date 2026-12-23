@@ -7,9 +7,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,14 +22,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.ClipboardList
 import com.composables.icons.lucide.Lucide
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.EmptyView
 import mitaoemate.ui.LocalContentPadding
+import mitaoemate.ui.LocalOpenDetail
 import mitaoemate.ui.SectionCard
 import mitaoemate.ui.Space
 import mitaoemate.ui.UpdatedFooter
+import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.nums
 
 /**
@@ -50,9 +58,13 @@ internal fun AttendanceScreen(record: AttendanceRecord, demo: Boolean) {
             )
         }
         if (record.courses.isEmpty() && record.summaryTotal == 0u) {
+            // Scrollable like PageScaffold's own empty state, so the
+            // pull-to-refresh the message promises actually engages
+            // (a non-scrollable child gives the pull nothing to pull).
             Column(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 EmptyView(
                     Lucide.ClipboardList,
@@ -89,10 +101,15 @@ internal fun AttendanceScreen(record: AttendanceRecord, demo: Boolean) {
                     )
                 }
             }
-            items(
+            // Index in the key: ERP can print two rows sharing code,
+            // type and component (Shape B has no component at all),
+            // and duplicate LazyColumn keys crash the screen.
+            itemsIndexed(
                 record.courses,
-                key = { "${it.courseCode}-${it.courseType}-${it.component.orEmpty()}" },
-            ) { course ->
+                key = { index, course ->
+                    "$index-${course.courseCode}-${course.courseType}-${course.component.orEmpty()}"
+                },
+            ) { _, course ->
                 CourseRow(course)
             }
             item("updated") { UpdatedFooter() }
@@ -103,10 +120,20 @@ internal fun AttendanceScreen(record: AttendanceRecord, demo: Boolean) {
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun CourseRow(course: AttendanceCourseRecord) {
+    val openDetail = LocalOpenDetail.current
+    // The detail item is the raw ERP course code, no prefix: it is
+    // the ATTENDANCE_DETAIL watch key. A blank code has no history
+    // to open, so that row is not clickable and shows no chevron.
+    val tappable = course.courseCode.isNotBlank()
     SectionCard(
         Modifier
             .fillMaxWidth()
             .testTag("attendance.course.${course.courseCode}"),
+        onClick = if (tappable) {
+            { openDetail.open(course.courseCode, course.courseName) }
+        } else {
+            null
+        },
         shape = AppTheme.shapes.extraLargeIncreased,
     ) {
         Row(
@@ -138,14 +165,27 @@ private fun CourseRow(course: AttendanceCourseRecord) {
                     )
                 }
             }
-            // The badge is always the ERP-printed percent; absent
-            // reads "–", never the computed figure in its place.
-            Text(
-                erpPercentLabel(course.erpPercent?.toDouble()),
-                style = MaterialTheme.typography.headlineSmallEmphasized.nums(fontWeight = FontWeight.W800),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // The badge is always the ERP-printed percent; absent
+                // reads "–", never the computed figure in its place.
+                Text(
+                    erpPercentLabel(course.erpPercent?.toDouble()),
+                    style = MaterialTheme.typography.headlineSmallEmphasized.nums(fontWeight = FontWeight.W800),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+                if (tappable) {
+                    Icon(
+                        Lucide.ChevronRight.autoMirrored(),
+                        null,
+                        Modifier
+                            .padding(start = Space.xs)
+                            .size(20.dp)
+                            .testTag("attendance.course.${course.courseCode}.chevron"),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
         Text(
             "${course.classesPresent}/${course.classesTotal} present",

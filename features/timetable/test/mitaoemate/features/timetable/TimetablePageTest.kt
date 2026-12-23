@@ -16,8 +16,22 @@ class TimetablePageTest {
     fun demoStandingAndDemoIdentityGetTheDemoLabel() {
         assertEquals(TimetableDataSource.DemoBundle, timetableDataSource(demoStanding = true, username = "DEMO2026"))
         // Identity named before the standing flips, padded or not.
+        // DemoBundle is the judgement TimetablePage passes as the
+        // screen's `demo` flag (and the class sheet / PDF gate on),
+        // so these classes carry the label.
         assertEquals(TimetableDataSource.DemoBundle, timetableDataSource(demoStanding = false, username = "DEMO2026"))
         assertEquals(TimetableDataSource.DemoBundle, timetableDataSource(demoStanding = false, username = " demo2026 "))
+        // Same identity named only in the shell slice (LocalUser),
+        // padded or not; a blank shell slice judges nothing beside
+        // a named demo account username.
+        assertEquals(
+            TimetableDataSource.DemoBundle,
+            timetableDataSource(demoStanding = false, username = null, localUser = " demo2026 "),
+        )
+        assertEquals(
+            TimetableDataSource.DemoBundle,
+            timetableDataSource(demoStanding = false, username = "DEMO2026", localUser = "  "),
+        )
     }
 
     @Test
@@ -25,7 +39,52 @@ class TimetablePageTest {
         assertEquals(TimetableDataSource.Bridge, timetableDataSource(demoStanding = false, username = "student1"))
         assertEquals(TimetableDataSource.Bridge, timetableDataSource(demoStanding = false, username = null))
         assertEquals(TimetableDataSource.Bridge, timetableDataSource(demoStanding = false, username = ""))
+        assertEquals(TimetableDataSource.Bridge, timetableDataSource(demoStanding = false, username = "  "))
         assertEquals(TimetableDataSource.Bridge, timetableDataSource(demoStanding = false, username = "DEMO2027"))
+        // Identity first: a real username is never demo on a stale
+        // Demo standing (the canonical AccountIdentity judging) —
+        // fictional classes must not replace a real account's
+        // bridge timetable, and no demo label rides on it.
+        assertEquals(TimetableDataSource.Bridge, timetableDataSource(demoStanding = true, username = "student1"))
+        assertEquals(TimetableDataSource.Bridge, timetableDataSource(demoStanding = true, username = " student1 "))
+        assertEquals(TimetableDataSource.Bridge, timetableDataSource(demoStanding = true, username = "DEMO2027"))
+        // Guarded multi-identity: a real identity in either slice
+        // wins — a real LocalUser beats a stale Demo standing and
+        // a DEMO2026 account username, and a real account username
+        // beats a DEMO2026 LocalUser.
+        assertEquals(
+            TimetableDataSource.Bridge,
+            timetableDataSource(demoStanding = true, username = "DEMO2026", localUser = "student1"),
+        )
+        assertEquals(
+            TimetableDataSource.Bridge,
+            timetableDataSource(demoStanding = true, username = null, localUser = " student1 "),
+        )
+        assertEquals(
+            TimetableDataSource.Bridge,
+            timetableDataSource(demoStanding = false, username = "DEMO2026", localUser = "student1"),
+        )
+        assertEquals(
+            TimetableDataSource.Bridge,
+            timetableDataSource(demoStanding = true, username = "student1", localUser = "DEMO2026"),
+        )
+        assertEquals(
+            TimetableDataSource.Bridge,
+            timetableDataSource(demoStanding = false, username = "  ", localUser = null),
+        )
+    }
+
+    @Test
+    fun standingDecidesOnlyWhenNobodyIsNamed() {
+        // Null/blank is transition noise, not a real account: the
+        // Demo standing still gets its labelled bundle.
+        assertEquals(TimetableDataSource.DemoBundle, timetableDataSource(demoStanding = true, username = null))
+        assertEquals(TimetableDataSource.DemoBundle, timetableDataSource(demoStanding = true, username = ""))
+        assertEquals(TimetableDataSource.DemoBundle, timetableDataSource(demoStanding = true, username = "  "))
+        assertEquals(
+            TimetableDataSource.DemoBundle,
+            timetableDataSource(demoStanding = true, username = "  ", localUser = null),
+        )
     }
 
     @Test

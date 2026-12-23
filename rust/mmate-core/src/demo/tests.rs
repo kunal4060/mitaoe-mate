@@ -180,7 +180,11 @@ async fn embedded_demo_signs_in_fresh_and_every_page_reads() {
         // — no instructional-day entries, no invented semester dates.
         // Class history has no
         // bridge record yet, so the bundle carries no
-        // `full_attendance` page either.
+        // `full_attendance` page either. The legacy mentor page
+        // likewise swapped: the bundle's `mentor` key carries the
+        // clean ERP `MentorData` payload (seeded as a demo envelope
+        // below), not the legacy details/messages shape — the key
+        // still satisfies the legacy name in this loop.
         if name.starts_with("course_page_")
             || name.ends_with("_outing")
             || name == "marks"
@@ -406,11 +410,557 @@ async fn embedded_demo_signs_in_fresh_and_every_page_reads() {
                             profile.name
                         );
                     }
+                    "mentor" => {
+                        let mentor: erp_proto::types::MentorData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        // Fictional and labelled as such, never a real
+                        // mentor recorded from an account.
+                        assert!(
+                            mentor
+                                .mentor_name
+                                .as_deref()
+                                .is_some_and(|name| name.contains("fictional"))
+                        );
+                        assert!(!mentor.sections.is_empty());
+                        assert!(core.demo_page::<Value>("mentor", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        // Sign-in seeded the demo envelope. The mentor
+                        // watch row is still `not_wired` (no cache
+                        // accessor yet), so read the envelope directly:
+                        // when that wiring lands it reads exactly this.
+                        let envelope = core
+                            .erp_cache_read(
+                                CacheNamespace::Demo,
+                                &erp_proto::pagespec::MENTOR,
+                                &Query::NONE,
+                            )
+                            .expect("demo mentor envelope readable")
+                            .expect("seeded demo mentor");
+                        assert_eq!(envelope.payload.mentor_name, mentor.mentor_name);
+                        assert_eq!(envelope.payload.sections.len(), mentor.sections.len());
+                        assert_eq!(envelope.payload.fetched_at_unix, mentor.fetched_at_unix);
+                    }
+                    "dashboard" => {
+                        let dashboard: erp_proto::types::DashboardData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert_eq!(dashboard.attendance_overall_percent, Some(83.7));
+                        assert_eq!(dashboard.assignments_count, Some(3));
+                        assert!(
+                            dashboard
+                                .institute
+                                .iter()
+                                .any(|f| f.label == "Institute" && f.value == "MITAOE (demo)")
+                        );
+                        assert!(!dashboard.class_timetable.is_empty());
+                        assert!(core.demo_page::<Value>("dashboard", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        // Sign-in seeded the demo envelope under the
+                        // stored current term: the watch row reads
+                        // the same fictional widgets back.
+                        let cached = core
+                            .cached_dashboard("demo-dashboard".into())
+                            .expect("seeded demo dashboard");
+                        assert_eq!(cached.attendance_overall_percent, Some(83.7));
+                        assert_eq!(cached.assignments_count, Some(3));
+                        assert_eq!(cached.class_timetable.len(), dashboard.class_timetable.len());
+                        assert_eq!(cached.exam_timetable.len(), dashboard.exam_timetable.len());
+                        assert_eq!(cached.holidays.len(), dashboard.holidays.len());
+                        assert_eq!(cached.notices.len(), dashboard.notices.len());
+                        assert_eq!(cached.placement.len(), dashboard.placement.len());
+                        assert_eq!(
+                            cached.attendance_by_subject.len(),
+                            dashboard.attendance_by_subject.len()
+                        );
+                        assert!(!cached.is_empty);
+                        assert_eq!(cached.fetched_at_unix, dashboard.fetched_at_unix);
+                        assert_eq!(
+                            core.fetch_dashboard("demo-dashboard-fetch".into())
+                                .await
+                                .unwrap()
+                                .class_timetable
+                                .len(),
+                            dashboard.class_timetable.len()
+                        );
+                    }
+                    "exam_registration" => {
+                        let registration: erp_proto::types::ExamRegistrationData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert_eq!(registration.rows.len(), 4);
+                        assert!(registration.rows.iter().all(|r| r.is_registered()));
+                        // No payment field rides in `extra`: fees are
+                        // read-only display data, never a pay step.
+                        assert!(registration.rows.iter().all(|r| {
+                            r.extra.iter().all(|f| {
+                                !f.label.to_ascii_lowercase().contains("pay")
+                                    && !f.value.to_ascii_lowercase().contains("pay")
+                            })
+                        }));
+                        assert!(core.demo_page::<Value>("exam_registration", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        let cached = core
+                            .cached_exam_registration("demo-exam-registration".into())
+                            .expect("seeded demo exam registration");
+                        assert_eq!(cached.rows.len(), registration.rows.len());
+                        assert_eq!(cached.registered_count as usize, registration.rows.len());
+                        assert_eq!(cached.session, registration.session);
+                        assert_eq!(cached.semester, registration.semester);
+                        assert_eq!(cached.fetched_at_unix, registration.fetched_at_unix);
+                        assert_eq!(
+                            core.fetch_exam_registration("demo-exam-registration-fetch".into())
+                                .await
+                                .unwrap()
+                                .registered_count as usize,
+                            registration.rows.len()
+                        );
+                    }
+                    "admit_card" => {
+                        let card: erp_proto::types::AdmitCardData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert!(card.download_available);
+                        assert!(!card.rows.is_empty());
+                        // No seat number and no course code: the
+                        // demo invents neither.
+                        assert!(
+                            card.rows
+                                .iter()
+                                .all(|r| r.seat_no.is_none() && r.course_code.is_none())
+                        );
+                        assert!(core.demo_page::<Value>("admit_card", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        let cached = core
+                            .cached_admit_card("demo-admit-card".into())
+                            .expect("seeded demo admit card");
+                        assert_eq!(cached.rows.len(), card.rows.len());
+                        assert!(cached.download_available);
+                        assert!(cached.rows.iter().all(|r| r.seat_no.is_none()));
+                        assert_eq!(cached.fetched_at_unix, card.fetched_at_unix);
+                        assert_eq!(
+                            core.fetch_admit_card("demo-admit-card-fetch".into())
+                                .await
+                                .unwrap()
+                                .rows
+                                .len(),
+                            card.rows.len()
+                        );
+                    }
+                    "student_detail" => {
+                        let detail: erp_proto::types::StudentDetailData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert!(!detail.sections.is_empty());
+                        // Every identity value is stated fictional
+                        // in the value itself.
+                        assert!(detail.sections.iter().any(|section| {
+                            section.get("Name") == Some("Demo Student (fictional)")
+                        }));
+                        assert!(core.demo_page::<Value>("student_detail", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        // Global page: seeded term-free, like profile.
+                        let cached = core
+                            .cached_student_detail("demo-student-detail".into())
+                            .expect("seeded demo student detail");
+                        assert_eq!(cached.sections.len(), detail.sections.len());
+                        assert_eq!(cached.fetched_at_unix, detail.fetched_at_unix);
+                        assert_eq!(
+                            core.fetch_student_detail("demo-student-detail-fetch".into())
+                                .await
+                                .unwrap()
+                                .sections
+                                .len(),
+                            detail.sections.len()
+                        );
+                    }
+                    "course_registered" => {
+                        let registered: erp_proto::types::CourseRegisteredData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert_eq!(registered.courses.len(), 5);
+                        assert!(!registered.registration_slip_available);
+                        assert!(core.demo_page::<Value>("course_registered", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        let cached = core
+                            .cached_course_registered("demo-course-registered".into())
+                            .expect("seeded demo course registered");
+                        assert_eq!(cached.courses.len(), registered.courses.len());
+                        assert!(!cached.registration_slip_available);
+                        assert_eq!(cached.session, registered.session);
+                        assert_eq!(cached.semester, registered.semester);
+                        assert_eq!(cached.fetched_at_unix, registered.fetched_at_unix);
+                        assert_eq!(
+                            core.fetch_course_registered("demo-course-registered-fetch".into())
+                                .await
+                                .unwrap()
+                                .courses
+                                .len(),
+                            registered.courses.len()
+                        );
+                    }
+                    "od_records" => {
+                        let od: erp_proto::types::OdRecordsData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        let ids: Vec<Option<&str>> =
+                            od.records.iter().map(|r| r.id.as_deref()).collect();
+                        assert_eq!(ids, [Some("od1"), Some("od2"), Some("od3"), Some("od4")]);
+                        assert!(core.demo_page::<Value>("od_records", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        let cached = core
+                            .cached_od_records("demo-od-records".into())
+                            .expect("seeded demo od records");
+                        assert_eq!(cached.records.len(), od.records.len());
+                        assert_eq!(cached.fetched_at_unix, od.fetched_at_unix);
+                        assert_eq!(
+                            core.fetch_od_records("demo-od-records-fetch".into())
+                                .await
+                                .unwrap()
+                                .records
+                                .len(),
+                            od.records.len()
+                        );
+                    }
+                    "placement" => {
+                        let placement: erp_proto::types::PlacementData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert!(!placement.drives.is_empty());
+                        assert!(
+                            placement
+                                .drives
+                                .iter()
+                                .all(|d| d.company.contains("fictional"))
+                        );
+                        assert!(core.demo_page::<Value>("placement", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        // Global page: seeded term-free, like notices.
+                        let cached = core
+                            .cached_placements("demo-placement".into())
+                            .expect("seeded demo placement");
+                        assert_eq!(cached.drives.len(), placement.drives.len());
+                        assert_eq!(cached.fetched_at_unix, placement.fetched_at_unix);
+                        assert_eq!(
+                            core.fetch_placements("demo-placement-fetch".into())
+                                .await
+                                .unwrap()
+                                .drives
+                                .len(),
+                            placement.drives.len()
+                        );
+                    }
+                    "assignments" => {
+                        let assignments: erp_proto::types::AssignmentsData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert_eq!(assignments.count, Some(3));
+                        assert!(core.demo_page::<Value>("assignments", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        let cached = core
+                            .cached_assignments("demo-assignments".into())
+                            .expect("seeded demo assignments");
+                        assert_eq!(cached.count, Some(3));
+                        assert_eq!(cached.fetched_at_unix, assignments.fetched_at_unix);
+                        assert_eq!(
+                            core.fetch_assignments("demo-assignments-fetch".into())
+                                .await
+                                .unwrap()
+                                .count,
+                            Some(3)
+                        );
+                    }
+                    "feedback" => {
+                        let feedback: erp_proto::types::FeedbackData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert!((2..=3).contains(&feedback.rows.len()));
+                        // The lifted status agrees with the printed
+                        // Status field, row by row.
+                        for row in &feedback.rows {
+                            assert_eq!(row.status.as_deref(), row.get("Status"));
+                        }
+                        assert!(core.demo_page::<Value>("feedback", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        let cached = core
+                            .cached_feedback("demo-feedback".into())
+                            .expect("seeded demo feedback");
+                        assert_eq!(cached.rows.len(), feedback.rows.len());
+                        assert_eq!(cached.fetched_at_unix, feedback.fetched_at_unix);
+                        assert_eq!(
+                            core.fetch_feedback("demo-feedback-fetch".into())
+                                .await
+                                .unwrap()
+                                .rows
+                                .len(),
+                            feedback.rows.len()
+                        );
+                    }
+                    "grievance_history" => {
+                        let grievance: erp_proto::types::GrievanceData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        assert_eq!(grievance.history.len(), 1);
+                        assert_eq!(grievance.history[0].status.as_deref(), Some("Resolved"));
+                        assert_eq!(
+                            grievance.history[0].status.as_deref(),
+                            grievance.history[0].get("Status")
+                        );
+                        assert!(core.demo_page::<Value>("grievance_history", None, &[]).await.is_some_and(|p| p.is_ok()));
+                        let cached = core
+                            .cached_grievance_history("demo-grievance".into())
+                            .expect("seeded demo grievance history");
+                        assert_eq!(cached.history.len(), grievance.history.len());
+                        assert_eq!(cached.fetched_at_unix, grievance.fetched_at_unix);
+                        assert_eq!(
+                            core.fetch_grievance_history("demo-grievance-fetch".into())
+                                .await
+                                .unwrap()
+                                .history
+                                .len(),
+                            grievance.history.len()
+                        );
+                    }
+                    "attendance_history" => {
+                        let history: erp_proto::types::AttendanceHistoryData =
+                            serde_json::from_value(page.clone()).unwrap();
+                        // Keyed by its course_code argument, and the
+                        // payload names that same course.
+                        let (_, _, args) = parts(key);
+                        assert_eq!(args, [("course_code", history.course_code.as_str())]);
+                        assert!(!history.entries.is_empty());
+                        assert!(
+                            core.demo_page::<Value>(
+                                "attendance_history",
+                                None,
+                                &[("course_code", history.course_code.as_str())],
+                            )
+                            .await
+                            .is_some_and(|p| p.is_ok())
+                        );
+                        // Seeded under the stored term + course
+                        // argument: the class-history read answers
+                        // with the same entries and derived counts.
+                        let cached = core
+                            .cached_attendance_detail(
+                                "demo-attendance-history".into(),
+                                history.course_code.clone(),
+                            )
+                            .expect("seeded demo attendance history");
+                        assert_eq!(cached.course_code, history.course_code);
+                        assert_eq!(cached.entries.len(), history.entries.len());
+                        assert_eq!(
+                            cached.present_count + cached.absent_count,
+                            u32::try_from(history.entries.len()).unwrap()
+                        );
+                        assert_eq!(cached.od_count, 0);
+                        assert_eq!(cached.other_count, 0);
+                        assert_eq!(cached.fetched_at_unix, history.fetched_at_unix);
+                        assert_eq!(
+                            core.fetch_attendance_detail(
+                                "demo-attendance-history-fetch".into(),
+                                history.course_code.clone(),
+                            )
+                            .await
+                            .unwrap()
+                            .entries
+                            .len(),
+                            history.entries.len()
+                        );
+                    }
                     name => panic!("{key}: no page {name}"),
                 }
             };
         }
-        pages!(SEMESTERS, MENTOR);
+        pages!(SEMESTERS);
+    }
+    // Cross-page consistency of the seeded ERP payloads: one term
+    // (the timetable's 2026-27 / Semester 3), one stamp, and every
+    // copied widget/row agreeing with the page it copies — a demo
+    // whose dashboard contradicts its attendance page teaches the
+    // wrong thing on every screen.
+    {
+        use erp_proto::types::{
+            AdmitCardData, AssignmentsData, AttendanceData, AttendanceHistoryData,
+            AttendanceStatus, CourseRegisteredData, CourseType, DashboardData,
+            ExamRegistrationData, ExamScheduleData, FeedbackData, GrievanceData, HolidaysData,
+            NoticesData, OdRecordsData, PlacementData, StudentDetailData, TimetableData,
+        };
+        fn page<T: DeserializeOwned>(bundle: &Bundle, name: &str) -> T {
+            serde_json::from_value(bundle.pages[name].clone())
+                .unwrap_or_else(|error| panic!("{name} payload: {error}"))
+        }
+        // The disabled pages and the marks popup carry no demo
+        // payload at all.
+        for absent in [
+            "internal_marks_detail",
+            "marks_details",
+            "hostel_fees",
+            "disciplinary",
+            "revaluation_details",
+        ] {
+            assert!(
+                !bundle.pages.keys().any(|key| parts(key).0 == absent),
+                "demo bundle must not seed {absent}"
+            );
+        }
+        let timetable: TimetableData = page(&bundle, "timetable");
+        assert_eq!(timetable.session.as_deref(), Some("2026-27"));
+        assert_eq!(timetable.semester.as_deref(), Some("Semester 3"));
+        let attendance: AttendanceData = page(&bundle, "attendance");
+        assert_eq!(attendance.session, timetable.session);
+        assert_eq!(attendance.semester, timetable.semester);
+        assert_eq!(attendance.summary.percent, Some(83.7));
+        assert!(attendance.summary_matches_courses());
+        let dashboard: DashboardData = page(&bundle, "dashboard");
+        let exams: ExamScheduleData = page(&bundle, "exam_schedule");
+        let holidays: HolidaysData = page(&bundle, "holidays");
+        let notices: NoticesData = page(&bundle, "notices");
+        let placement: PlacementData = page(&bundle, "placement");
+        let assignments: AssignmentsData = page(&bundle, "assignments");
+        // Every seeded payload carries the one demo stamp.
+        for stamp in [
+            dashboard.fetched_at_unix,
+            exams.fetched_at_unix,
+            holidays.fetched_at_unix,
+            notices.fetched_at_unix,
+            placement.fetched_at_unix,
+            assignments.fetched_at_unix,
+            timetable.fetched_at_unix,
+            attendance.fetched_at_unix,
+        ] {
+            assert_eq!(stamp, 1_797_811_200);
+        }
+        // Dashboard widgets are copies, not second inventions.
+        assert_eq!(dashboard.class_timetable, timetable.slots);
+        assert_eq!(dashboard.exam_timetable, exams.exams);
+        assert_eq!(dashboard.holidays, holidays.holidays);
+        assert_eq!(dashboard.notices, notices.notices);
+        assert_eq!(dashboard.placement, placement.drives);
+        assert_eq!(
+            dashboard.attendance_overall_percent,
+            attendance.summary.percent
+        );
+        assert_eq!(dashboard.assignments_count, assignments.count);
+        assert_eq!(assignments.count, Some(3));
+        assert_eq!(
+            dashboard.attendance_by_subject.len(),
+            attendance.courses.len()
+        );
+        for (row, course) in dashboard
+            .attendance_by_subject
+            .iter()
+            .zip(&attendance.courses)
+        {
+            assert_eq!(row.subject, course.course_name);
+            assert_eq!(row.lectures_present, course.classes_present);
+            assert_eq!(row.lectures_total, course.classes_total);
+            assert_eq!(row.percent, course.erp_percent);
+        }
+        // Exam registration: the four theory courses, all
+        // REGISTERED, under the timetable's term.
+        let registration: ExamRegistrationData = page(&bundle, "exam_registration");
+        assert_eq!(registration.session, timetable.session);
+        assert_eq!(registration.semester, timetable.semester);
+        assert_eq!(registration.fetched_at_unix, 1_797_811_200);
+        let theory: Vec<&str> = attendance
+            .courses
+            .iter()
+            .filter(|c| c.course_type == CourseType::Theory)
+            .map(|c| c.course_code.as_str())
+            .collect();
+        let registered: Vec<Option<&str>> = registration
+            .rows
+            .iter()
+            .map(|r| r.course_code.as_deref())
+            .collect();
+        assert_eq!(registered.len(), theory.len());
+        for code in &theory {
+            assert!(registered.contains(&Some(code)), "{code} not registered");
+        }
+        // Course registered: the same five courses as attendance,
+        // same term, no slip on offer.
+        let course_registered: CourseRegisteredData = page(&bundle, "course_registered");
+        assert_eq!(course_registered.session, timetable.session);
+        assert_eq!(course_registered.semester, timetable.semester);
+        assert!(!course_registered.registration_slip_available);
+        assert_eq!(course_registered.fetched_at_unix, 1_797_811_200);
+        for (registered, course) in course_registered.courses.iter().zip(&attendance.courses) {
+            assert_eq!(registered.course_code, course.course_code);
+            assert_eq!(registered.course_name, course.course_name);
+            assert_eq!(registered.course_type.as_ref(), Some(&course.course_type));
+            assert_eq!(registered.session, timetable.session);
+            assert_eq!(registered.semester, timetable.semester);
+        }
+        // Admit card extras agree with the term; student detail is
+        // the fictional identity; OD ids are the Kotlin demo's.
+        let card: AdmitCardData = page(&bundle, "admit_card");
+        assert_eq!(card.fetched_at_unix, 1_797_811_200);
+        for row in &card.rows {
+            for field in &row.extra {
+                if field.label.eq_ignore_ascii_case("session") {
+                    assert_eq!(Some(field.value.as_str()), timetable.session.as_deref());
+                }
+                if field.label.eq_ignore_ascii_case("semester") {
+                    assert_eq!(Some(field.value.as_str()), timetable.semester.as_deref());
+                }
+            }
+        }
+        let detail: StudentDetailData = page(&bundle, "student_detail");
+        assert_eq!(detail.fetched_at_unix, 1_797_811_200);
+        assert!(
+            detail
+                .sections
+                .iter()
+                .any(|section| section.get("PRN") == Some(USERNAME))
+        );
+        let od: OdRecordsData = page(&bundle, "od_records");
+        assert_eq!(od.fetched_at_unix, 1_797_811_200);
+        assert_eq!(placement.fetched_at_unix, 1_797_811_200);
+        let feedback: FeedbackData = page(&bundle, "feedback");
+        assert_eq!(feedback.fetched_at_unix, 1_797_811_200);
+        let grievance: GrievanceData = page(&bundle, "grievance_history");
+        assert_eq!(grievance.fetched_at_unix, 1_797_811_200);
+        // One full history per attendance course, counts matching
+        // the attendance totals exactly (40/34/6, 38/30/8, 40/36/4,
+        // 36/28/8, 12/11/1), entries in date order, labels agreeing
+        // with statuses.
+        let history_keys: Vec<&str> = bundle
+            .pages
+            .keys()
+            .filter(|key| parts(key).0 == "attendance_history")
+            .map(String::as_str)
+            .collect();
+        assert_eq!(history_keys.len(), attendance.courses.len());
+        for course in &attendance.courses {
+            let key = format!("attendance_history?course_code={}", course.course_code);
+            let history: AttendanceHistoryData = page(&bundle, &key);
+            assert_eq!(history.course_code, course.course_code);
+            assert_eq!(
+                history.course_name.as_deref(),
+                Some(course.course_name.as_str())
+            );
+            assert_eq!(history.fetched_at_unix, 1_797_811_200);
+            assert_eq!(
+                history.entries.len(),
+                usize::try_from(course.classes_total).unwrap(),
+                "{} history length",
+                course.course_code
+            );
+            let present = history
+                .entries
+                .iter()
+                .filter(|e| e.status == AttendanceStatus::Present)
+                .count();
+            let absent = history
+                .entries
+                .iter()
+                .filter(|e| e.status == AttendanceStatus::Absent)
+                .count();
+            assert_eq!(present, usize::try_from(course.classes_present).unwrap());
+            assert_eq!(absent, usize::try_from(course.classes_absent).unwrap());
+            assert!(
+                history
+                    .entries
+                    .windows(2)
+                    .all(|pair| pair[0].date <= pair[1].date),
+                "{} history out of date order",
+                course.course_code
+            );
+            for entry in &history.entries {
+                assert_eq!(
+                    entry.label.as_deref(),
+                    Some(match entry.status {
+                        AttendanceStatus::Present => "PRESENT",
+                        AttendanceStatus::Absent => "ABSENT",
+                        _ => panic!("demo history status must be Present/Absent"),
+                    })
+                );
+                assert_eq!(
+                    entry.session_type.as_deref(),
+                    Some(course.course_type.label())
+                );
+            }
+        }
     }
     // The app's own readers, end to end: fresh demo lands with a semester
     // picked, and the first screens read non-empty data offline.
@@ -718,15 +1268,20 @@ fn record_demo_never_overwrites_a_corrupt_recording() {
 
 #[test]
 fn demo_identity_is_case_insensitive_like_the_kotlin_gates() {
-    // A restored saved account is not normalised to upper case; the Kotlin
-    // boot/shell gates pass `demo2026`, so Rust must treat it as demo too,
-    // not as a real account on the fetch/re-login path.
+    // A restored saved account is not normalised to upper case or trimmed;
+    // the Kotlin boot/shell gates pass `demo2026` and padded spellings, so
+    // Rust must treat them as demo too, not as a real account on the
+    // fetch/re-login path.
     assert!(is_username(USERNAME));
     assert!(is_username("demo2026"));
     assert!(is_username("Demo2026"));
+    assert!(is_username(" DEMO2026"));
+    assert!(is_username("DEMO2026 "));
+    assert!(is_username(" demo2026 "));
     assert!(!is_username("DEMO2027"));
-    assert!(!is_username(" DEMO2026"));
+    assert!(!is_username(" DEMO2027 "));
     assert!(!is_username(""));
+    assert!(!is_username("   "));
 }
 
 #[test]

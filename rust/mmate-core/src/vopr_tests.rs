@@ -2129,6 +2129,17 @@ impl VoprSim {
             Some(PageContent::Profile { .. }) => 8,
             Some(PageContent::Fees { .. }) => 9,
             Some(PageContent::Notices { .. }) => 10,
+            Some(PageContent::Dashboard { .. }) => 11,
+            Some(PageContent::ExamRegistration { .. }) => 12,
+            Some(PageContent::AdmitCard { .. }) => 13,
+            Some(PageContent::StudentDetail { .. }) => 14,
+            Some(PageContent::CourseRegistered { .. }) => 15,
+            Some(PageContent::OdRecords { .. }) => 16,
+            Some(PageContent::Placement { .. }) => 17,
+            Some(PageContent::Assignments { .. }) => 18,
+            Some(PageContent::Mentor { .. }) => 19,
+            Some(PageContent::Feedback { .. }) => 20,
+            Some(PageContent::GrievanceHistory { .. }) => 21,
         };
         self.hash.u64(content_tag);
     }

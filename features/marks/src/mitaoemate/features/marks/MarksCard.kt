@@ -63,9 +63,12 @@ internal fun MarksCard(
         ?: course.courseCode.ifBlank { "Course" }
     // Bridge-resolved totals: obtained over the declared components,
     // percent only while every declared maximum is printed. Nothing
-    // is recomputed here.
-    val total = course.obtainedTotal
-    val percent = course.percentOfDeclaredMax
+    // is recomputed here. While no components are joined there is no
+    // such total, so the tab's printed obtained figure stands in,
+    // figure-only: no percent or max is invented for it (Score.kt).
+    val total = course.displayObtained
+    val percent = course.displayPercent
+    val fallback = course.obtainedFallback
     val chevron by animateFloatAsState(if (expanded) 180f else 0f, motion.defaultSpatialSpec())
     SectionCard(
         modifier.fillMaxWidth()
@@ -83,6 +86,11 @@ internal fun MarksCard(
                             total != null -> "${total.marks()} obtained"
                             else -> "no marks declared yet"
                         }
+                    } else if (fallback != null) {
+                        // The printed figure is raw ERP data, not a
+                        // calculated insight, so it is named (and
+                        // shown below) even with insights off.
+                        "${fallback.marks()} obtained"
                     } else {
                         "${course.componentCount} components"
                     },
@@ -108,7 +116,7 @@ internal fun MarksCard(
                     )
                 }
             }
-            if (insights) {
+            if (insights || fallback != null) {
                 Spacer(Modifier.width(Space.md))
                 Column(horizontalAlignment = Alignment.End) {
                     val style = MaterialTheme.typography.headlineMediumEmphasized.nums()
@@ -179,8 +187,12 @@ private fun Components(course: MarksCourseRecord, insights: Boolean) {
                 )
             }
         }
-        val total = course.obtainedTotal
-        if (insights && total != null) {
+        // The printed-figure fallback is raw ERP data, so its row
+        // shows even with calculated insights off; a bridge total
+        // over declared components stays insights-gated as before.
+        val total = course.displayObtained
+        val fallback = course.obtainedFallback
+        if ((insights || fallback != null) && total != null) {
             Row(
                 Modifier.fillMaxWidth().background(scheme.surfaceContainerHighest)
                     .padding(horizontal = Space.md, vertical = Space.md)
@@ -188,10 +200,13 @@ private fun Components(course: MarksCourseRecord, insights: Boolean) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    if (course.declaredCount < course.componentCount) {
-                        "Total (declared)"
-                    } else {
-                        "Total"
+                    when {
+                        // Printed figure with no breakdown joined:
+                        // calling it a total would claim more than
+                        // the tab printed.
+                        fallback != null -> "Obtained"
+                        course.declaredCount < course.componentCount -> "Total (declared)"
+                        else -> "Total"
                     },
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.titleSmall,
@@ -199,7 +214,7 @@ private fun Components(course: MarksCourseRecord, insights: Boolean) {
                 Text(
                     listOfNotNull(
                         total.marks(),
-                        course.percentOfDeclaredMax?.percentLabel(),
+                        course.displayPercent?.percentLabel(),
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.titleSmall.nums(),
                 )

@@ -29,7 +29,8 @@
 
 use crate::error::{ErpError, ErpResult};
 use crate::parsers::mock_html::{
-    MAX_ATTR_VALUE_BYTES, MAX_BODY_BYTES, MAX_ROWS, MAX_TOTAL_FIELDS, PageBudget, mock_record_rows,
+    MAX_ATTR_VALUE_BYTES, MAX_BODY_BYTES, MAX_ROWS, MAX_TOTAL_FIELDS, PageBudget, has_mock_marker,
+    mock_record_rows,
 };
 use crate::types::{FeedbackData, LabelValue, RecordRow};
 
@@ -49,7 +50,7 @@ pub fn parse_feedback(html: &str, fetched_at_unix: u64) -> ErpResult<FeedbackDat
             format!("body exceeds {MAX_BODY_BYTES} byte parser cap"),
         ));
     }
-    if html.contains("MOCK FIXTURE") {
+    if has_mock_marker(html) {
         let mut budget = PageBudget::new();
         return Ok(FeedbackData {
             rows: mock_record_rows(PAGE, html, "feedback-row", &mut budget)?,

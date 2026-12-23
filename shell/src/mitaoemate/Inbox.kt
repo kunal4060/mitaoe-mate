@@ -30,6 +30,7 @@ import com.composables.icons.lucide.Bell
 import com.composables.icons.lucide.CalendarCheck
 import com.composables.icons.lucide.Check
 import com.composables.icons.lucide.EllipsisVertical
+import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Trash2
 import kotlinx.coroutines.launch
@@ -43,6 +44,8 @@ import mitaoemate.data.Problem
 import mitaoemate.data.ProblemKind
 import mitaoemate.data.attempt
 import mitaoemate.data.coreFlow
+import mitaoemate.data.demo
+import mitaoemate.data.username
 import mitaoemate.data.epochDayOf
 import mitaoemate.data.minuteOf
 import mitaoemate.data.offMain
@@ -60,6 +63,7 @@ import mitaoemate.ui.EmptyView
 import mitaoemate.ui.GroupItem
 import mitaoemate.ui.INBOX
 import mitaoemate.ui.LocalNav
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.Page
 import mitaoemate.ui.ProblemView
 import mitaoemate.ui.Route
@@ -217,14 +221,34 @@ suspend fun pageOpened(page: String) {
 fun rememberUnseenChanges(): Int =
     AppStore.view.unseenChanges.coerceAtMost(Int.MAX_VALUE.toUInt()).toInt()
 
+/**
+ * The owner an inbox visit belongs to, normalised as the page watch
+ * normalises it: padding/case variants of one username are one owner,
+ * a blank name is nobody. [InboxScreen] keys its whole state on this,
+ * so an account change under a composed inbox can never keep showing
+ * — or MarkAllSeen/Clear, both blanket actions in the core — the
+ * previous student's changes against the next student's inbox.
+ */
+internal fun inboxOwnerKey(user: String?): String? =
+    user?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
 @Composable
 fun InboxRow(count: Int) {
     val nav = LocalNav.current
+    // Same demo gate as the Wrapped card (guarded multi-identity, standing
+    // only when nobody is named): the seeded demo changes must not read as
+    // real ERP changes from the More row either.
+    val demo = wrappedCardDemo(AppStore.view.account.username, AppStore.view.account.demo, LocalUser.current)
     GroupItem(
         "Changes",
         "more.inbox",
         Lucide.Bell,
-        if (count > 0) "$count new since you last checked" else "What changed on ERP",
+        when {
+            demo && count > 0 -> "$count new · demo data, fictional"
+            demo -> "Demo data · fictional"
+            count > 0 -> "$count new since you last checked"
+            else -> "What changed on ERP"
+        },
         onClick = { nav.push(Route.Screen(INBOX)) },
         highlight = count > 0,
         trailing = {
@@ -337,9 +361,27 @@ internal fun inboxFreshIds(unseen: Set<String>, firstIds: Set<String>, shownIds:
 internal fun inboxShouldReload(unseen: UInt, loaded: Boolean): Boolean = loaded && unseen > 0u
 
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun InboxScreen() {
+    val account = AppStore.view.account
+    // Owner isolation on the shell side (the core store is already
+    // namespace- and owner-stamp-bound): keying on the owner disposes
+    // the loaded list, fresh marks and any open clear dialog the
+    // moment the account changes, and cancels the visit's effects, so
+    // a stale list is never rendered for — or cleared against — the
+    // next student. The demo label is judged like the Wrapped card's:
+    // guarded multi-identity, so DEMO2026 in either slice is labelled
+    // before its standing flips and any real identity never is on a
+    // stale standing. The owner key stays the account username alone.
+    val demo = wrappedCardDemo(account.username, account.demo, LocalUser.current)
+    key(inboxOwnerKey(account.username)) {
+        InboxScreenContent(demo = demo)
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun InboxScreenContent(demo: Boolean) {
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
     var changes by remember { mutableStateOf<List<ErpInboxChange>?>(null) }
@@ -473,13 +515,23 @@ fun InboxScreen() {
         val list = changes
         if (list == null) {
             Box(Modifier.fillMaxSize().padding(padding), Alignment.Center) {
-                problem?.let { ProblemView(it, { round++ }, Modifier.testTag("inbox.error")) }
-                    ?: LoadingIndicator(Modifier.testTag("inbox.loading"))
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (demo) InboxDemoLabel(Modifier.padding(horizontal = 16.dp))
+                    problem?.let { ProblemView(it, { round++ }, Modifier.testTag("inbox.error")) }
+                        ?: LoadingIndicator(Modifier.testTag("inbox.loading"))
+                }
             }
             return@Page
         }
         if (list.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(padding), Alignment.Center) { EmptyView(Lucide.Bell, "No changes yet", Modifier.testTag("inbox.empty")) }
+            Box(Modifier.fillMaxSize().padding(padding), Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Labelled even empty (e.g. after clearing the seeded
+                    // demo changes): the screen is still demo data's.
+                    if (demo) InboxDemoLabel(Modifier.padding(horizontal = 16.dp))
+                    EmptyView(Lucide.Bell, "No changes yet", Modifier.testTag("inbox.empty"))
+                }
+            }
             return@Page
         }
         val newIds = fresh
@@ -491,6 +543,7 @@ fun InboxScreen() {
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 16.dp),
             verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
         ) {
+            if (demo) item("demo_label") { InboxDemoLabel(Modifier.padding(top = 2.dp, bottom = 8.dp)) }
             // Intersect with the rows shown: unseen ids fetched a moment earlier can
             // name a change since trimmed/cleared, and "5 new · 3 total" must not render.
             item("summary") { InboxSummary(list.count { it.id in newIds }, list.size) }
@@ -578,6 +631,31 @@ internal fun dayLabel(day: Int, today: Int): String = when (today.toLong() - day
     // the year, or last January reads as this January.
     in 2L..6L, in -6L..-2L -> formatDay(day, "EEEE, d MMMM")
     else -> formatDay(day, "EEEE, d MMMM yyyy")
+}
+
+/**
+ * Mock-honesty label, as on every feature screen: the demo account's
+ * inbox is seeded from its bundle (notices + summary percent), so it
+ * must never read as changes a real ERP sweep found. Callers gate it
+ * on the demo account (see [InboxScreen]); a real student's sweep-fed
+ * changes are never labelled.
+ */
+@Composable
+private fun InboxDemoLabel(modifier: Modifier = Modifier) {
+    val tone = AppTheme.tones.warning
+    Row(
+        modifier.fillMaxWidth().background(tone.subtle, MaterialTheme.shapes.medium)
+            .padding(horizontal = 12.dp, vertical = 8.dp).testTag("inbox.demo_label"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Lucide.Info, null, Modifier.size(18.dp), tint = tone.onSubtle)
+        Text(
+            "Demo data — not your ERP data. These changes are fictional.",
+            style = MaterialTheme.typography.bodySmall,
+            color = tone.onSubtle,
+        )
+    }
 }
 
 /** "5 new · 14 total" under the title, or "14 total · all caught up". */

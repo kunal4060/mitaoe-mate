@@ -65,8 +65,13 @@ internal fun ErpSearch(pages: List<ErpPage>?, recent: List<ErpPage>, onSelect: (
     val words = spaced(query).split(' ').filter { it.isNotEmpty() }
     // Recents are searchable too, menu loaded or not: a recent page the menu no
     // longer lists was offered empty-query but unfindable by name, and a query
-    // matching only a recent spun on the loading indicator instead.
-    val searchable = (all + recentShown).distinctBy { it.url }
+    // matching only a recent spun on the loading indicator instead. A recent
+    // and its current menu item are one page (label + safe route; the recent's
+    // url has no enc segment to exact-match), so a query never lists it twice:
+    // the menu item, first here, is the one offered.
+    val searchable = (all + recentShown).distinctBy {
+        normalizeErpLabel(it.title) + "\n" + erpSafeRoute(it.url).ifEmpty { it.url }
+    }
     val matches = searchable.filter { p ->
         val haystack = spaced("${p.title} ${sectionOf(p)}")
         words.all(haystack::contains) ||

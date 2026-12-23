@@ -1,4 +1,5 @@
-//! ERP traffic through the app's HTTP stack (OkHttp): Kotlin implements
+//! ERP traffic through the app's HTTP stack (`HttpURLConnection` by default;
+//! opt-in `HttpEngine`/Cronet on API 34+): Kotlin implements
 //! [`crate::host::NetPort`] for one hop; page-client follows redirects, decides retries and reads and
 //! writes the cookies (in the app's `CookieManager`, see [`crate::store::cookies`]). Mail forwarding
 //! sends its edge calls through it too. Without one set (host tests), page-client's default transport.

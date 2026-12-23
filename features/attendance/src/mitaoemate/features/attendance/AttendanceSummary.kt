@@ -12,6 +12,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -169,13 +171,20 @@ internal fun OverallSummaryCard(summary: AttendanceSummaryRecord, modifier: Modi
  */
 @Composable
 internal fun AbsentOdColumns(row: CourseAbsentOdRecord, modifier: Modifier = Modifier) {
-    StatCells(absentOdCells(row), modifier.testTag("attendance.course.absent_od"))
+    StatCells(
+        absentOdCells(row),
+        modifier
+            .testTag("attendance.course.absent_od")
+            // TalkBack hears the dash said out loud ("OD not printed"),
+            // not a bare "–" between two numbers.
+            .clearAndSetSemantics { contentDescription = absentOdDescription(row) },
+    )
 }
 
 /** Connected stat boxes, as the course-detail hero lays its counts out. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun StatCells(cells: List<SummaryCell>, modifier: Modifier = Modifier) {
+internal fun StatCells(cells: List<SummaryCell>, modifier: Modifier = Modifier) {
     val outer = AppTheme.shapes.cornerRadius(16.dp)
     val inner = AppTheme.shapes.cornerRadius(6.dp)
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -208,12 +217,14 @@ private fun StatCells(cells: List<SummaryCell>, modifier: Modifier = Modifier) {
  * An ERP-printed percent at ERP precision ("89.23%"), or "–" when
  * ERP printed none: no computed figure takes its place, and
  * trailing zeros the ERP did not print are not invented either
- * (85.0 reads "85%"). A non-finite percent (drifted data) reads
- * as no figure, not "NaN%"; out-of-range figures clamp to 0–100.
+ * (85.0 reads "85%"). A non-finite or out-of-range percent
+ * (drifted data — the parser already rejects both) reads as no
+ * figure, not "NaN%" and never clamped into an invented 0%/100%
+ * the ERP did not print.
  */
 internal fun erpPercentLabel(reported: Double?): String {
-    val value = reported?.takeIf { it.isFinite() } ?: return "–"
-    val hundredths = (value.coerceIn(0.0, 100.0) * 100).roundToInt()
+    val value = reported?.takeIf { it.isFinite() && it in 0.0..100.0 } ?: return "–"
+    val hundredths = (value * 100).roundToInt()
     val whole = hundredths / 100
     val fraction = hundredths % 100
     return when {

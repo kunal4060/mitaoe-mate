@@ -21,6 +21,7 @@ import mitaoemate.data.SemesterChoice
 import mitaoemate.features.settings.BackgroundSyncSetting
 import mitaoemate.features.settings.InsightsSetting
 import mitaoemate.features.settings.LiveUpdatesSetting
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.Space
 import mitaoemate.ui.shortSemesterName
 
@@ -31,8 +32,11 @@ fun Onboarding(onDone: () -> Unit) {
     val host = LocalHostAppActions.current
     val semester = SemesterChoice.semesters?.let { list -> list.items.firstOrNull { it.id == list.selected } }
     // Done fires a core call and the phase only flips when it lands; a second tap
-    // in between must not fire it again.
-    var doneTapped by rememberSaveable { mutableStateOf(false) }
+    // in between must not fire it again. Keyed on the account: saveable state
+    // outlives this screen, so the previous student's tap restored Done
+    // disabled (until the retry timer below) on the next account's setup page.
+    val user = LocalUser.current
+    var doneTapped by rememberSaveable(user) { mutableStateOf(false) }
     // If the core call fails the phase never flips: re-enable so Done can be retried
     // instead of leaving the student on a dead screen.
     LaunchedEffect(doneTapped) {

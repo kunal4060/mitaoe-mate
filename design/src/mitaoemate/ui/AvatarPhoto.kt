@@ -9,6 +9,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import mitaoemate.core.AppPhase
 import mitaoemate.core.SettingChange
 import mitaoemate.data.AppStore
 import mitaoemate.data.Settings
@@ -195,16 +196,28 @@ object AvatarPhoto {
 
     /**
      * Who an avatar change belongs to, from one shell snapshot: the signed-in
-     * account plus the student settings are kept for. They differ exactly in
-     * demo preview, where the account is the demo user but settings (and the
-     * avatar file) are still the saved student's.
+     * account (both identity slices — the account username and the phase user
+     * the shell provides as LocalUser) plus the student settings are kept for.
+     * They differ exactly in demo preview, where the account is the demo user
+     * but settings (and the avatar file) are still the saved student's.
      */
-    private data class Owner(val username: String?, val demo: Boolean, val student: String?) {
+    private data class Owner(
+        val username: String?,
+        val localUser: String?,
+        val demo: Boolean,
+        val student: String?,
+    ) {
         /** Demo preview over someone else's (or no) saved settings: not the avatar's owner. */
-        val demoPreview: Boolean get() = demo && !student.equals(DEMO_USERNAME, ignoreCase = true)
+        val demoPreview: Boolean get() = demoPreviewFor(demo, username, localUser, student)
 
         fun sameAccount(other: Owner): Boolean =
             username != null && username.equals(other.username, ignoreCase = true) && demo == other.demo &&
+                // The LocalUser slice must name the same identity too: it can
+                // flip to DEMO2026 (preview entered) or back to the real
+                // student while the account username and standing still lag,
+                // and a change begun on one side of that flip must not land
+                // on the other. Blank and missing both name nobody.
+                sameIdentity(localUser, other.localUser) &&
                 // The settings owner must be the same student too: a change
                 // begun in demo preview (settings = the saved student) that
                 // lands after the preview became the demo account's own
@@ -218,10 +231,13 @@ object AvatarPhoto {
 
     // The flow value, not the Compose view: a commit landing after Rust's
     // sign-out forget but before the main thread applies that view must
-    // already see the signed-out account, or it resurrects the photo.
+    // already see the signed-out account, or it resurrects the photo. The
+    // phase user read here is the very slice the shell provides as
+    // LocalUser (App.kt provides session.user), taken from the flow so the
+    // commit-time guard sees it before composition applies it.
     private fun owner(): Owner {
         val view = AppStore.flow.value
-        return Owner(view.account.username, view.account.demo, view.settings.student)
+        return Owner(view.account.username, phaseUser(view.phase), view.account.demo, view.settings.student)
     }
 
     /**
@@ -235,6 +251,42 @@ object AvatarPhoto {
      * and drops.
      */
     private val commitLock = Mutex()
+
+    /** Trimmed identity equality, blank counting as nobody named. */
+    private fun sameIdentity(a: String?, b: String?): Boolean {
+        val left = a?.trim()?.takeIf { it.isNotEmpty() }
+        val right = b?.trim()?.takeIf { it.isNotEmpty() }
+        return left == null && right == null || left != null && left.equals(right, ignoreCase = true)
+    }
+
+    /**
+     * Demo preview by guarded multi-identity (the canonical AccountIdentity
+     * rule, as in SemesterSheet): the account username and the LocalUser
+     * slice both judge who is signed in — DEMO2026 (trimmed, any case) named
+     * in either is the demo account even before its standing flips to Demo,
+     * so a preview entered over a real student's saved settings refuses
+     * avatar changes from the first named slice, not only once the standing
+     * catches up. Any real identity in either slice wins, so a real account
+     * is never refused on a stale Demo standing or DEMO2026 lingering in the
+     * other slice. Standing decides only when nobody is named (null/blank
+     * in both). The demo account's own settings (the trimmed settings owner
+     * is DEMO2026) are not a preview; a real student's — or nobody's — are,
+     * which keeps the steady-state preview (Demo standing, demo identity,
+     * real settings owner) refused exactly as before.
+     */
+    internal fun demoPreviewFor(
+        demoStanding: Boolean,
+        username: String?,
+        localUser: String?,
+        student: String?,
+    ): Boolean {
+        val identities = listOf(username, localUser)
+            .mapNotNull { it?.trim()?.takeIf { name -> name.isNotEmpty() } }
+        val demoAccount = identities.none { !it.equals(DEMO_USERNAME, ignoreCase = true) } &&
+            (demoStanding || identities.any { it.equals(DEMO_USERNAME, ignoreCase = true) })
+        val ownSettings = student?.trim()?.equals(DEMO_USERNAME, ignoreCase = true) == true
+        return demoAccount && !ownSettings
+    }
 
     /** Demo preview over the saved student's settings: changes are refused. */
     internal fun isDemoPreview(): Boolean = owner().demoPreview
@@ -342,6 +394,19 @@ object AvatarPhoto {
     }
 }
 
+/**
+ * The user a phase names — the slice the shell provides as LocalUser
+ * (`session.user` in App.kt); null while booting, failed or signed out.
+ */
+private fun phaseUser(phase: AppPhase): String? = when (phase) {
+    AppPhase.Booting, is AppPhase.BootFailed, AppPhase.SignedOut -> null
+    is AppPhase.LoadingAccount -> phase.user
+    is AppPhase.InviteGate -> phase.user
+    is AppPhase.PickingSemester -> phase.user
+    is AppPhase.Onboarding -> phase.user
+    is AppPhase.Ready -> phase.user
+}
+
 @Composable
 fun rememberAvatarBitmap(): State<ImageBitmap?> {
     val view = AppStore.view
@@ -349,8 +414,10 @@ fun rememberAvatarBitmap(): State<ImageBitmap?> {
     // Owner plus path, not path alone: an account switch that lands on the
     // same minted name (restore, clock rollback) changes neither the path
     // string nor a path-keyed producer, so the previous student's bitmap
-    // stayed on the new account indefinitely.
-    val key = Triple(view.account.username, view.account.demo, view.settings.student) to path
+    // stayed on the new account indefinitely. The LocalUser slice rides
+    // along: it can flip identity while username, standing, settings owner
+    // and path all still read the same.
+    val key = listOf(view.account.username, view.account.demo, view.settings.student, phaseUser(view.phase)) to path
     // No path, no cached photo: sign-out deletes the file and clears the
     // path in Rust, but nothing cleared this cache, so the previous
     // student's bitmap stayed in memory (and could be peeked for a reused
@@ -361,7 +428,7 @@ fun rememberAvatarBitmap(): State<ImageBitmap?> {
     // photo on the new account until the load lands. Tagging the result with
     // the owner+path it belongs to and only surfacing a match shows initials
     // instead of someone else's photo.
-    val loaded = produceState<Pair<Pair<Triple<String?, Boolean, String?>, String?>, ImageBitmap?>?>(null, key) {
+    val loaded = produceState<Pair<Pair<List<Any?>, String?>, ImageBitmap?>?>(null, key) {
         value = key to path?.let { AvatarPhoto.load(it) }
     }
     return remember(key, loaded) {
@@ -392,12 +459,14 @@ internal expect fun rememberSaveErpAvatar(): suspend (String, Long) -> Unit
 
 /**
  * Public wrapper over the internal ERP-photo seam for features outside design:
- * applies ERP's photo (base64) as the avatar, beginning a fresh
- * [AvatarPhoto.beginChange] token per call so a superseded apply cannot commit
- * over a newer pick/remove. All size/decode caps and owner/demo checks stay in
- * the internal save/commit path. The returned lambda is stable across
- * recompositions (callers key effects on it), always delegating to the latest
- * platform saver.
+ * auto-applies ERP's photo (base64) as the avatar into an empty slot only,
+ * beginning a fresh [AvatarPhoto.beginChange] token per call so a superseded
+ * apply cannot commit over a newer pick/remove. A photo already set — picked
+ * or previously applied — is never overwritten here; replacing it is the
+ * avatar menu's explicit "Use ERP photo", which takes the internal seam.
+ * All size/decode caps and owner/demo checks stay in the internal
+ * save/commit path. The returned lambda is stable across recompositions
+ * (callers key effects on it), always delegating to the latest platform saver.
  */
 @Composable
 fun rememberApplyErpPhoto(): suspend (String) -> Unit {
@@ -410,6 +479,13 @@ fun rememberApplyErpPhoto(): suspend (String) -> Unit {
             // still decoding underneath the preview, only to be refused
             // at commit anyway.
             if (AvatarPhoto.isDemoPreview()) error("demo preview")
+            // Empty slot only, judged on the flow value (the caller's
+            // hasAvatar reads the Compose view, which can lag a pick that
+            // just landed), and likewise before beginChange so refusing
+            // cannot cancel a pick still decoding into the empty slot —
+            // that pick's token then supersedes this apply at commit if
+            // the slot was empty here but the pick lands first.
+            if (AppStore.flow.value.settings.avatarPath != null) error("avatar already set")
             currentSave(base64, AvatarPhoto.beginChange())
         }
     }

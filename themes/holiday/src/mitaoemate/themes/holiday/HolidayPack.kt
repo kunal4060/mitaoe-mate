@@ -281,6 +281,20 @@ private fun winterGalaColorScheme(dark: Boolean, pureBlack: Boolean): Pair<Color
             surfaceContainer = Color(0xFFEDE6D9),
             surfaceContainerHigh = Color(0xFFE6DEC9),
             surfaceContainerHighest = Color(0xFFDDD4BE),
+            // Fixed roles are identical in light, dark and pure-black (M3 definition):
+            // light accent tones, dark on-Fixed text, variant readable on FixedDim.
+            primaryFixed = Color(0xFFD5EFE0),
+            primaryFixedDim = Color(0xFFA9DFC0),
+            onPrimaryFixed = Color(0xFF0A2E19),
+            onPrimaryFixedVariant = Color(0xFF165B33),
+            secondaryFixed = Color(0xFFF7E9C4),
+            secondaryFixedDim = Color(0xFFEFD894),
+            onSecondaryFixed = Color(0xFF332300),
+            onSecondaryFixedVariant = Color(0xFF7A5808),
+            tertiaryFixed = Color(0xFFFEE2E2),
+            tertiaryFixedDim = Color(0xFFFECACA),
+            onTertiaryFixed = Color(0xFF450A0A),
+            onTertiaryFixedVariant = Color(0xFF991B1B),
         )
     } else {
         val bg = if (pureBlack) Color.Black else Color(0xFF0C1612)
@@ -326,6 +340,18 @@ private fun winterGalaColorScheme(dark: Boolean, pureBlack: Boolean): Pair<Color
             surfaceContainer = mid,
             surfaceContainerHigh = high,
             surfaceContainerHighest = highest,
+            primaryFixed = Color(0xFFD5EFE0),
+            primaryFixedDim = Color(0xFFA9DFC0),
+            onPrimaryFixed = Color(0xFF0A2E19),
+            onPrimaryFixedVariant = Color(0xFF165B33),
+            secondaryFixed = Color(0xFFF7E9C4),
+            secondaryFixedDim = Color(0xFFEFD894),
+            onSecondaryFixed = Color(0xFF332300),
+            onSecondaryFixedVariant = Color(0xFF7A5808),
+            tertiaryFixed = Color(0xFFFEE2E2),
+            tertiaryFixedDim = Color(0xFFFECACA),
+            onTertiaryFixed = Color(0xFF450A0A),
+            onTertiaryFixedVariant = Color(0xFF991B1B),
         )
     }
 

@@ -1,13 +1,21 @@
 # MITAOE Mate — Design/UI/UX Review (3-loop critic pass, 21 Dec 2026)
 
-> **Snapshot review — several findings have since been fixed** (demo-only
-> login hard-disabled, payment surface removed, Hindi/Marathi string table
+> **Snapshot review — several findings have since been fixed** (payment
+> surface removed, Hindi/Marathi string table
 > in `app/res/values{,-hi,-mr}` + design `Strings.kt`, 3 widgets declared).
 > Current state of record: docs/COORDINATION.md "Current state"; where this
 > review's counts/copy disagree with it, this review is history.
+>
+> **Current truth (23 Dec 2026):** real ERP login is enabled
+> (`REAL_ERP_LOGIN_ENABLED = true`) with **manual captcha only**;
+> auto-captcha is uncalibrated/off; real-ERP wiring is in progress on the
+> `wiring-real-erp` branch (fetch / sweep / term discovery / owner stamp
+> wired locally, push pending); demo stays separate and labelled;
+> **payment never, fees read-only**. Demo-only / hard-disabled wording
+> below is the dated audit state, not current truth.
 
 Kunal asked: are we forgetting anything about design/UI/UX? Three loops:
-Loop 1 completeness audit vs MITAOE Mate design, Loop 2 self-attack
+Loop 1 completeness audit vs Vitap Mate design, Loop 2 self-attack
 (MITAOE realities + accessibility/edge cases), Loop 3 this prioritised fix
 list. Docs only — build team owns code. Severity: **P0** blocks users or
 misleads about credentials/money · **P1** shipped-default failure ·

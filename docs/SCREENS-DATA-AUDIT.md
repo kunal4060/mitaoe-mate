@@ -1,5 +1,25 @@
 # MITAOE Mate — Screens data-binding audit (attendance / timetable / marks / fees / notices / exams)
 
+> **Current truth (23 Dec 2026):** real ERP login is enabled
+> (`REAL_ERP_LOGIN_ENABLED = true`) with **manual captcha only**;
+> auto-captcha is uncalibrated/off; real-ERP wiring is in progress on the
+> `wiring-real-erp` branch (fetch / sweep / term discovery / owner stamp
+> wired locally, push pending); demo stays separate and labelled;
+> **payment never, fees read-only**. Demo-only / hard-disabled wording
+> below is the dated audit state, not current truth.
+> **Post-wiring (23 Dec 2026, not pushed):** the 11 implemented pages'
+> converters/accessors/watch rows are done; demo seeding covers the
+> bundle's 26 keys; demo-vs-real uses the predicate-guarded
+> multi-identity rule (any real identity wins); the exam-fee guard
+> refuses "Apply for Exam Fees" everywhere Online Payment is refused;
+> security F1/F2 fixes are in. On this audit's own fees gaps: F1/F2
+> below described the old Kotlin mock shape — the bridge record now
+> carries the ERP-printed applied/paid/excess/outstanding paise,
+> receipt date/no (text only) and cancelled flag, and instalments
+> carry label/due/fine/payable with **no invented paid flag**, so
+> those two shape gaps are closed at the record/converter layer
+> (dated audit text below preserved). Local test snapshot (23 Dec 2026, pre-push tree; counts only, not a green claim): Kotlin 906/848/58 discovered @Test methods; mmate-core demo-filter 24, erp_recent 22; last recorded full mmate-core run 442 pass / 1 fail — failing test, run time and command not recorded, and no re-run is recorded after the 05:48 IST erp_recent.rs/demo.rs edits, so treat the 442/1 figure as stale until re-run. Manual captcha only; auto-captcha uncalibrated. No push, CI-green or APK claimed for this state.
+
 Audit + first safe increment, 22 Dec 2026. Priority (Kunal, 22 Dec 07:45 IST):
 parser/data-layer first — real ERP data reaching screens. **Payment is
 permanently out** (fees read-only display only); decisions are flagged, not

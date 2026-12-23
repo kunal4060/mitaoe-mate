@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -96,6 +97,7 @@ import mitaoemate.ui.StatTile
 import mitaoemate.ui.StatusChip
 import mitaoemate.ui.ToastTone
 import mitaoemate.ui.ToneBadge
+import mitaoemate.ui.focusRing
 import mitaoemate.ui.rememberHaptics
 import mitaoemate.ui.showToast
 import mitaoemate.ui.tappable
@@ -114,6 +116,7 @@ import mitaoemate.ui.system.MOTION_GENTLE
 import mitaoemate.ui.system.MOTION_REDUCED
 import mitaoemate.ui.system.MOTION_SNAPPY
 import mitaoemate.ui.system.SavedPreset
+import mitaoemate.ui.system.SurfaceRole
 import mitaoemate.ui.system.ThemeEffects
 import mitaoemate.ui.system.ThemeParam
 import kotlin.math.round
@@ -706,7 +709,7 @@ fun ThemeStudioScreen() {
                 }
             },
         ) {
-            OutlinedTextField(
+            ThemeStudioTextField(
                 value = name,
                 // Cap without splitting a surrogate pair: a lone half-emoji in the
                 // name would persist as a broken character in the saved mix.
@@ -736,7 +739,7 @@ fun ThemeStudioScreen() {
                 }
             },
         ) {
-            OutlinedTextField(
+            ThemeStudioTextField(
                 value = raw,
                 // Bound pasted input before it reaches state/parser. Keep one
                 // char past the cap as an over-cap marker: truncating exactly
@@ -783,7 +786,7 @@ fun ThemeStudioScreen() {
                         .background(validArgb?.let(::Color) ?: MaterialTheme.colorScheme.surfaceContainerHighest)
                         .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
                 )
-                OutlinedTextField(
+                ThemeStudioTextField(
                     value = hex,
                     // 12, not 7: validArgb trims, so a pasted " #4F46E5 " must
                     // survive the cap whole instead of truncating a digit off.
@@ -796,6 +799,72 @@ fun ThemeStudioScreen() {
             }
         }
     }
+}
+
+/**
+ * The Theme Studio dialogs' text field, themed by the active pack instead of
+ * raw Material defaults. The design system has no text-field control of its
+ * own — [mitaoemate.ui.system.ControlRenderer] covers Button, ChoiceChip,
+ * Switch, Slider and friends, and `TextDialog` is a whole single-line dialog
+ * (no placeholder/prefix/multiline/supporting text), not a field — so, as in
+ * the OD form's wrapper, this is where the pack is honoured: the outline
+ * shape is the pack's [SurfaceRole.Input] shape (the role packs already
+ * style for inputs), colours come from [AppTheme.colors]/[AppTheme.tones],
+ * the type from the themed [MaterialTheme.typography], and keyboard focus
+ * gets the same [focusRing] every design-system control wrapper adds.
+ *
+ * Behaviour is the underlying field's, unchanged: value/onValueChange (and
+ * with them the call sites' length caps), [singleLine]/[minLines]/[maxLines],
+ * label, placeholder, prefix and supporting text pass straight through.
+ */
+@Composable
+private fun ThemeStudioTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = false,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    label: @Composable () -> Unit,
+    placeholder: (@Composable () -> Unit)? = null,
+    prefix: (@Composable () -> Unit)? = null,
+    supportingText: (@Composable () -> Unit)? = null,
+) {
+    val colors = AppTheme.colors
+    val tones = AppTheme.tones
+    val shape = AppTheme.design.surface.containerShape(SurfaceRole.Input, AppTheme.shapes.medium)
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.focusRing(shape),
+        textStyle = MaterialTheme.typography.bodyLarge,
+        label = label,
+        placeholder = placeholder,
+        prefix = prefix,
+        supportingText = supportingText,
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        shape = shape,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = colors.foreground,
+            unfocusedTextColor = colors.foreground,
+            disabledTextColor = colors.mutedForeground,
+            focusedContainerColor = colors.card,
+            unfocusedContainerColor = colors.card,
+            disabledContainerColor = colors.muted,
+            cursorColor = tones.accent,
+            focusedBorderColor = tones.accent,
+            unfocusedBorderColor = colors.border,
+            disabledBorderColor = colors.border,
+            focusedLabelColor = tones.accent,
+            unfocusedLabelColor = colors.mutedForeground,
+            disabledLabelColor = colors.mutedForeground,
+            focusedPlaceholderColor = colors.mutedForeground,
+            unfocusedPlaceholderColor = colors.mutedForeground,
+            disabledPlaceholderColor = colors.mutedForeground,
+        ),
+    )
 }
 
 @Composable

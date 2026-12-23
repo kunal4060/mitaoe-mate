@@ -8,17 +8,22 @@
 
 use super::problem::Problem;
 use crate::erp_pages::{
-    ErpAcademicCalendar, ErpAttendance, ErpExamSchedule, ErpFees, ErpInternalMarks, ErpNotices,
-    ErpProfile, ErpResults, ErpTimetable,
+    ErpAcademicCalendar, ErpAdmitCard, ErpAssignments, ErpAttendance, ErpAttendanceDetail,
+    ErpCourseRegistered, ErpDashboard, ErpExamRegistration, ErpExamSchedule, ErpFeedback, ErpFees,
+    ErpGrievanceHistory, ErpInternalMarks, ErpMentor, ErpNotices, ErpOdRecords, ErpPlacements,
+    ErpProfile, ErpResults, ErpStudentDetail, ErpTimetable,
 };
-use erp_analytics::records::AttendanceDetail;
 
 /// Every page a screen watches. [`PageId::name`] gives its id in logs, flows and queue keys.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum PageId {
     Attendance,
-    /// `item`: the course key.
+    /// `item`: the course code (the popup's identity; a legacy
+    /// `<code>.theory`/`.lab` key is normalised to the code by the
+    /// bridge accessor). The popup postback is unverified, so the
+    /// watch reads the bridge cache envelope and the fetch refuses
+    /// honestly until that mechanics capture lands.
     AttendanceDetail,
     Timetable,
     /// The light academic calendar (holidays + exam sittings); no item.
@@ -39,6 +44,42 @@ pub enum PageId {
     Fees,
     /// MITAOE ERP notices. Same not-yet-wired state as [`PageId::Fees`].
     Notices,
+    /// MITAOE ERP dashboard widgets in one record (`ErpDashboard`):
+    /// the home screen's one-fetch summary; the dedicated pages
+    /// carry the deeper grain.
+    Dashboard,
+    /// MITAOE ERP Exam Registration grid (`ErpExamRegistration`):
+    /// registered papers/status as printed, read-only.
+    ExamRegistration,
+    /// MITAOE ERP Admit Card table (`ErpAdmitCard`): seat numbers
+    /// as printed; the card document stays a host download through
+    /// the session, never a stored URL.
+    AdmitCard,
+    /// MITAOE ERP Student Complete Detail identity tabs
+    /// (`ErpStudentDetail`): generic sections, privacy-sensitive,
+    /// cache stays on-device.
+    StudentDetail,
+    /// MITAOE ERP Course Registered tab (`ErpCourseRegistered`):
+    /// also the join source for timetable course names.
+    CourseRegistered,
+    /// MITAOE ERP OD records (`ErpOdRecords`): the read side only;
+    /// applying is a write action, not a page watch.
+    OdRecords,
+    /// MITAOE ERP Placement Scheduled drives (`ErpPlacements`);
+    /// salary stays verbatim text.
+    Placement,
+    /// MITAOE ERP assignments count (`ErpAssignments`): a count
+    /// only — the detail behind it is unverified.
+    Assignments,
+    /// MITAOE ERP Mentor-Mentee tab (`ErpMentor`): generic
+    /// sections, mentor name lifted only when plainly labelled.
+    Mentor,
+    /// MITAOE ERP Student Feedback table, read side
+    /// (`ErpFeedback`); submitting is a write action.
+    Feedback,
+    /// MITAOE ERP Grievance Redressal history
+    /// (`ErpGrievanceHistory`); filing is a write action.
+    GrievanceHistory,
 }
 
 impl PageId {
@@ -55,6 +96,17 @@ impl PageId {
             Self::Profile => "profile",
             Self::Fees => "fees",
             Self::Notices => "notices",
+            Self::Dashboard => "dashboard",
+            Self::ExamRegistration => "exam_registration",
+            Self::AdmitCard => "admit_card",
+            Self::StudentDetail => "student_detail",
+            Self::CourseRegistered => "course_registered",
+            Self::OdRecords => "od_records",
+            Self::Placement => "placement",
+            Self::Assignments => "assignments",
+            Self::Mentor => "mentor",
+            Self::Feedback => "feedback",
+            Self::GrievanceHistory => "grievance_history",
         }
     }
 
@@ -71,6 +123,17 @@ impl PageId {
             Self::Profile => "profile",
             Self::Fees => "fees",
             Self::Notices => "notices",
+            Self::Dashboard => "dashboard",
+            Self::ExamRegistration => "exam_registration",
+            Self::AdmitCard => "admit_card",
+            Self::StudentDetail => "student_detail",
+            Self::CourseRegistered => "course_registered",
+            Self::OdRecords => "od_records",
+            Self::Placement => "placement",
+            Self::Assignments => "assignments",
+            Self::Mentor => "mentor",
+            Self::Feedback => "feedback",
+            Self::GrievanceHistory => "grievance_history",
         }
     }
 
@@ -87,6 +150,17 @@ impl PageId {
             Self::Profile => "Profile",
             Self::Fees => "Fees",
             Self::Notices => "Notices",
+            Self::Dashboard => "Dashboard",
+            Self::ExamRegistration => "Exam registration",
+            Self::AdmitCard => "Admit card",
+            Self::StudentDetail => "Student detail",
+            Self::CourseRegistered => "Registered courses",
+            Self::OdRecords => "OD records",
+            Self::Placement => "Placement",
+            Self::Assignments => "Assignments",
+            Self::Mentor => "Mentor",
+            Self::Feedback => "Feedback",
+            Self::GrievanceHistory => "Grievance history",
         }
     }
 }
@@ -118,12 +192,16 @@ pub enum PageStatus {
 }
 
 /// Decoded payload of a watched page, matching every variant of [`PageId`]
-/// (legacy ERP records, plus the MITAOE ERP attendance/timetable/exams/grades/fees/notices/profile records).
+/// (the MITAOE ERP bridge records: attendance and its class-history
+/// detail, timetable, calendar, marks, exams, grades, profile, fees,
+/// notices, dashboard, exam registration, admit card, student
+/// detail, registered courses, OD records, placement, assignments,
+/// mentor, feedback and grievance history).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum PageContent {
     Attendance { data: ErpAttendance },
-    AttendanceDetail { data: AttendanceDetail },
+    AttendanceDetail { data: ErpAttendanceDetail },
     Timetable { data: ErpTimetable },
     Calendar { data: ErpAcademicCalendar },
     Marks { data: ErpInternalMarks },
@@ -132,6 +210,17 @@ pub enum PageContent {
     Profile { data: ErpProfile },
     Fees { data: ErpFees },
     Notices { data: ErpNotices },
+    Dashboard { data: ErpDashboard },
+    ExamRegistration { data: ErpExamRegistration },
+    AdmitCard { data: ErpAdmitCard },
+    StudentDetail { data: ErpStudentDetail },
+    CourseRegistered { data: ErpCourseRegistered },
+    OdRecords { data: ErpOdRecords },
+    Placement { data: ErpPlacements },
+    Assignments { data: ErpAssignments },
+    Mentor { data: ErpMentor },
+    Feedback { data: ErpFeedback },
+    GrievanceHistory { data: ErpGrievanceHistory },
 }
 
 /// One update pushed by a page watch: always the latest [`PageStatus`], with [`PageContent`] only
@@ -417,6 +506,17 @@ fn page_display_name(id: &str) -> String {
         "profile" => PageId::Profile.display_name(),
         "fees" => PageId::Fees.display_name(),
         "notices" => PageId::Notices.display_name(),
+        "dashboard" => PageId::Dashboard.display_name(),
+        "exam_registration" => PageId::ExamRegistration.display_name(),
+        "admit_card" => PageId::AdmitCard.display_name(),
+        "student_detail" => PageId::StudentDetail.display_name(),
+        "course_registered" => PageId::CourseRegistered.display_name(),
+        "od_records" => PageId::OdRecords.display_name(),
+        "placement" => PageId::Placement.display_name(),
+        "assignments" => PageId::Assignments.display_name(),
+        "mentor" => PageId::Mentor.display_name(),
+        "feedback" => PageId::Feedback.display_name(),
+        "grievance_history" => PageId::GrievanceHistory.display_name(),
         "semesters" => "Semesters",
         _ => {
             // An unknown id is shown to the student: control and
@@ -802,6 +902,172 @@ mod tests {
     }
 
     #[test]
+    fn erp_bridge_pages_have_names_and_content() {
+        // The eleven bridge pages that had parser payloads but no
+        // domain record: each PageId name is its `erp-proto` spec
+        // name (logs, flows and queue keys), the sync label matches
+        // it, and PageContent carries the domain record unchanged.
+        for (page, name, display) in [
+            (PageId::Dashboard, "dashboard", "Dashboard"),
+            (
+                PageId::ExamRegistration,
+                "exam_registration",
+                "Exam registration",
+            ),
+            (PageId::AdmitCard, "admit_card", "Admit card"),
+            (PageId::StudentDetail, "student_detail", "Student detail"),
+            (
+                PageId::CourseRegistered,
+                "course_registered",
+                "Registered courses",
+            ),
+            (PageId::OdRecords, "od_records", "OD records"),
+            (PageId::Placement, "placement", "Placement"),
+            (PageId::Assignments, "assignments", "Assignments"),
+            (PageId::Mentor, "mentor", "Mentor"),
+            (PageId::Feedback, "feedback", "Feedback"),
+            (
+                PageId::GrievanceHistory,
+                "grievance_history",
+                "Grievance history",
+            ),
+        ] {
+            assert_eq!(page.name(), name);
+            assert_eq!(page.sync_name(), name);
+            assert_eq!(page.display_name(), display);
+            assert_eq!(page_display_name(name), display);
+            assert_eq!(page_id_name(page), name);
+        }
+        assert_eq!(
+            waiting_for(&["admit_card".into()]).as_deref(),
+            Some("Waiting for Admit card to finish")
+        );
+
+        let dashboard = ErpDashboard {
+            institute: Vec::new(),
+            attendance_overall_percent: None,
+            assignments_count: None,
+            announcements: Vec::new(),
+            notifications: Vec::new(),
+            today_timetable: Vec::new(),
+            class_timetable: Vec::new(),
+            attendance_by_subject: Vec::new(),
+            exam_timetable: Vec::new(),
+            placement: Vec::new(),
+            holidays: Vec::new(),
+            notices: Vec::new(),
+            is_empty: true,
+            fetched_at_unix: 0,
+        };
+        assert!(matches!(
+            PageContent::Dashboard { data: dashboard },
+            PageContent::Dashboard { .. }
+        ));
+        assert!(matches!(
+            PageContent::ExamRegistration {
+                data: ErpExamRegistration {
+                    semester: None,
+                    session: None,
+                    rows: Vec::new(),
+                    registered_count: 0,
+                    fetched_at_unix: 0,
+                }
+            },
+            PageContent::ExamRegistration { .. }
+        ));
+        assert!(matches!(
+            PageContent::AdmitCard {
+                data: ErpAdmitCard {
+                    rows: Vec::new(),
+                    download_available: false,
+                    fetched_at_unix: 0,
+                }
+            },
+            PageContent::AdmitCard { .. }
+        ));
+        assert!(matches!(
+            PageContent::StudentDetail {
+                data: ErpStudentDetail {
+                    sections: Vec::new(),
+                    fetched_at_unix: 0,
+                }
+            },
+            PageContent::StudentDetail { .. }
+        ));
+        assert!(matches!(
+            PageContent::CourseRegistered {
+                data: ErpCourseRegistered {
+                    session: None,
+                    semester: None,
+                    courses: Vec::new(),
+                    registration_slip_available: false,
+                    total_credits: None,
+                    audit_count: 0,
+                    honor_count: 0,
+                    backlog_count: 0,
+                    fetched_at_unix: 0,
+                }
+            },
+            PageContent::CourseRegistered { .. }
+        ));
+        assert!(matches!(
+            PageContent::OdRecords {
+                data: ErpOdRecords {
+                    records: Vec::new(),
+                    fetched_at_unix: 0,
+                }
+            },
+            PageContent::OdRecords { .. }
+        ));
+        assert!(matches!(
+            PageContent::Placement {
+                data: ErpPlacements {
+                    drives: Vec::new(),
+                    fetched_at_unix: 0,
+                }
+            },
+            PageContent::Placement { .. }
+        ));
+        assert!(matches!(
+            PageContent::Assignments {
+                data: ErpAssignments {
+                    count: None,
+                    fetched_at_unix: 0,
+                }
+            },
+            PageContent::Assignments { .. }
+        ));
+        assert!(matches!(
+            PageContent::Mentor {
+                data: ErpMentor {
+                    mentor_name: None,
+                    sections: Vec::new(),
+                    fetched_at_unix: 0,
+                }
+            },
+            PageContent::Mentor { .. }
+        ));
+        assert!(matches!(
+            PageContent::Feedback {
+                data: ErpFeedback {
+                    rows: Vec::new(),
+                    fetched_at_unix: 0,
+                }
+            },
+            PageContent::Feedback { .. }
+        ));
+        assert!(matches!(
+            PageContent::GrievanceHistory {
+                data: ErpGrievanceHistory {
+                    history: Vec::new(),
+                    fetched_at_unix: 0,
+                }
+            },
+            PageContent::GrievanceHistory { .. }
+        ));
+    }
+
+    #[test]
     fn erp_fees_and_notices_pages_have_names_and_content() {
         for (page, name, display) in [
             (PageId::Fees, "fees", "Fees"),
@@ -857,6 +1123,28 @@ mod tests {
                 data: attendance.clone()
             },
             PageContent::Attendance { data: attendance }
+        );
+        // Class history rides the clean bridge record, not the
+        // legacy analytics one; its PageId names are the queue/log
+        // id, the sync label and the student-facing label.
+        assert_eq!(PageId::AttendanceDetail.name(), "attendance_detail");
+        assert_eq!(PageId::AttendanceDetail.sync_name(), "history");
+        assert_eq!(PageId::AttendanceDetail.display_name(), "Class history");
+        let detail = ErpAttendanceDetail {
+            course_code: "23CS301".into(),
+            course_name: None,
+            entries: Vec::new(),
+            present_count: 0,
+            absent_count: 0,
+            od_count: 0,
+            other_count: 0,
+            fetched_at_unix: 0,
+        };
+        assert_eq!(
+            PageContent::AttendanceDetail {
+                data: detail.clone()
+            },
+            PageContent::AttendanceDetail { data: detail }
         );
         // Timetable rides the clean bridge record, not the legacy one.
         let timetable = ErpTimetable {

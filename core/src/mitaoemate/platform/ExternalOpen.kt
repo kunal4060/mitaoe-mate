@@ -65,11 +65,47 @@ private val PAYMENT_URL_TOKENS = listOf(
     "payonline",
     "payfees",
     "proceedtopay",
+    // The ERP's "Apply for Exam Fees" route: its path need not carry a pay
+    // word at all, so the exam-fee name itself is the needle. These are
+    // matched segment/compound-aware ([isExamFeeSegments]), not squashed
+    // like the tokens around them — squashing would also read the benign
+    // "exam/feedback" as an exam fee.
+    "examfee",
+    "examfees",
+    // The reversed flat spellings of the same route ("feeexam",
+    // "feesexamination"): segment/compound-aware like the forward ones, so
+    // "fee/examfeedback" (fees beside exam feedback) still opens.
+    "feeexam",
+    "feesexam",
+    "feeexamination",
+    "feesexamination",
     // "paygateway" carries no delimiter either, and unlike a bare "gateway"
     // segment (below) it is payment-specific in every context.
     "paygateway",
     "freecharge",
     "sbiepay",
+    // The fee-office route names: a same-origin /generateChallan, /remittance,
+    // /neftTransfer or /netBanking is the payment page under its office name,
+    // as the label guard already held for "Generate Challan"/"NEFT". Judged
+    // segment-aware in isFeeOfficeSegment (contains for challan/remit/
+    // netbanking, segment edge for the bank-transfer acronyms, so
+    // "glimpses" and "online/ftp" stay ordinary); the long ones also match
+    // squashed below, so "net/banking" is net banking too.
+    "challan",
+    "remit",
+    "remittance",
+    "netbanking",
+    "neft",
+    "rtgs",
+    "imps",
+)
+
+/**
+ * The exam-fee tokens in [PAYMENT_URL_TOKENS], judged by [isExamFeeSegments]
+ * instead of the squashed scan.
+ */
+private val EXAM_FEE_TOKENS = setOf(
+    "examfee", "examfees", "feeexam", "feesexam", "feeexamination", "feesexamination",
 )
 
 /**
@@ -254,21 +290,108 @@ private fun isPayCompoundSegment(segment: String): Boolean =
     segment.length > 3 && segment.endsWith("pay")
 
 /**
+ * True when [segments] name the ERP exam-fee route, segment- or compound-aware:
+ * a segment carrying "examfee"/"examfees" ("applyforexamfees", "examfeeapply")
+ * or the delimited pair beside each other ("exam-fees", "exam/feeapply",
+ * "applyforexam/fees"). Not a squashed substring scan: "exam/feedback" and
+ * "examfeedback" spell exam+feedback, not an exam fee, and a read-only
+ * "fees/details" or "billing/details" display carries no exam segment at all.
+ * Shared by the host+path and tail tests so neither spelling slips one route.
+ */
+private fun isExamFeeSegments(segments: List<String>): Boolean =
+    segments.any { isExamFeeSegment(it) } ||
+        segments.windowed(2).any { (first, second) ->
+            (first.endsWith("exam") && isFeeSegment(second)) ||
+                // The reversed pair ("fees/exam", "applyforfees/examination"),
+                // exact on the exam side so "fees/example" stays ordinary.
+                ((first == "fee" || first == "fees" ||
+                    first.endsWith("forfee") || first.endsWith("forfees")) &&
+                    (second == "exam" || second == "examination"))
+        }
+
+/**
+ * Fee-office route names inside one segment: challan/remit/netbanking match
+ * anywhere in the segment ("generatechallan", "feeremittance"), the
+ * bank-transfer acronyms only at a segment edge ("nefttransfer",
+ * "transferneft") — "glimpses" carries "imps" without being a transfer,
+ * and a squashed scan would read "online/ftp" as NEFT across the boundary.
+ */
+private fun isFeeOfficeSegment(segment: String): Boolean =
+    FEE_OFFICE_CONTAINS_TOKENS.any { it in segment } ||
+        FEE_OFFICE_EDGE_TOKENS.any { segment.startsWith(it) || segment.endsWith(it) }
+
+private val FEE_OFFICE_CONTAINS_TOKENS = listOf("challan", "remit", "netbanking")
+private val FEE_OFFICE_EDGE_TOKENS = listOf("neft", "rtgs", "imps")
+
+/**
+ * A read-only amount-due route segment ("billpayableamount",
+ * "feepayabledetails"): the "pay" is the adjective "payable", not the verb,
+ * so the squashed feepay/billpay token scan must not refuse it. Only a
+ * benign amount/details suffix is exempt — "billpayablenow" stays a pay
+ * route, exactly as the label guard holds "FeesPayableNow".
+ */
+private val PAYABLE_ROUTE_SEGMENT = Regex(
+    "^(fee|fees|bill|online|hostel)payable" +
+        "(information|details?|amounts?|balance|status|summary|history|statement|total|info)*$",
+)
+
+private fun isExamFeeSegment(segment: String): Boolean {
+    var at = segment.indexOf("examfee")
+    while (at >= 0) {
+        if (!isBenignFeeContinuation(segment.substring(at + "examfee".length))) return true
+        at = segment.indexOf("examfee", at + 1)
+    }
+    // The reversed flat spellings ("feeexam", "feesexamination"): the needle
+    // ends in the exam word, so a following "feedback" is exam feedback
+    // beside fees ("feeexamfeedback"), not an exam fee.
+    for (needle in REVERSED_EXAM_FEE_NEEDLES) {
+        var reversedAt = segment.indexOf(needle)
+        while (reversedAt >= 0) {
+            if (!segment.substring(reversedAt + needle.length).startsWith("feedback")) return true
+            reversedAt = segment.indexOf(needle, reversedAt + 1)
+        }
+    }
+    return false
+}
+
+private val REVERSED_EXAM_FEE_NEEDLES =
+    listOf("feeexamination", "feesexamination", "feeexam", "feesexam")
+
+/** A delimited fee word or compound ("fee", "feesapply"), never "feedback"/"feeling". */
+private fun isFeeSegment(segment: String): Boolean =
+    segment.startsWith("fee") && !isBenignFeeContinuation(segment.substring("fee".length))
+
+private val BENIGN_FEE_CONTINUATIONS = setOf("d", "ds", "l", "ls", "t")
+private val BENIGN_FEE_CONTINUATION_PREFIXES = listOf("dback", "ding", "ling", "ble", "ler")
+
+/**
+ * What follows the "fee" in "feedback"/"feeding"/"feeling"/"feeble"/"feet",
+ * where "fee" is not a fee at all — the carve-out the write hub's label
+ * matcher already makes for Feedback Submission. "details" is not in it:
+ * "examfeedetails" is the exam-fee route with a suffix, and stays blocked.
+ */
+private fun isBenignFeeContinuation(afterFee: String): Boolean =
+    afterFee in BENIGN_FEE_CONTINUATIONS ||
+        BENIGN_FEE_CONTINUATION_PREFIXES.any { afterFee.startsWith(it) }
+
+/**
  * True when a URL's query/fragment [tail] names a payment route as a whole segment:
  * `?next=/paynow`, `#/feepay`, `?to=razorpay` and `?next=/paylink` are the same
  * hand-off as their path spellings. Segment-exact against both token lists, plus the
- * pay-action prefixes and the `payment`/`checkout`/`payonline`/`payfees`/
- * `proceedtopay` substrings (`checkout_session_id`) — never a substring scan of the
- * whole tail, so an opaque OAuth/ERP token that merely contains a gateway name
- * inside a longer segment does not trip it. Shared by the generic opener, the ERP
- * WebView guard and the Docs download hops, so the tail rule cannot drift either
- * (the WebView and Docs copies ignored the tail entirely, so an ERP SPA
+ * pay-action prefixes, the `payment`/`checkout`/`payonline`/`payfees`/
+ * `proceedtopay` substrings (`checkout_session_id`) and the segment/compound-aware
+ * exam-fee test (`?next=/applyforexamfees`, `#/exam/fees`) — never a substring
+ * scan of the whole tail, so an opaque OAuth/ERP token that merely contains a
+ * gateway name inside a longer segment does not trip it. Shared by the generic
+ * opener, the ERP WebView guard and the Docs download hops, so the tail rule
+ * cannot drift either (the WebView and Docs copies ignored the tail entirely, so an ERP SPA
  * `#/checkout` route loaded and a `?next=/payonline` download hop was fetched).
  */
 fun isPaymentLikeUrlTail(tail: String, bareGatewayIsPayment: Boolean = true): Boolean {
     val segments = normalizedPaymentText(percentDecoded(tail)).lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
-    return segments.any { segment ->
+    return isExamFeeSegments(segments) || segments.any { segment ->
         isPaymentSegment(segment, segments, bareGatewayIsPayment) || segment in PAYMENT_URL_TOKENS ||
+            isFeeOfficeSegment(segment) ||
             isPayCompoundSegment(segment) ||
             "payment" in segment || "checkout" in segment ||
             "payonline" in segment || "payfees" in segment || "proceedtopay" in segment ||
@@ -285,6 +408,8 @@ fun isPaymentLikeUrlTail(tail: String, bareGatewayIsPayment: Boolean = true): Bo
  * before judging. Long gateway names match anywhere in the squashed host+path; the short
  * ones (hdfc, payu, paytm) must start or end a segment, so "company/university"
  * (…com**payu**niversity squashed) is not a gateway while hdfcbank.com still is.
+ * The exam-fee tokens are the exception: segment/compound-aware, so the ERP
+ * exam-fee route blocks in every spelling while "exam/feedback" still opens.
  * Query/fragment are the caller's business: ERP/OAuth tokens live there.
  */
 fun isPaymentLikeHostAndPath(host: String, path: String, bareGatewayIsPayment: Boolean = true): Boolean {
@@ -294,11 +419,28 @@ fun isPaymentLikeHostAndPath(host: String, path: String, bareGatewayIsPayment: B
     // outright, but the share/copy gate judges text a receiver may open).
     val hostAndPath = normalizedPaymentText(percentDecoded(host) + percentDecoded(path))
     val segments = hostAndPath.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
-    if (segments.any { isPaymentSegment(it, segments, bareGatewayIsPayment) || isPayCompoundSegment(it) }) return true
-    val squashed = hostAndPath.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }.lowercase()
+    if (segments.any {
+            isPaymentSegment(it, segments, bareGatewayIsPayment) || isPayCompoundSegment(it) ||
+                isFeeOfficeSegment(it)
+        }
+    ) {
+        return true
+    }
+    if (isExamFeeSegments(segments)) return true
+    // Squashed from the segments (the same alphanumerics), with a read-only
+    // payable segment neutralised so its feepay/billpay letters do not trip
+    // the token scan below.
+    val squashed = segments.joinToString("") {
+        if (PAYABLE_ROUTE_SEGMENT.matches(it)) "amountdue" else it
+    }
     return PAYMENT_URL_TOKENS.any { token ->
-        if (token.length >= 6) token in squashed
-        else segments.any { it.startsWith(token) || it.endsWith(token) }
+        when {
+            // Already judged segment/compound-aware above; the squashed scan
+            // would also match "exam/feedback" (exam+feedback, not a fee).
+            token in EXAM_FEE_TOKENS -> false
+            token.length >= 6 -> token in squashed
+            else -> segments.any { it.startsWith(token) || it.endsWith(token) }
+        }
     }
 }
 

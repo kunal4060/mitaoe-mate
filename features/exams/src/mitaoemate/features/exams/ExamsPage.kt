@@ -7,6 +7,7 @@ import mitaoemate.data.AppStore
 import mitaoemate.data.demo
 import mitaoemate.data.rememberPage
 import mitaoemate.data.username
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.PageScaffold
 
 /**
@@ -15,9 +16,10 @@ import mitaoemate.ui.PageScaffold
  * (`rememberPage<ErpExamSchedule>` → Rust watch row → bridge cache
  * envelope under the stored current term), rendered through the
  * same record the demo bundle uses. Fictional demo sittings appear
- * only on the explicit demo account (standing or identity, as the
- * shell judges it — the account can name DEMO2026 before its
- * standing flips); a real account with no cached envelope yet gets
+ * only on the explicit demo account (identity first, as the shell
+ * judges it — the account can name DEMO2026 before its standing
+ * flips; any real identity named anywhere wins over a stale Demo
+ * standing); a real account with no cached envelope yet gets
  * the watch's honest Loading/Failed state, never demo data and
  * never the legacy page record.
  *
@@ -35,19 +37,35 @@ internal enum class ExamsDataSource { DemoBundle, Bridge }
 /**
  * Demo only for the explicit demo account: Demo standing, or the
  * DEMO2026 identity (trimmed, any case) named before the standing
- * flips. A real username, and a signed-out account, are Bridge.
+ * flips. A real identity in either slice ([username] from the
+ * account, [localUser] from the shell) wins over a stale Demo
+ * standing, so the fictional sittings are never shown to a real
+ * student. Standing decides only when nobody is named (null/blank
+ * is transition noise, not a real account); a signed-out account
+ * is Bridge. This one judgement feeds the data source and,
+ * through `isDemo`, both the demo label and the demo-disabled
+ * improvement-exam entry — neither is re-judged downstream.
  */
-internal fun examsDataSource(demoStanding: Boolean, username: String?): ExamsDataSource =
-    if (demoStanding || username?.trim().equals("DEMO2026", ignoreCase = true)) {
-        ExamsDataSource.DemoBundle
-    } else {
-        ExamsDataSource.Bridge
-    }
+internal fun examsDataSource(
+    demoStanding: Boolean,
+    username: String?,
+    localUser: String? = null,
+): ExamsDataSource {
+    val identities = listOf(username, localUser)
+        .mapNotNull { it?.trim()?.takeIf { name -> name.isNotEmpty() } }
+    val demoAccount = identities.none { !it.equals(DEMO_USERNAME, ignoreCase = true) } &&
+        (demoStanding || identities.any { it.equals(DEMO_USERNAME, ignoreCase = true) })
+    return if (demoAccount) ExamsDataSource.DemoBundle else ExamsDataSource.Bridge
+}
+
+private const val DEMO_USERNAME = "DEMO2026"
 
 @Composable
 fun ExamsPage() {
     val account = AppStore.view.account
-    when (examsDataSource(account.demo, account.username)) {
+    when (examsDataSource(account.demo, account.username, LocalUser.current)) {
+        // isDemo follows this same judgement: the demo bundle is
+        // labelled (and demo-disabled), the bridge record never is.
         ExamsDataSource.DemoBundle -> ExamsScreen(demoExams, isDemo = true)
         ExamsDataSource.Bridge -> {
             val page = rememberPage<ErpExamSchedule>(PageId.EXAMS)

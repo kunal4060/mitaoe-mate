@@ -29,24 +29,25 @@ import mitaoemate.platform.isMissingPlatformApi
  * successful submit authenticated only that handle; nothing in the
  * Kotlin login path references them any more.
  *
- * Wired but unreachable while [REAL_ERP_LOGIN_ENABLED] is false: the
- * shell constructs and passes this gateway, and [LoginScreen] calls it
- * only behind that gate. Constructing it touches nothing — the core is
- * resolved lazily on first use. The attempt gate (budget/cooldown,
- * persisted by the core) lives in the core pending session, so it
- * survives gateway recreation and a fresh challenge fetch alike;
- * there is deliberately no reset here.
+ * Live behind the open manual-login gate ([REAL_ERP_LOGIN_ENABLED]):
+ * the shell constructs and passes this gateway, and [LoginScreen]
+ * calls it only from the student's own taps. Constructing it touches
+ * nothing — the core is resolved lazily on first use. The attempt
+ * gate (budget/cooldown, persisted by the core) lives in the core
+ * pending session, so it survives gateway recreation and a fresh
+ * challenge fetch alike; there is deliberately no reset here, and no
+ * retry: one submit tap is one gated POST.
  *
- * Failures arrive as the core's thrown [CoreError], exactly as
- * `signIn` returns them, and are mapped to the coarse
- * [LoginFailureKind] the UI branches on. That mapping is lossy by
- * design of the core surface: captcha-wrong, gate cooldown/lockout,
- * attempt-in-flight, outcome-unknown, layout-changed and
- * password-expired all collapse into [LoginFailureKind.Other] (the
- * core folds them into `CoreError.Other`), and no ERP wording or
- * typed credential is ever surfaced or logged. Structured login
- * failure kinds from the core are a gate-flip prerequisite if the UI
- * is to tell those apart again (see CaptchaChallenge.kt).
+ * Failures reach the UI at full granularity ([LoginFailureKind]
+ * mirrors the FFI kind one for one): the structured
+ * `LoginFetch.Failed` arm maps directly, and a thrown [CoreError] is
+ * classified by [loginFailureOf] — including the cases the core folds
+ * into `CoreError.Other` (captcha wrong, gate cooldown/lockout,
+ * attempt-in-flight, outcome-unknown, password-expired, layout
+ * changed), whose reason there is the core's own student-facing
+ * wording for exactly that case. The wording itself is never
+ * surfaced or logged (an `Other` reason can also carry ERP text);
+ * only the classified kind and a core-reported wait cross to the UI.
  *
  * Auto-captcha is not used: the core surfaces no auto-solver pre-fill
  * (its solver is uncalibrated and declines, so every challenge is
@@ -74,7 +75,7 @@ class FfiLoginFlowGateway(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
-        LoginFetchResult.Failed(failureKindOf(e, "captcha refresh"))
+        failureOf(e, "captcha refresh").let { LoginFetchResult.Failed(it.kind, it.retryAfterSeconds) }
     }
 
     override suspend fun submit(
@@ -95,7 +96,7 @@ class FfiLoginFlowGateway(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
-        LoginSubmitResult.Failed(failureKindOf(e, "login submit"))
+        failureOf(e, "login submit").let { LoginSubmitResult.Failed(it.kind, it.retryAfterSeconds) }
     }
 
     private suspend fun mapFetch(
@@ -116,41 +117,102 @@ class FfiLoginFlowGateway(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
-        LoginFetchResult.Failed(failureKindOf(e, "captcha fetch"))
+        failureOf(e, "captcha fetch").let { LoginFetchResult.Failed(it.kind, it.retryAfterSeconds) }
     }
 
     /**
-     * A gateway failure as the UI's coarse kind. An FFI/platform
+     * A gateway failure at the UI's full granularity. An FFI/platform
      * LinkageError is a gateway failure like any Exception; other
      * Errors still escape. The exception text is never logged or
      * shown: it could embed typed credentials or ERP wording — only
-     * the class (and, for a [CoreError], the mapped kind) is logged.
+     * the class (and, for a [CoreError], the classified kind) is logged.
      */
-    private fun failureKindOf(e: Throwable, what: String): LoginFailureKind {
+    private fun failureOf(e: Throwable, what: String): LoginFailure {
         if (e !is Exception && !e.isMissingPlatformApi()) throw e
-        val kind = (e as? CoreError)?.toUi() ?: LoginFailureKind.Other
-        Log.warn("ui.login", "$what gateway failed: ${e::class.simpleName}", fields = mapOf("kind" to kind.name))
-        return kind
+        val failure = (e as? CoreError)?.let(::loginFailureOf) ?: LoginFailure(LoginFailureKind.Other)
+        Log.warn("ui.login", "$what gateway failed: ${e::class.simpleName}", fields = mapOf("kind" to failure.kind.name))
+        return failure
     }
 }
 
+/** A classified login failure: its kind, plus the core-reported wait
+ * before the next tap may retry (cooldown/lockout) when the core
+ * reported one. Never carries ERP wording or anything typed. */
+internal data class LoginFailure(
+    val kind: LoginFailureKind,
+    val retryAfterSeconds: Long? = null,
+)
+
 /**
- * The core's [CoreError] at the granularity the login UI branches on.
- * Everything the core folds into `Other` (captcha wrong, cooldown,
- * lockout, attempt in flight, outcome unknown, layout changed,
- * password expired) stays [LoginFailureKind.Other] here — see the
- * gateway doc. [CoreError.NotSignedIn] is the no-pending-challenge
- * refusal (submit/refresh before a fetch, or after the pending
- * challenge was consumed), which the UI answers by returning to the
- * credentials step for a fresh fetch.
+ * The core's thrown [CoreError] at the granularity the login UI
+ * branches on. The typed variants map directly. `CoreError.Other` is
+ * where the core folds the login-specific failures, with its own
+ * student-facing reason for each (`erp_client_error` in
+ * `rust/mmate-core/src/session.rs`, plus the `ErpError` display text
+ * it forwards for password-expired / layout-changed): those exact
+ * core wordings are classified back into their kinds here — captcha
+ * wrong, captcha required, cooldown, lockout, attempt-in-flight,
+ * outcome-unknown, password-expired, layout-changed — so each gets
+ * its own UI message instead of one generic failure. The reason
+ * itself is never surfaced or logged: an unrecognised `Other` (which
+ * can carry ERP wording, e.g. an authentication-failed note) stays
+ * [LoginFailureKind.Other]. A wait is read only from the core's own
+ * "try again in N seconds" wording, never guessed. If the core ever
+ * rewords a reason, that case degrades to the generic message, not
+ * to a wrong one; structured kinds on the submit export would retire
+ * this classification.
  */
-private fun CoreError.toUi(): LoginFailureKind = when (this) {
-    is CoreError.Offline -> LoginFailureKind.Network
-    is CoreError.InvalidCredentials -> LoginFailureKind.InvalidCredentials
-    is CoreError.ErpUnavailable -> LoginFailureKind.ErpUnavailable
-    is CoreError.NotSignedIn -> LoginFailureKind.InvalidArgument
-    else -> LoginFailureKind.Other
+internal fun loginFailureOf(error: CoreError): LoginFailure = when (error) {
+    is CoreError.Offline -> LoginFailure(LoginFailureKind.Network)
+    is CoreError.InvalidCredentials -> LoginFailure(LoginFailureKind.InvalidCredentials)
+    is CoreError.ErpUnavailable -> LoginFailure(LoginFailureKind.ErpUnavailable)
+    // No pending challenge (submit/refresh before a fetch, or after
+    // the pending challenge was consumed): back to the credentials
+    // step for a fresh fetch.
+    is CoreError.NotSignedIn -> LoginFailure(LoginFailureKind.InvalidArgument)
+    is CoreError.Other -> classifyCoreOtherReason(error.reason)
+    else -> LoginFailure(LoginFailureKind.Other)
 }
+
+/** The login cases the core folds into `CoreError.Other`, recognised
+ * by the core's exact reason prefixes (see [loginFailureOf]). */
+private fun classifyCoreOtherReason(reason: String): LoginFailure = when {
+    reason.startsWith("That captcha was incorrect") ->
+        LoginFailure(LoginFailureKind.CaptchaWrong)
+    reason.startsWith("ERP needs the captcha") ->
+        LoginFailure(LoginFailureKind.CaptchaRequired)
+    reason.startsWith("Your ERP password has expired") ->
+        LoginFailure(LoginFailureKind.PasswordExpired)
+    reason.startsWith("Your ERP account is locked") ->
+        LoginFailure(LoginFailureKind.LockedOut, retryAfterSecondsIn(reason))
+    reason.startsWith("Too many attempts") ->
+        LoginFailure(LoginFailureKind.CoolingDown, retryAfterSecondsIn(reason))
+    reason.startsWith("A sign-in attempt is already in progress") ->
+        LoginFailure(LoginFailureKind.AttemptInFlight)
+    reason.startsWith("The sign-in was sent but ERP's answer couldn't be") ->
+        LoginFailure(LoginFailureKind.OutcomeUnknown)
+    reason.startsWith("Couldn't read the ERP ") ->
+        LoginFailure(LoginFailureKind.LayoutChanged)
+    // No pending challenge / expired session, in the core's wording:
+    // the UI's answer is the credentials step and a fresh captcha.
+    reason.startsWith("Your ERP sign-in expired") ->
+        LoginFailure(LoginFailureKind.InvalidArgument)
+    else -> LoginFailure(LoginFailureKind.Other)
+}
+
+/** The wait in the core's "Try again in N seconds" wording, or null
+ * when it printed none (an unknown lockout duration must not be
+ * guessed). Bounded to a sane range so a reworded reason cannot put
+ * an absurd number in front of the student. */
+private fun retryAfterSecondsIn(reason: String): Long? {
+    val marker = "Try again in "
+    val start = reason.indexOf(marker)
+    if (start < 0) return null
+    val digits = reason.substring(start + marker.length).takeWhile { it.isDigit() }
+    return digits.toLongOrNull()?.takeIf { it in 1..MAX_REPORTED_WAIT_SECONDS }
+}
+
+private const val MAX_REPORTED_WAIT_SECONDS = 86_400L
 
 private fun LoginChallengeView.toUi(): CaptchaChallengeUi {
     val image = captchaImage?.let { decodeCaptchaImage(it) }
@@ -185,27 +247,26 @@ private fun LoginManualReason.toUi(): CaptchaManualReason = when (this) {
 }
 
 /**
- * The standalone exports' failure kind, mapped onto the coarse UI
- * kinds. Only reachable through the defensive `LoginFetch.Failed`
- * arm above — the core exports throw [CoreError] instead — so the
- * kinds the core surface cannot express collapse exactly as they do
- * in [CoreError.toUi].
+ * The FFI failure kind mapped onto the UI kind, one for one — no
+ * collapse: captcha-wrong, cooldown, lockout and the rest each keep
+ * their own message. Reachable through the `LoginFetch.Failed` arm;
+ * the thrown-[CoreError] path classifies to the same kinds in
+ * [loginFailureOf].
  */
-private fun FfiLoginFailureKind.toUi(): LoginFailureKind = when (this) {
+internal fun FfiLoginFailureKind.toUi(): LoginFailureKind = when (this) {
     FfiLoginFailureKind.NETWORK -> LoginFailureKind.Network
     FfiLoginFailureKind.INVALID_CREDENTIALS -> LoginFailureKind.InvalidCredentials
+    FfiLoginFailureKind.CAPTCHA_WRONG -> LoginFailureKind.CaptchaWrong
+    FfiLoginFailureKind.CAPTCHA_REQUIRED -> LoginFailureKind.CaptchaRequired
+    FfiLoginFailureKind.PASSWORD_EXPIRED -> LoginFailureKind.PasswordExpired
+    FfiLoginFailureKind.LOCKED_OUT -> LoginFailureKind.LockedOut
+    FfiLoginFailureKind.COOLING_DOWN -> LoginFailureKind.CoolingDown
+    FfiLoginFailureKind.ATTEMPT_IN_FLIGHT -> LoginFailureKind.AttemptInFlight
+    FfiLoginFailureKind.OUTCOME_UNKNOWN -> LoginFailureKind.OutcomeUnknown
     FfiLoginFailureKind.ERP_UNAVAILABLE -> LoginFailureKind.ErpUnavailable
+    FfiLoginFailureKind.LAYOUT_CHANGED -> LoginFailureKind.LayoutChanged
     FfiLoginFailureKind.INVALID_ARGUMENT -> LoginFailureKind.InvalidArgument
-    FfiLoginFailureKind.CAPTCHA_WRONG,
-    FfiLoginFailureKind.CAPTCHA_REQUIRED,
-    FfiLoginFailureKind.PASSWORD_EXPIRED,
-    FfiLoginFailureKind.LOCKED_OUT,
-    FfiLoginFailureKind.COOLING_DOWN,
-    FfiLoginFailureKind.ATTEMPT_IN_FLIGHT,
-    FfiLoginFailureKind.OUTCOME_UNKNOWN,
-    FfiLoginFailureKind.LAYOUT_CHANGED,
-    FfiLoginFailureKind.OTHER,
-    -> LoginFailureKind.Other
+    FfiLoginFailureKind.OTHER -> LoginFailureKind.Other
 }
 
 /**

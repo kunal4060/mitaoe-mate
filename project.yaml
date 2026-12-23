@@ -9,18 +9,26 @@ modules:
   - features/assignments
   - features/attendance
   - features/calendar
+  - features/courseregistered
+  - features/dashboard
   - features/developer
   - features/docs
+  - features/examregistration
   - features/exams
+  - features/feedback
   - features/fees
   - features/grades
+  - features/grievance
   - features/login
   - features/marks
+  - features/mentor
   - features/notices
   - features/od
+  - features/placement
   - features/profile
   - features/pyq
   - features/settings
+  - features/studentdetail
   - features/timetable
   - features/erp
   - features/wrapped

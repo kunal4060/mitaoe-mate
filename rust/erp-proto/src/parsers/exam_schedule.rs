@@ -28,8 +28,8 @@
 
 use crate::error::{ErpError, ErpResult};
 use crate::parsers::mock_html::{
-    MAX_ATTR_VALUE_BYTES, MAX_BODY_BYTES, MAX_ROWS, MockRow, PageBudget, mock_page_attr, mock_rows,
-    parse_slot_range,
+    MAX_ATTR_VALUE_BYTES, MAX_BODY_BYTES, MAX_ROWS, MockRow, PageBudget, has_mock_marker,
+    mock_page_attr, mock_rows, parse_slot_range,
 };
 use crate::term::MAX_TERM_LABEL_CHARS;
 use crate::types::{ExamRegistrationKind, ExamScheduleData, ExamSlot};
@@ -55,7 +55,7 @@ pub fn parse_exam_schedule(html: &str, fetched_at_unix: u64) -> ErpResult<ExamSc
         // a stray `data-mock-semester` (a remark, hostile markup)
         // must not file the schedule under an invented term, and a
         // control-bearing value is never a term identity.
-        semester: if html.contains("MOCK FIXTURE") {
+        semester: if has_mock_marker(html) {
             mock_page_attr(html, "semester").filter(|value| {
                 !value.chars().any(char::is_control)
                     && value.chars().count() <= MAX_TERM_LABEL_CHARS

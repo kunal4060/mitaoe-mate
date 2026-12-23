@@ -203,7 +203,7 @@ private val Glyphs: Map<String, GlyphScope.() -> Unit> = mapOf(
         dot(16.5f, 16f, 1.2f)
     },
     // Open book with dotted lines of text.
-    "coursepage" to glyph {
+    "course-registered" to glyph {
         line(12f, 6.5f, 12f, 20f)
         line(12f, 6.5f, 8f, 4.8f, 3f, 5.2f, 3f, 18.8f, 8f, 18.4f, 12f, 20f)
         line(12f, 6.5f, 16f, 4.8f, 21f, 5.2f, 21f, 18.8f, 16f, 18.4f, 12f, 20f)
@@ -253,6 +253,90 @@ private val Glyphs: Map<String, GlyphScope.() -> Unit> = mapOf(
         dot(9.5f, 16.2f, 1f)
         dot(13f, 16.2f, 1f)
         dot(16.5f, 16.2f, 1f)
+    },
+    // House outline with an LED window and door studs.
+    "dashboard" to glyph {
+        line(3.5f, 11f, 12f, 3.5f, 20.5f, 11f)
+        line(6f, 9.5f, 6f, 20.5f, 18f, 20.5f, 18f, 9.5f)
+        dot(12f, 12f, 1.5f)
+        dot(10f, 17f, 1f)
+        dot(14f, 17f, 1f)
+    },
+    // Clipboard list: LED checkboxes beside ruled rows.
+    "assignments" to glyph {
+        frame(5f, 3f, 19f, 21f, 3f)
+        dot(8.5f, 8f, 1.2f)
+        line(11.5f, 8f, 16f, 8f)
+        dot(8.5f, 12.5f, 1.2f)
+        line(11.5f, 12.5f, 16f, 12.5f)
+        ring(8.5f, 17f, 1.6f)
+        line(11.5f, 17f, 14.5f, 17f)
+    },
+    // Registration sheet with a marked bubble and tick.
+    "exam-registration" to glyph {
+        frame(5f, 3f, 19f, 21f, 3f)
+        line(8.5f, 7.5f, 15.5f, 7.5f)
+        ring(12f, 14.5f, 4f)
+        line(9.8f, 14.5f, 11.4f, 16.2f, 14.4f, 12.6f)
+    },
+    // Briefcase with a dot clasp.
+    "placement" to glyph {
+        frame(3f, 8f, 21f, 20f, 3f)
+        line(9f, 8f, 9f, 5.5f, 15f, 5.5f, 15f, 8f)
+        line(3f, 13f, 9f, 13f)
+        line(15f, 13f, 21f, 13f)
+        dot(12f, 13f, 1.5f)
+        dot(7f, 17f, 1f)
+        dot(17f, 17f, 1f)
+    },
+    // Pencil over a dotted writing line.
+    "write" to glyph {
+        line(4.5f, 19.5f, 6f, 14.5f, 16.5f, 4f, 20f, 7.5f, 9.5f, 18f, 4.5f, 19.5f)
+        line(14f, 6.5f, 17.5f, 10f)
+        dot(5f, 22f, 1f)
+        dot(9f, 22f, 1f)
+        dot(13f, 22f, 1f)
+    },
+    // Mentor head and shoulders with an LED star cluster.
+    "mentor" to glyph {
+        ring(10f, 9f, 3.8f)
+        dot(10f, 9f, 1.2f)
+        stroke {
+            moveTo(3.5f, 20.5f)
+            curveTo(3.5f, 16.5f, 6.5f, 14.5f, 10f, 14.5f)
+            curveTo(13f, 14.5f, 15.5f, 16f, 16.5f, 18.5f)
+        }
+        dot(18.5f, 5f, 1.4f)
+        dot(15.5f, 8f, 1f)
+        dot(20.5f, 9f, 1f)
+    },
+    // Flag on a pole with LED finial and hoist studs.
+    "grievance" to glyph {
+        line(6f, 21.5f, 6f, 4f)
+        line(6f, 5.5f, 18.5f, 5.5f, 15.5f, 9.5f, 18.5f, 13.5f, 6f, 13.5f)
+        dot(6f, 3.2f, 1.2f)
+        dot(9.5f, 17.5f, 1f)
+        dot(13f, 17.5f, 1f)
+    },
+    // Speech bubble with a row of LED dots.
+    "feedback" to glyph {
+        frame(3f, 4f, 21f, 16f, 4f)
+        line(8f, 16f, 6f, 20.5f, 12f, 16f)
+        dot(8f, 10f, 1.3f)
+        dot(12f, 10f, 1.3f)
+        dot(16f, 10f, 1.3f)
+    },
+    // Student record: photo ring, detail bars, chip dots.
+    "student-detail" to glyph {
+        frame(4f, 3f, 20f, 21f, 3f)
+        ring(9f, 9.5f, 2.6f)
+        dot(9f, 9.5f, 1f)
+        line(14f, 8f, 17.5f, 8f)
+        line(14f, 11.5f, 17.5f, 11.5f)
+        line(7f, 16f, 17f, 16f)
+        dot(8f, 19f, 1f)
+        dot(12f, 19f, 1f)
+        dot(16f, 19f, 1f)
     },
     // Wrapped: gift box with a dotted ribbon cross and bow studs.
     "wrapped" to glyph {

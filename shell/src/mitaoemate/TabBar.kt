@@ -16,6 +16,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.CloudOff
 import com.composables.icons.lucide.Lucide
+import mitaoemate.core.ActivityEntry
+import mitaoemate.core.ActivityRun
+import mitaoemate.core.Problem
+import mitaoemate.core.ProblemKind
 import mitaoemate.data.Activity
 import mitaoemate.data.SemesterChoice
 import mitaoemate.data.epochDayOf
@@ -58,6 +62,35 @@ internal fun thing(label: String): String {
  */
 internal fun avatarInitial(name: String?): String = designAvatarInitial(name)
 
+/** The work an activity label names, verb stripped: "Syncing semesters",
+ *  "Updating semesters" and "Refreshing semesters…" are the same page. */
+private fun activityWork(label: String): String =
+    label.trim().trimEnd('…', '.').trim().lowercase()
+        .removePrefix("refreshing ").removePrefix("loading ")
+        .removePrefix("syncing ").removePrefix("updating ").trim()
+
+/**
+ * The newest finished failure that no later success of the same work has
+ * resolved, or null. Judging by the single latest finished entry alone let
+ * any unrelated success finishing after a background sync failure clear the
+ * warning dot / offline icon — the failure read as recovered when nothing
+ * had retried it. A cancellation neither raises nor clears: the work still
+ * has not succeeded. [entries] is running (oldest first) then finished
+ * (newest first), as Rust pushes it.
+ */
+internal fun unresolvedProblem(entries: List<ActivityEntry>): Problem? {
+    val resolved = mutableSetOf<String>()
+    for (entry in entries) {
+        when (entry.run) {
+            is ActivityRun.Done -> resolved += activityWork(entry.label)
+            is ActivityRun.Failed ->
+                if (activityWork(entry.label) !in resolved) return entry.problem
+            else -> Unit // Running / Cancelled: no verdict yet, or none taken.
+        }
+    }
+    return null
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TabBarLead() {
@@ -91,7 +124,9 @@ fun TabBarLead() {
                 }
             }
         }
-        AnimatedVisibility(Activity.offline && running == null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
+        // Unresolved, not just latest: an unrelated success after an offline
+        // sync failure must not clear the icon as if connectivity returned.
+        AnimatedVisibility(unresolvedProblem(entries)?.kind == ProblemKind.OFFLINE && running == null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
             IconButton({ activity = true }, Modifier.testTag("bar.offline")) {
                 Icon(Lucide.CloudOff, strings.offline, Modifier.size(20.dp), tint = neutralTone.base)
             }
@@ -140,7 +175,9 @@ fun AccountButton(feature: Feature?, onClick: () -> Unit) {
     // feature's PDF if this button is reused for a different screen.
     var menu by remember(feature?.id) { mutableStateOf(false) }
     val pdf = feature?.pdf
-    val dot = if (Activity.latestFinished?.problem != null) tones.warning.base else null
+    // Unresolved, not just latest: a background failure stays flagged until
+    // that same work succeeds, however much unrelated work finishes after it.
+    val dot = if (unresolvedProblem(Activity.entries) != null) tones.warning.base else null
     Box {
         Box(
             Modifier.size(48.dp).clip(CircleShape)
@@ -168,13 +205,19 @@ fun AccountButton(feature: Feature?, onClick: () -> Unit) {
 
 @Composable
 fun SemesterButton() {
-    var open by rememberSaveable { mutableStateOf(false) }
+    // Keyed on the account, like ChooseSemester's choice: saveable state
+    // outlives this button (sign-out leaves the shell, the registry keeps
+    // the value), so an unkeyed `open` restored the previous student's
+    // picker sheet over the next account's first screen, and an unkeyed
+    // `lastShown` could flash their semester name in the exit animation.
+    val user = LocalUser.current
+    var open by rememberSaveable(user) { mutableStateOf(false) }
     val list = SemesterChoice.semesters
     val other = list?.takeIf { it.selected != null && it.items.firstOrNull()?.id != it.selected }?.items?.firstOrNull { it.id == list.selected }
     // Keep the last shown semester for the exit animation: reading `other`
     // alone emptied the content the moment it flipped null, so the pill
     // vanished instead of scaling/fading out.
-    var lastShown by remember { mutableStateOf(other) }
+    var lastShown by remember(user) { mutableStateOf(other) }
     SideEffect { if (other != null) lastShown = other }
     AnimatedVisibility(other != null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
         val shown = other ?: lastShown ?: return@AnimatedVisibility

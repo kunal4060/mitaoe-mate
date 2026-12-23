@@ -88,4 +88,23 @@ class WrappedCardTest {
         assertFalse(wrappedCardDemo("student1", standingDemo = true))
         assertFalse(wrappedCardDemo(null, standingDemo = false))
     }
+
+    @Test
+    fun `demo gate is guarded multi-identity with the shell LocalUser slice`() {
+        // Same gate InboxRow/InboxScreen use. DEMO2026 in the shell slice
+        // (trimmed, any case) labels before the standing flips, blank in
+        // both slices keeps the standing, and any real identity wins over
+        // a stale Demo standing and a DEMO2026 in the other slice.
+        assertTrue(wrappedCardDemo(null, standingDemo = false, localUser = " demo2026 "))
+        assertTrue(wrappedCardDemo("DEMO2026", standingDemo = false, localUser = "  "))
+        assertTrue(wrappedCardDemo("  ", standingDemo = false, localUser = "Demo2026"))
+        assertTrue(wrappedCardDemo("  ", standingDemo = true, localUser = null))
+        assertTrue(wrappedCardDemo(null, standingDemo = true, localUser = "  "))
+        assertFalse(wrappedCardDemo("  ", standingDemo = false, localUser = null))
+        assertFalse(wrappedCardDemo("DEMO2026", standingDemo = true, localUser = "student1"))
+        assertFalse(wrappedCardDemo(null, standingDemo = true, localUser = " student1 "))
+        assertFalse(wrappedCardDemo("DEMO2026", standingDemo = false, localUser = "student1"))
+        assertFalse(wrappedCardDemo("student1", standingDemo = true, localUser = "DEMO2026"))
+        assertFalse(wrappedCardDemo(null, standingDemo = false, localUser = "DEMO2027"))
+    }
 }

@@ -2,7 +2,6 @@ package mitaoemate.features.attendance
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
 /**
@@ -15,9 +14,24 @@ class AttendancePageTest {
     @Test
     fun demoStandingAndDemoIdentityGetTheDemoBundle() {
         assertEquals(AttendanceDataSource.DemoBundle, attendanceDataSource(demoStanding = true, username = "DEMO2026"))
-        // Identity named before the standing flips, padded or not.
+        // Identity named before the standing flips, padded or not,
+        // in either slice. DemoBundle is the judgement
+        // AttendancePage/AttendanceDetailPage pass as the screens'
+        // `demo` flag, so these figures carry the label.
         assertEquals(AttendanceDataSource.DemoBundle, attendanceDataSource(demoStanding = false, username = "DEMO2026"))
         assertEquals(AttendanceDataSource.DemoBundle, attendanceDataSource(demoStanding = false, username = " demo2026 "))
+        assertEquals(
+            AttendanceDataSource.DemoBundle,
+            attendanceDataSource(demoStanding = false, username = null, localUser = " demo2026 "),
+        )
+        assertEquals(
+            AttendanceDataSource.DemoBundle,
+            attendanceDataSource(demoStanding = false, username = "DEMO2026", localUser = "  "),
+        )
+        assertEquals(
+            AttendanceDataSource.DemoBundle,
+            attendanceDataSource(demoStanding = false, username = "  ", localUser = "DEMO2026"),
+        )
     }
 
     @Test
@@ -25,14 +39,62 @@ class AttendancePageTest {
         assertEquals(AttendanceDataSource.Bridge, attendanceDataSource(demoStanding = false, username = "student1"))
         assertEquals(AttendanceDataSource.Bridge, attendanceDataSource(demoStanding = false, username = null))
         assertEquals(AttendanceDataSource.Bridge, attendanceDataSource(demoStanding = false, username = ""))
+        assertEquals(AttendanceDataSource.Bridge, attendanceDataSource(demoStanding = false, username = "  "))
         assertEquals(AttendanceDataSource.Bridge, attendanceDataSource(demoStanding = false, username = "DEMO2027"))
+        // Identity first: a real username is never demo on a stale
+        // Demo standing (the canonical AccountIdentity judging) —
+        // fictional attendance must not replace a real account's
+        // bridge figures, and no demo label rides on them.
+        assertEquals(AttendanceDataSource.Bridge, attendanceDataSource(demoStanding = true, username = "student1"))
+        assertEquals(AttendanceDataSource.Bridge, attendanceDataSource(demoStanding = true, username = " student1 "))
+        assertEquals(AttendanceDataSource.Bridge, attendanceDataSource(demoStanding = true, username = "DEMO2027"))
+        // Guarded multi-identity: a real identity in either slice
+        // wins — a real LocalUser beats a stale Demo standing and
+        // a DEMO2026 account username, and a real account username
+        // beats a DEMO2026 LocalUser, so no demo label rides on a
+        // real account's bridge figures or detail history.
+        assertEquals(
+            AttendanceDataSource.Bridge,
+            attendanceDataSource(demoStanding = true, username = "DEMO2026", localUser = "student1"),
+        )
+        assertEquals(
+            AttendanceDataSource.Bridge,
+            attendanceDataSource(demoStanding = true, username = null, localUser = " student1 "),
+        )
+        assertEquals(
+            AttendanceDataSource.Bridge,
+            attendanceDataSource(demoStanding = false, username = "DEMO2026", localUser = "student1"),
+        )
+        assertEquals(
+            AttendanceDataSource.Bridge,
+            attendanceDataSource(demoStanding = true, username = "student1", localUser = "DEMO2026"),
+        )
+        assertEquals(
+            AttendanceDataSource.Bridge,
+            attendanceDataSource(demoStanding = false, username = null, localUser = "DEMO2027"),
+        )
     }
 
     @Test
-    fun historyProblemIsHonestAndNotRetryable() {
-        val problem = attendanceHistoryProblem()
-        assertEquals("Class history isn't wired yet", problem.title)
-        assertFalse(problem.retryable)
+    fun standingDecidesOnlyWhenNobodyIsNamed() {
+        // Null/blank is transition noise, not a real account: the
+        // Demo standing still gets its labelled bundle.
+        assertEquals(AttendanceDataSource.DemoBundle, attendanceDataSource(demoStanding = true, username = null))
+        assertEquals(AttendanceDataSource.DemoBundle, attendanceDataSource(demoStanding = true, username = ""))
+        assertEquals(AttendanceDataSource.DemoBundle, attendanceDataSource(demoStanding = true, username = "  "))
+        assertEquals(
+            AttendanceDataSource.DemoBundle,
+            attendanceDataSource(demoStanding = true, username = "  ", localUser = null),
+        )
+        assertEquals(
+            AttendanceDataSource.DemoBundle,
+            attendanceDataSource(demoStanding = true, username = null, localUser = "  "),
+        )
+        // Signed out in both slices is Bridge, never demo.
+        assertEquals(
+            AttendanceDataSource.Bridge,
+            attendanceDataSource(demoStanding = false, username = "  ", localUser = null),
+        )
     }
 
     private fun record() = AttendanceRecord(

@@ -7,6 +7,7 @@ import mitaoemate.data.AppStore
 import mitaoemate.data.demo
 import mitaoemate.data.rememberPage
 import mitaoemate.data.username
+import mitaoemate.ui.LocalUser
 import mitaoemate.ui.PageScaffold
 
 /**
@@ -14,8 +15,9 @@ import mitaoemate.ui.PageScaffold
  * (`rememberPage<ErpNotices>` → Rust watch row → bridge cache
  * envelope), through the same adapter the demo bundle uses.
  * Fictional demo notices appear only on the explicit demo account
- * (standing or identity, as the shell judges it — the account can
- * name DEMO2026 before its standing flips); a real account with no
+ * (identity first, as the shell judges it — the account can name
+ * DEMO2026 before its standing flips, and any real identity named
+ * anywhere wins over a stale Demo standing); a real account with no
  * cached envelope yet gets the watch's honest Loading/Failed state,
  * never demo data.
  */
@@ -55,12 +57,12 @@ fun NoticeDetailPage(item: String) {
     }
 }
 
-private fun isDemoAccount(): Boolean {
-    val account = AppStore.view.account
-    return account.demo || account.username.equals("DEMO2026", ignoreCase = true)
-}
+@Composable
+private fun isDemoAccount(): Boolean =
+    isDemoAccount(AppStore.view.account.demo, AppStore.view.account.username, LocalUser.current)
 
-/** FFI record → display record: a 1:1 field copy, absent stays absent. */
+/** FFI record → display record: field copy, absent stays absent —
+ *  except the attachment URL, which is never copied or stored. */
 internal fun ErpNotices.toNoticesRecord(): NoticesRecord = NoticesRecord(
     notices = notices.map { notice ->
         NoticeRecord(
@@ -73,7 +75,7 @@ internal fun ErpNotices.toNoticesRecord(): NoticesRecord = NoticesRecord(
             expiresOn = notice.expiresOn,
             hasAttachment = notice.hasAttachment,
             attachmentLabel = notice.attachmentLabel,
-            attachmentUrl = notice.attachmentUrl,
+            // notice.attachmentUrl deliberately not copied: never stored.
         )
     },
     fetchedAtUnix = fetchedAtUnix,

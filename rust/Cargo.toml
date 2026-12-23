@@ -18,9 +18,17 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-# 0.13's `rustls` feature means aws-lc-rs and the system's certificates, which the server
-# images do not carry: clients get a preconfigured rustls with ring and the bundled
-# webpki roots instead (`page_client::client::https_client`), as 0.12's `rustls-tls-webpki-roots`.
+# 0.13's `rustls` feature means aws-lc-rs; `rustls-no-provider` avoids that, but still
+# pulls `rustls-platform-verifier` (and its native-certs/Android/Apple helpers) into the
+# graph of every `reqwest`-feature build — Cargo.lock carries them today. They are not
+# the runtime verifier: clients get a preconfigured rustls with ring and the bundled
+# webpki roots (`page_client::client::https_client`, `erp-client`'s transport), as 0.12's
+# `rustls-tls-webpki-roots`, which matters because the server images carry no system
+# certificates for the platform verifier to read. A plain `Client::builder()` would use
+# that verifier (and panic at `.build()` with no provider installed), so no reqwest
+# client is built that way. The shipped Android build enables no `reqwest` feature at all
+# (mmate-core/mmate-ffi defaults; the phone's NetPort is the transport), so reqwest and
+# the verifier crates are absent from the phone library, not merely unused there.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "json", "multipart", "cookies", "gzip", "brotli", "form", "query"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"

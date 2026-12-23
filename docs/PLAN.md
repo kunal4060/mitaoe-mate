@@ -1,7 +1,7 @@
 # MITAOE Mate — Plan (revised, red-team loop 1 + ERP recon loop 2 + MCP loop 3 + web second pass loop 4)
 
 Unofficial student companion for MIT Academy of Engineering (MITAOE), Alandi, Pune.
-Inspired by MITAOE Mate (MIT licensed, github.com/itsAster0/mitaoe-mate): same design
+Inspired by Vitap Mate (MIT licensed, github.com/itsAster0/vitap-mate): same design
 language and same data technique, own name/branding/icon, MITAOE MasterSoft ERP data
 layer built after recon. **Not a patched copy** — see the 21 Dec 2026 clarification
 immediately below, which supersedes every earlier "copy-first / copy, adapt /
@@ -15,8 +15,8 @@ cache migration, account switch, graduation/alumni, maintainer succession;
 proposed hooks and open decisions L1–L10 there — it does not decide D2).
 
 > **INSPIRATION, NOT PATCHED COPY (Kunal clarification, 21 Dec 2026).**
-> Do **not** copy MITAOE Mate code and patch its connections to MITAOE.
-> Take **inspiration** from MITAOE Mate's code and design, and **write
+> Do **not** copy Vitap Mate code and patch its connections to MITAOE.
+> Take **inspiration** from Vitap Mate's code and design, and **write
 > the code ourselves, properly**. The one copy approval that remains is
 > **design/themes**: `design/`, the Expressive theme and theme packs,
 > design primitives/tokens/motion may be copied (MIT licence + credit
@@ -25,7 +25,7 @@ proposed hooks and open decisions L1–L10 there — it does not decide D2).
 > patched ERP code. The already-copied non-design tree is reference /
 > scaffold evidence only: read it to learn how upstream solved a
 > problem, then write our version; do not repair its dangling
-> connections (dead server/OTP/Gmail/ERP wiring, rename residue, tests
+> connections (dead server/OTP/Gmail/VTOP wiring, rename residue, tests
 > failing in code we do not want) to make it compile. **Where copied
 > code causes dangling churn, delete it and rewrite fresh** — a green
 > build achieved by reviving unwanted upstream logic does not count.
@@ -53,11 +53,11 @@ proposed hooks and open decisions L1–L10 there — it does not decide D2).
 > call: **all ERP data into the app — jitna le sakte hain utna sab** — v1 is
 > read-all; writes (OD apply, grievance, feedback, registrations) are
 > read-first, write-later with two-step confirm (write sequencing superseded 22 Dec, §4d); **no payment in app**
-> (Kunal, 21 Dec 2026, like MITAOE Mate) — fees read-only only (§4d). No credentials, login or real
+> (Kunal, 21 Dec 2026, like Vitap Mate) — fees read-only only (§4d). No credentials, login or real
 > student data are recorded in this doc.
 >
 > **MCP SERVER: YES (21 Dec 2026, loop 3).** Kunal asked whether an MCP
-> server like MITAOE Mate's will also be made — it will (§4e). Same Rust
+> server like Vitap Mate's will also be made — it will (§4e). Same Rust
 > core, read-only tools first, writes later and off by default, no
 > payment in app or via MCP. It is phased **after** the core app data layer works
 > (parsers verified against the real ERP) and priced separately in §9 —
@@ -66,7 +66,7 @@ proposed hooks and open decisions L1–L10 there — it does not decide D2).
 > is an opt-in surface beside it, local-stdio first (§4e, gate D3).
 
 > **NO PAYMENT IN APP (21 Dec 2026, Kunal).** Do not copy/build the
-> payment part — exactly like MITAOE Mate, which does not do payments. No
+> payment part — exactly like Vitap Mate, which does not do payments. No
 > Online Payment / Online Payment Hostel flows, no HDFC gateway, no
 > Pay Now / pay button, no payment WebView — in the app or via MCP.
 > Fees **read-only display stays** (total/paid/balance/due/instalments/
@@ -146,14 +146,56 @@ proposed hooks and open decisions L1–L10 there — it does not decide D2).
 > the dashboard count (E17), and Result/Marks shapes once the ERP
 > posts them (E6). **Pending decisions — flagged only, NOT decided
 > here (owner: Kunal; full table in COORDINATION "Open decisions"):**
-> D1 server-crate delete-vs-freeze, D2 name/distribution, D3 MCP
+> D2 name/distribution, D3 MCP
 > hosting/credential custody, delete-vs-keep for the 3 disabled
-> no-real-page specs, targetSdk, backup/data-extraction scope,
+> no-real-page specs, backup/data-extraction scope,
 > themes in v1, Wrapped, font, Play in-app update, biometric gate,
 > generic ERP portal link / WebView payment navigation,
 > local-build machine, crate-naming confirm, signing-key custody +
 > ABI set, icon colour variants, and the LIFECYCLE L1–L10 register.
 > Nobody settles any of these by drift.
+
+> **23 DEC 2026 CURRENT TRUTH (supersedes every demo-only /
+> hard-disabled status line below, incl. the 22 Dec blocks above and
+> §0/§9 status rows as originally written).** **Current truth (23 Dec 2026):** `REAL_ERP_LOGIN_ENABLED = true` with **manual captcha only**; real ERP wiring is done (fetch / sweep / term discovery / owner stamp); demo stays separate and labelled; **payment never, fees read-only**; auto-captcha is uncalibrated/off; branch `wiring-real-erp` push is pending. Earlier demo-only / hard-disabled status lines below are dated history, not current truth.
+> **D1 (legacy server crates) is settled — leave as-is** (Kunal,
+> 23 Dec 2026 01:25 IST, "chhod de"): not pending delete-vs-freeze;
+> do not spend work removing them or re-raise it. Dated D1-pending
+> entries below are history. **targetSdk is likewise settled — pinned
+> 37** (`app/module.yaml:41`, minSdk 28, compileSdk 37.1); dated
+> "targetSdk unset/undecided" lines below are history, not a pending call.
+>
+> Live-session sitting verification (manual captcha, student-present)
+> is still the proof step — wiring done is not a live-session claim.
+>
+> **Post-wiring update (23 Dec 2026, local tree — not pushed):** the
+> 11 implemented pages (Dashboard, Exam registration, Registered
+> courses, Placement, Mentor, Grievance, Feedback, Student detail,
+> Admit card, Assignments, OD) now have their bridge converters,
+> cached/fetch accessors and watch rows done, so real-account data and
+> the labelled demo bundle read through the same watch → envelope →
+> record path. Demo seeding covers the bundle's **26 keys** (demo
+> namespace + demo owner stamp only, never a real account's cache).
+> Demo-vs-real judgement is the **predicate-guarded multi-identity**
+> rule everywhere it is judged: any real identity in either slice wins,
+> blank/padded identities judge nothing, and the standing/demo signal
+> counts only when nobody is named — demo data must never render under
+> a real identity, or vice versa. The **exam-fee guard** is in:
+> "Apply for Exam Fees" (and its spelling/route variants) is refused
+> everywhere Online Payment is — menu, search, recents, navigation,
+> external open and form submit — while read-only Fees Details / Exam
+> Feedback stay listed; **payment never, fees read-only** (unchanged).
+> **Security F1/F2 fixes are in.** Theme packs carry their Material 3
+> **Fixed** colour roles (identical in light/dark/pure-black, per the
+> M3 definition) and per-pack **icon** overrides; whether themes /
+> Wrapped ship in v1 is still Kunal's pending decision, not settled
+> by this work. Local test snapshot (23 Dec 2026, pre-push tree; counts only, not a green claim): Kotlin 906/848/58 discovered @Test methods; mmate-core demo-filter 24, erp_recent 22; last recorded full mmate-core run 442 pass / 1 fail — failing test, run time and command not recorded, and no re-run is recorded after the 05:48 IST erp_recent.rs/demo.rs edits, so treat the 442/1 figure as stale until re-run. Manual captcha only; auto-captcha uncalibrated. No push, CI-green or APK claimed for this state. Those proofs
+> come only after the branch is pushed and CI runs on that head, and
+> live ERP proof still needs the student-present manual-captcha
+> sitting. Pending decisions stay pending (flagged, not decided):
+> backup/data-extraction scope, D2 name/distribution, D3 MCP
+> hosting/credential custody, themes/Wrapped in v1 (full register in
+> docs/COORDINATION.md "Open decisions").
 
 **Revision stance (21 Dec 2026).** The first draft planned around two unknowns as if
 retired: MasterSoft's actual login/data shape, and whether this renamed tree compiles
@@ -168,12 +210,13 @@ as a decision gate with an owner — not silently assumed.
 
 ## 0. Verified starting point (21 Dec 2026; code-truth recount round 4, shard 84 — counts churn hourly, re-count before quoting)
 
-> **Current build truth (recount): demo-only.** Real ERP login is hard-disabled
+> **Build truth at 21 Dec recount (history; superseded by 23 Dec current
+> truth above): demo-only.** Real ERP login was hard-disabled
 > (`features/login/.../LoginScreen.kt`, `core/.../DemoGate.kt`, shell fail-closed
 > gate): no username/password field, no ERP session, only the labelled demo
 > account. (21 Dec snapshot; 22 Dec: registry 22 active pages, bridge/cache/sweep/MCP-reader landed — §9 status table.) `erp-proto` parsers over **mock** fixtures,
 > `public-proto` (line-format parsers over mock fixtures) and `mmate-mcp`
-> (stdio skeleton, mock core, §4e) exist, but none is wired to a real ERP
+> (stdio, real-cache `CacheCore` + labelled `--demo` mock, §4e) exist, but none is wired to a real ERP
 > session; `mmate-core` depends on `erp-proto` only for its excluded-payment
 > labels. Fees/Notices/OD/Admit-card screens exist on demo data;
 > placement/holidays/assignments/mentor/grievance/feedback/hostel-fees and
@@ -188,12 +231,12 @@ as a decision gate with an owner — not silently assumed.
 | Fact | Value |
 |---|---|
 | Upstream clone audited | `~/workspace/mitaoe-mate-analysis/repo`, git HEAD `935395e`, v3.2.9 (versionCode 3002900), 1,413 tracked files, ~233,683 text LOC |
-| This repo (`~/workspace/mitaoe-mate/`) | **~1.24k files on disk** excl. `build/`+`rust/target/`+`.git` at round-4 recount (~515 `.kt` / ~95k LOC, 417 `.rs` / ~198k LOC; parallel shards land hourly, so treat every count here as a dated snapshot and re-count before quoting). Package renamed `mitaoemate` → `mitaoemate`, `applicationId: com.mitaoe.mate`, versionName `0.1.0`, versionCode 1, minSdk 28, compileSdk 37.1, **no targetSdk stated** (F31, §9 release checklist), iOS app dropped, `app/res/font/google_sans_flex.ttf` dropped (§7), LICENSE carries both copyright lines |
+| This repo (`~/workspace/mitaoe-mate/`) | **~1.24k files on disk** excl. `build/`+`rust/target/`+`.git` at round-4 recount (~515 `.kt` / ~95k LOC, 417 `.rs` / ~198k LOC; parallel shards land hourly, so treat every count here as a dated snapshot and re-count before quoting). Package renamed `vitapmate` → `mitaoemate`, `applicationId: com.mitaoe.mate`, versionName `0.1.0`, versionCode 1, minSdk 28, compileSdk 37.1, **targetSdk pinned 37** (`app/module.yaml:41`, settled; F31), iOS app dropped, `app/res/font/google_sans_flex.ttf` dropped (§7), LICENSE holder line verified/restored (see §7) |
 | Workflows | **Four**: `.github/workflows/android-build.yml` (App Build), `.github/workflows/rust-check.yml` (Rust Check), `.github/workflows/maintenance.yml` (manual fmt/lock refresh), `.github/workflows/ios-build.yml` (flag-gated iOS compile proof, OFF by default — `IOS_ENABLED` repo variable / manual dispatch; no iosApp target, v1 stays Android-only) |
 | Rust workspace | **17 workspace crates** (`rust/Cargo.toml` members: the 14 legacy crates convex-client, mmate-shared, page-proto, erp-analytics, page-client, mmate-server, erp-engine, erp-mcp, page-proof, erp-verifier, backup-proto, mmate-domain, mmate-core, mmate-ffi, **plus the 3 new MITAOE crates `erp-proto`, `public-proto`, `mmate-mcp`**). Nothing legacy has been renamed in `rust/` yet |
 | FFI library name | **`libmmate_ffi.so`** today (mise.toml, boltffi.toml, CI.md all grep this name; generated bindings are `MmateFfi*.kt`). `libmmate_ffi.so` / `mmate-ffi` are future names, gated to their own phase (§8, F11) — this plan no longer describes them as current |
 | Rename residue | **56 `.kt` files** mention mitaoe/erp (case-insensitive) at round-4 recount; **423 files tree-wide** (427 incl. `backup`). Earlier 54/55 `.kt` / ~405 figures were the revision-time count. The first draft's "14 `.kt` files" was wrong by ~4× (F12). "505 `.kt` files renamed" is not evidence the rename is correct; §2 defines a grep-based audit |
-| Credit links | The rename had corrupted attribution (`itsAster0/mitaoe-mate`, a non-existent repo) in README and `shell/.../UpdatesScreen.kt` (`ContactLinks.kt` no longer exists). **Coordinator has already fixed these** — verified at revision: README now credits [MITAOE Mate](https://github.com/itsAster0/mitaoe-mate). Done; §7 keeps the verification step for the built APK (F12/F17) |
+| Credit links | The rename had corrupted attribution (`itsAster0/mitaoe-mate`, a non-existent repo) in README and `shell/.../UpdatesScreen.kt` (`ContactLinks.kt` no longer exists). README is fixed: it now credits [Vitap Mate](https://github.com/itsAster0/vitap-mate) (README Credits). The in-app licences screen now exists with a Vitap Mate MIT entry; built-APK verification of the About/licences credit is pending CI (§7, F12/F17) |
 | Themes | **8 registered theme packs** = Expressive (default) + 6 copied packs (cyberpunk, holiday, liquidglass, notebook, nothing, retropixel) + BuiltInExtras. "6 themes" / "7 presets" elsewhere mean subsets of this; this plan says "8 registered" when it means all of them (F30) |
 | `app/` size | 62 files at round-4 recount (the §2 table's earlier "61 / 3,186" mixed counts; LOC figures in §2 are upstream HEAD text LOC, file counts are this tree — do not add them together) |
 | ERP recon | **DONE (loop 2).** Menu/dashboard/Complete-Detail tabs mapped (§4); session-encrypted paths + page-spec navigation confirmed. Still UNVERIFIED: captcha/session-lifetime/lockout mechanics, identifier name (PRN vs roll), SGPA/grade scale (Result/Marks pages exist but were empty), IA/MSE/ESE scheme, assignment detail beyond dashboard count. **No credentials held or used from chat; no real data in docs/fixtures** (§5) |
@@ -235,7 +278,7 @@ renames (`erp-*`, `mmate-*`) happen only in their gated phases (§2/§8).
 │                    renamed in place (RUST-CORE §4), deleted last           │
 │   mmate-domain / mmate-core / mmate-ffi       copied reference only;       │
 │                    replaced by clean-written mmate-* (Phase 1–2)         │
-│   8 server/backend crates                     fate = decision gate D1 (§2)│
+│   8 server/backend crates                    D1 settled: leave as-is (§2c)│
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -314,7 +357,7 @@ Open-ERP WebView. That is E1–E20 + E24 in §4a, read-only.
 **Writes (pulled forward 22 Dec, §4d update)**: OD apply + other write
 seams on form-discovery — confirmation summary, one confirmation = one
 POST, read-back; asli submit sirf Kunal ke order pe. **No payment in app**
-(Kunal, 21 Dec 2026, like MITAOE Mate): fees are read-only display only;
+(Kunal, 21 Dec 2026, like Vitap Mate): fees are read-only display only;
 the ERP's Online Payment pages are OUT OF SCOPE — not parsed, not
 navigated to (§4d).
 
@@ -324,7 +367,7 @@ navigated to (§4d).
 | Outing pass, biometric punches | No MITAOE equivalent in ERP menu | Permanent drop (OD Apply is the real flow, E14) |
 | 6 copied theme packs + Theme Studio | Surface through every rename; Expressive carries design | v1 shipped + maintainer budget |
 | Widgets, change inbox, background sync (E21–E23) | Session lifetime still unmeasured | Measured session ≥ ~24 h, lockout policy known |
-| Payment (Online Payment / Online Payment Hostel flows, HDFC gateway, pay button, payment WebView) | **Kunal's decision, 21 Dec 2026: no payment in app, like MITAOE Mate (§4d)**; fees read-only display stays | Only an explicit reversal by Kunal |
+| Payment (Online Payment / Online Payment Hostel flows, HDFC gateway, pay button, payment WebView) | **Kunal's decision, 21 Dec 2026: no payment in app, like Vitap Mate (§4d)**; fees read-only display stays | Only an explicit reversal by Kunal |
 | Developer module in release | Data-exfiltration surface (F26) | Debug/internal only, always |
 | Wrapped, coursepage-as-LMS, account/server features | No ERP LMS/server equivalent; Subjects hub replaces coursepage | Recon evidence + own approval |
 | PYQs / notes | No ERP source; public source found loop 4: GitHub org `mitaoe` (pyqs 5,795 papers, cp-reminders active, notes site) (**verified**) | Deep-link only, with permission/credit; no bundling/scraping (§4b P3) |
@@ -375,39 +418,40 @@ File/LOC figures in this table are **upstream HEAD sizes**, not this tree
 | `features/developer` | 16 / 2,282 | Present today, **compiled in but debuggable-gated** (`DeveloperGate`; not literally absent from the release binary) (F26) |
 | `iosApp` | — | **Dropped already.** Android-only v1 |
 
-### 2c. Rust crates — and decision gate D1 (server crates, F20)
+### 2c. Rust crates — and D1 settled: leave as-is (server crates, F20)
 
 PLAN, RUST-CORE and COORDINATION previously disagreed (drop 8 / keep 2 deferred /
 frozen pending Kunal). That disagreement is now explicit instead of papered over:
 
-> **Decision gate D1 — owner: Kunal — before Phase 1 excision begins;
-> narrowed by the MCP decision (loop 3, §4e).** "Phone-only forever" is
-> superseded: an MCP server **will** be made, so `erp-mcp`/`erp-engine`/
-> `erp-verifier` are frozen as **reference only** for the clean-written
-> `mmate-mcp`/`mmate-engine` (and a verifier only if the session-proof
-> pattern proves feasible, §4e) — frozen meaning **excluded from CI and
-> from the phone build graph**, not compiled on every push, and not an
-> adaptation base: per the inspiration clarification, MCP logic is
-> written ourselves, with upstream read for its pattern. The v1 app remains
-> phone-only with no backend either way; MCP is a post-v1 opt-in beside
-> it, never a v1 dependency. What D1 still decides: delete vs
-> keep-as-out-of-build-reference for all 8 server crates (convex-client,
-> mmate-shared, backup-proto, mmate-server, page-proof, and the 3 MCP
-> crates; plan's recommendation: delete — upstream remains readable in
-> its own repo for inspiration, so nothing needs to live in this tree).
+> **D1 — SETTLED, leave as-is (Kunal, 23 Dec 2026 01:25 IST,
+> "chhod de").** The 8 legacy server crates stay in the tree as they
+> are; do not spend work deleting or freeze-excluding them, and do
+> not re-raise D1. (Historical gate wording below is superseded
+> where it says D1 is still to be decided; the MCP narrowing from
+> loop 3, §4e, still stands.) "Phone-only forever" is
+> superseded: an MCP server **will** be made, and `erp-mcp`/`erp-engine`/
+> `erp-verifier` stay in-tree as-is under settled D1, as **reference
+> only** for the clean-written `mmate-mcp`/`mmate-engine` (and a
+> verifier only if the session-proof pattern proves feasible, §4e) —
+> not an adaptation base: per the inspiration clarification, MCP logic
+> is written ourselves, with upstream read for its pattern. The v1 app
+> remains phone-only with no backend either way; MCP is a post-v1
+> opt-in beside it, never a v1 dependency. D1 no longer decides
+> anything: all 8 server crates (convex-client, mmate-shared,
+> backup-proto, mmate-server, page-proof, and the 3 MCP crates) are
+> left as-is per Kunal's 23 Dec call above.
 > The inspiration clarification removes "adapt the frozen crates" as an
 > option either way.
-> Until D1 is decided, the interim state is named honestly: all 17 crates
+> The state is named honestly: all 17 crates
 > are workspace members and CI still compiles/tests server code
 > (tokio/reqwest/axum surface) on every push, including an explicit
 > `remote-server` feature job — but `mmate-core`'s
 > convex-client/backup-proto/page-proof dependencies are now optional and
 > off by default (behind the `remote-server`/`proof` features,
 > `default = []`; `mmate-ffi` likewise), so the default phone build graph
-> no longer includes that backend code. The frozen crates remaining
-> in-tree and CI-checked pending D1 must not survive Phase 1. Whichever way D1
-> lands, PLAN + RUST-CORE + COORDINATION are updated in the same change.
-> Until then, nobody patches these crates' connections to get CI green.
+> no longer includes that backend code. The legacy crates remaining
+> in-tree and CI-checked stay that way under settled D1 (leave as-is);
+> nobody patches these crates' connections to get CI green.
 > MCP hosting/credential-custody is the separate gate **D3** (§4e),
 > decided before any remote MCP work, not before Phase 1.
 
@@ -419,8 +463,8 @@ frozen pending Kunal). That disagreement is now explicit instead of papered over
 | `mmate-domain` | 22,659 | `mmate-domain` | **Write clean, narrow**: only MITAOE settings/policy/page-state; forwarding/gmail/backup/server policy + **mess-menu JSON** never carried over (F17) |
 | `mmate-core` | 57,809 | `mmate-core` | **Write clean, narrow**: only MITAOE store/sync/session orchestration; remote/backend/convex/otp/gmail/forwarding never carried over. This replaces the old "biggest prune": deleting wholesale is cheaper than pruning 57,809 LOC, and writing the narrow core is priced across §9 B/F–I, not hidden in Phase 1 |
 | `mmate-ffi` | 2,139 | `mmate-ffi` | **Write clean, MITAOE types only** — the copied FFI surface (41 export attributes, **380 `boltffi::data` types**, generated `MmateFfi*.kt` post-processed by `scripts/gen-kmp-ffi.py`) is exactly the dangling-connection churn the clarification forbids patching. The clean FFI exposes only what MITAOE screens need, named `mmate-ffi`/`libmmate_ffi.so` from the start, so the old F11 rename phase disappears; bindings-diff check still applies to our own generated bindings |
-| 3 MCP crates (`erp-mcp`, `erp-engine`, `erp-verifier`) | (in 25,233 below) | `mmate-mcp` / `mmate-engine` (+ verifier only if §4e proof pattern is feasible) | **Freeze + exclude from CI/phone graph at Phase 1; write `mmate-mcp`/`mmate-engine` clean in the MCP phase (§4e/§9N–P).** Reference for the upstream pattern only — never adapted, never shipped |
-| 5 other server crates (convex-client, mmate-shared, backup-proto, mmate-server, page-proof) | 25,233 total for all 8 | — | **D1 gate above** (delete recommended). No backend/proof/server-vault in v1 either way; MCP (§4e) is post-v1 and opt-in |
+| 3 MCP crates (`erp-mcp`, `erp-engine`, `erp-verifier`) | (in 25,233 below) | `mmate-mcp` / `mmate-engine` (+ verifier only if §4e proof pattern is feasible) | **D1 settled: leave as-is** (Kunal, 23 Dec 2026 01:25 IST); write `mmate-mcp`/`mmate-engine` clean in the MCP phase (§4e/§9N–P). Reference for the upstream pattern only — never adapted, never shipped |
+| 5 other server crates (convex-client, mmate-shared, backup-proto, mmate-server, page-proof) | 25,233 total for all 8 | — | **D1 settled: leave as-is** (Kunal, 23 Dec 2026 01:25 IST). No backend/proof/server-vault in v1 either way; MCP (§4e) is post-v1 and opt-in |
 
 ### 2d. Excision audit + stale-task cleanup (Phase 1, definition of done)
 
@@ -534,7 +578,7 @@ Play-review/screenshot path, and must never be confusable with real data.
 **Scope call (Kunal): all ERP data into the app — except payment.**
 Every menu item, dashboard widget and Complete-Detail tab below maps to a
 feature; nothing readable is left behind. The one exception is payment
-(21 Dec 2026, like MITAOE Mate): the Online Payment / Online Payment
+(21 Dec 2026, like Vitap Mate): the Online Payment / Online Payment
 Hostel pages exist in the ERP but are OUT OF SCOPE — not parsed, not
 navigated to. Writes follow §4d as updated 22 Dec (form-discovery seams,
 asli submit sirf Kunal ke order pe); fees read-only (§4d).
@@ -551,7 +595,7 @@ line, never as an ERP rule, until sourced from the rulebook.
 
 | # | Feature (ERP source) | Status | Notes / failure branch |
 |---|---|---|---|
-| E1 | Login + session restore, page-spec resolution over session-encrypted paths, expiry nudge, auth-safety (§5) | **Partial** | Host + encrypted-path/page-spec navigation verified; captcha/session/lockout UNVERIFIED — measure before promising sync. WebView-login fallback kept. Captcha auto-first/manual-fallback per 22 Dec 08:20 order (§5), calibration pending |
+| E1 | Login + session restore, page-spec resolution over session-encrypted paths, expiry nudge, auth-safety (§5) | **Partial** | Host + encrypted-path/page-spec navigation verified; captcha/session/lockout UNVERIFIED — measure before promising sync. WebView-login fallback kept. Manual captcha only now (23 Dec); auto-captcha uncalibrated/off, calibration pending (§5) |
 | E2 | Dashboard: Institute Details, Announcement, Notifications + widget summaries | **Verified** | Summary surface; detail pages win on conflict. Announcements/notifications also feed E9 |
 | E3 | Attendance: overall %, subject table, date-wise popup PRESENT/ABSENT/OD, 75% calculator (can-skip/must-attend) | **Verified** | OD is a real status. No ERP threshold → 75% config, labelled app-side. ERP-printed % preferred |
 | E4 | Timetable: Today's TT (Slot, CCode), Class TT Mon–Sat | **Verified** | **Code-only: no faculty, no room** — never invent them. Course name joined from E13 by CCode |
@@ -642,7 +686,7 @@ YourDost/Ranangan surfaces (§3b).
    read-back doesn't confirm, say "submitted — not yet visible in ERP,
    verify in portal", never claim success. One user confirm = one POST;
    no silent retries (auth-safety §5 applies).
-4. **No payment in app (decision: Kunal, 21 Dec 2026 — like MITAOE Mate,
+4. **No payment in app (decision: Kunal, 21 Dec 2026 — like Vitap Mate,
    which does not do payments).** Do not copy/build the payment part: no
    Online Payment / Online Payment Hostel flows, no HDFC gateway, no
    Pay Now / pay button, no payment WebView, no card/UPI/netbanking input
@@ -664,14 +708,14 @@ YourDost/Ranangan surfaces (§3b).
 
 ### 4e. MCP server — YES, read-only first, after the core data layer (E25)
 
-**Decision (Kunal, 21 Dec 2026): an MCP server like MITAOE Mate's will
+**Decision (Kunal, 21 Dec 2026): an MCP server like Vitap Mate's will
 also be made.** It is a second consumer of the same Rust core, not a
 second data layer and not a v1 feature.
 
-**Upstream pattern being followed** (MITAOE Mate, in the copied tree as
+**Upstream pattern being followed** (Vitap Mate, in the copied tree as
 `erp-mcp`/`erp-engine`/`erp-verifier`): 29 tools upstream — 24 read,
 5 write — behind OAuth 2.1 + access keys, writes off by default with a
-two-step confirm, the ERP session never shared raw with a client, and a
+two-step confirm, the VTOP session never shared raw with a client, and a
 consent gate before a client can read a student's data. MITAOE Mate
 keeps that shape and narrows it: fewer tools, read-only first, local
 first (below).
@@ -686,19 +730,21 @@ total, and reuses `erp-proto`/`erp-client`/`erp-analytics`/`mmate-core`
 — same PageSpec navigation, cache TTLs, freshness stamps, drift guard
 and auth-safety hard rules (§5). The frozen `erp-mcp`/`erp-engine`/`erp-verifier` crates are
 reference for the pattern only; `mmate-mcp`/`mmate-engine` are
-**written clean** in that phase (§2c) — upstream ERP-specific tool
+**written clean** in that phase (§2c) — upstream VTOP-specific tool
 code is never adapted or renamed into place.
 
-**Read-only tools first — 12 planned; skeleton already in tree.**
-`rust/mmate-mcp` is a local-stdio skeleton over a mock core (deny-by-default
-consent; `--demo` serves invented data; no network/credentials/hosting)
+**Read-only tools first — 12 planned; cache-backed reader already in tree.**
+`rust/mmate-mcp` is a local-stdio server over the **real app cache**
+(`CacheCore` reads synced envelopes read-only, owner-verified; absent
+cache = `cache_unavailable`, never mock; deny-by-default consent;
+`--demo` alone serves labelled invented data; no network/credentials/hosting)
 with **14** read-only tools under different names — `attendance`,
 `attendance_history`, `timetable`, `today_classes`, `internal_marks`,
 `results`, `fees_readonly`, `notices`, `exam_schedule`,
 `admit_card_status`, `courses`, `profile`, `placements`, `holidays`
 (no `get_od_records`/`get_assignments` yet). The 12-tool table below is
-the target surface once a real core is wired; reconcile names/count then
-rather than treating either list as final.
+the target surface; reconcile names/count rather than treating either
+list as final.
 
 | Tool | Returns (source) | Notes |
 |---|---|---|
@@ -828,9 +874,10 @@ Still to measure/source before the dependent code ships:
 
 ### Captcha + session: base case and hard rules (F6/F7/F8)
 
-- **Captcha: auto first, manual fallback (Kunal, 22 Dec 2026 08:20 IST —
-  supersedes the earlier manual-only / "automated solving ruled OUT"
-  rule).** Solver tries once per challenge image, **max 1 auto attempt
+- **Captcha: manual only now (23 Dec 2026); auto-captcha
+  uncalibrated/off.** The 22 Dec 08:20 auto-first order is not shipped
+  behaviour. If auto-fill ever ships it stays bounded: solver once per
+  challenge image, **max 1 auto attempt
   per login**; only a confident, calibrated answer pre-fills for the
   student to review/edit; submission only on the student's tap through
   the attempt gate. Low confidence/failure/wrong auto answer → manual
@@ -839,7 +886,7 @@ Still to measure/source before the dependent code ships:
   pending: no real sample captured yet (4-character text seen),
   `AUTO_CAPTCHA_CALIBRATED = false`, solver declines, every challenge
   is manual in practice today. Enable bar + ToS/Play reading (F22)
-  gate shipping auto-fill. The legacy ERP solver/assets are still
+  gate shipping auto-fill. The legacy VTOP solver/assets are still
   deleted with `page-proto` (F17) — the new solver is clean code under
   these bounds, not a carry-over. Session-expiry nudges and honest
   staleness remain deliverables, not polish.
@@ -913,20 +960,19 @@ Full audit in [DESIGN-AUDIT.md](DESIGN-AUDIT.md).
 
 ## 7. Licensing, credit, branding, distribution identity
 
-- **MIT licence retained.** Upstream `LICENSE`: "Copyright (c) 2026 mitaoemate
-  contributors"; this repo adds "Copyright (c) 2026 Kunal Ugale (MITAOE Mate)".
-  Keep both lines in every distribution.
-- **Credit in-app and in README**: "Architecture and design based on MITAOE Mate by
-  itsAster0 and contributors (MIT)". Corrupted credit links are **already fixed by
-  the coordinator** (§0). Remaining step: **verify About-screen credit in the built
-  APK**, not in prose (F17).
-- **Licences screen + asset inventory (Phase 1 task, F17).** `app/module.yaml`
-  resourcePackaging currently **excludes `META-INF/**/LICENSE.txt`, `AL2.0`,
-  `LGPL2.1`** from the APK — bundled dependency licence texts are stripped from the
-  distributed binary. Fix by removing the exclusions where feasible **and**
-  shipping an in-app licences screen covering: MIT (upstream + this project),
+- **MIT licence; upstream holder line verified/restored.** Keep the verified
+  upstream line + Kunal's line in every distribution.
+- **Credit in-app and in README**: "Architecture and design based on Vitap Mate by
+  itsAster0 and contributors (MIT)". README credit link is fixed (§0); the in-app
+  licences screen exists with a Vitap Mate MIT entry. Remaining step: **verify
+  About/licences credit in the built APK** — pending CI, not prose (F17).
+- **Licences screen + asset inventory (Phase 1 task, F17) — status:** the in-app
+  licences screen exists with a Vitap Mate MIT entry, and the `app/module.yaml`
+  resourcePackaging exclusions for `META-INF/**/LICENSE.txt`, `AL2.0` and
+  `LGPL2.1` are removed in source; built-APK verification is pending CI.
+  The screen/inventory must cover: MIT (upstream + this project),
   Lucide icons (ISC), the swapped font's licence, and every bundled dependency.
-  Inventory also covers copied non-code assets: ERP captcha samples/model, Sectigo
+  Inventory also covers copied non-code assets: VTOP captcha samples/model, Sectigo
   CA pem, mess-menu JSON — **deleted with their features**, not shipped.
   College logo/photos/PYQ PDFs/notes: link, don't bundle, unless permission
   is confirmed — GitHub org `mitaoe` pyqs/notes/cp-reminders deep-links carry
@@ -1014,7 +1060,8 @@ Full audit in [DESIGN-AUDIT.md](DESIGN-AUDIT.md).
 This VM has **no Android SDK and no cargo**; nothing is compiled or tested locally.
 Current reality (corrected, F9): **four workflows** — `android-build.yml` (detekt +
 app build + Kotlin tests, APK artifact), `rust-check.yml` (cargo test/clippy on
-the **17 workspace crates**, server crates included until D1) and the manual
+the **17 workspace crates**, server crates included — D1 settled
+leave-as-is, 23 Dec 2026) and the manual
 `maintenance.yml` (fmt/lock refresh, verified in-job) and the flag-gated,
 off-by-default `ios-build.yml` (macOS compile/test proof only when
 `IOS_ENABLED=true` or dispatched with `ios_enabled=true`; no iosApp
@@ -1079,7 +1126,7 @@ as such. Honesty rule unchanged: a green CI run is the first moment anything is
 
 ## 9. Phases and bottom-up effort (single table; sums shown)
 
-One developer (Kunal, at MITAOE — §11), part-time. "Focused day" = a day of actual
+One developer (Kunal, at VIT-AP — §11), part-time. "Focused day" = a day of actual
 build work, not a calendar day. This table replaces both previous tables, which
 disagreed with each other (19–32 vs 22–38 vs 28–51 d, F27). Every previously
 unpriced item — excision/rewrite, recon, fixture scrubbing, device testing,
@@ -1097,14 +1144,14 @@ DATA-LAYER-BRIDGE; "partial" is not done):**
 | # | Status | Sach (one line) |
 |---|---|---|
 | A | **Done (baseline)** | App Build #60 + Rust Check #27 green, debug APK uploaded; per-head green still required |
-| B | **Not done** | Legacy crates/modules still in tree (`gmail`/`otp`/`remote`, 8 server crates); D1 delete-vs-freeze still Kunal's call |
+| B | **Not done** | Legacy crates/modules still in tree (`gmail`/`otp`/`remote`, 8 server crates); D1 settled leave-as-is (Kunal, 23 Dec 2026 01:25 IST) |
 | C | Partial | Absence work in progress; invite/OTP/Gmail code not yet excised (see B) |
-| D | Partial | Logo/branding assets exist; font swap + one-icon-variant + licences screen not evidenced done |
+| D | Partial | Logo/branding assets exist; font swap + one-icon-variant not evidenced done; licences screen exists (Vitap Mate MIT entry, packaging exclusions removed in source), built-APK verification pending CI |
 | E | Partial | Real-structure analysis landed (menu 20+5, 11 tabs, 22 active pages) and parser real-structure work done (push `26aeb11b`, App #65/Rust #32 running); assumption-audit ticks, session/lockout/identifier measurement + ToS still owed |
-| F | Partial | Auth taxonomy/gate, `erp-client` + login/captcha seams, Kotlin captcha form — all behind `REAL_ERP_LOGIN_ENABLED = false`; calibration pending, real login NOT enabled |
-| G–I | Partial | Parsers real-structure done + bridge records, cache I/O, sync sweep, fees/notices FFI done; screens still mock-fed, remaining bridge gaps per DATA-LAYER-BRIDGE gap list; live-session verification still owed |
+| F | Partial | Auth taxonomy/gate, `erp-client` + login/captcha seams, Kotlin captcha form — `REAL_ERP_LOGIN_ENABLED = true`, manual captcha only (23 Dec); auto-captcha calibration pending/off, live-session sitting verification still owed |
+| G–I | Partial | Parsers real-structure done + bridge records, cache I/O, real ERP fetch/sweep/term discovery/owner stamp wired (23 Dec), fees/notices FFI done; demo separate/labelled, remaining bridge gaps per DATA-LAYER-BRIDGE gap list; live-session verification still owed |
 | J | Not started | No device pass evidenced |
-| K–L | Not started | D2/distribution/targetSdk/signing undecided |
+| K–L | Not started | D2/distribution/signing undecided (targetSdk settled, pinned 37) |
 | M | **Seams done, capture owed** | Write seams done (OD + all other actions, form-discovery, mock-tested; push `26aeb11b`); real form captures still owed (capture list in status sync above); asli submit sirf Kunal ke order pe — no real submit done or claimed |
 | N | Partial (ahead of plan) | MCP cache-backed read-only reader built; consent/audit/client-docs completeness not claimed |
 | O–P | Not started | D3-gated hosting; MCP writes off-by-default future |
@@ -1113,7 +1160,7 @@ DATA-LAYER-BRIDGE; "partial" is not done):**
 | # | Work package | Focused days | Blocked on |
 |---|---|---|---|
 | A | **Phase 0.5 green-CI baseline** (§8): toolchain proof on design copy + minimal clean skeleton; fix compileSdk/signing/detekt inputs, measure latency, record run. **Not** green-at-any-cost on copied logic — blockers are deleted, not patched | 2–4 | Nothing — start now |
-| B | **Phase 1 excision + clean skeleton** (§2): delete copied non-design modules/crates wholesale (account/outing/biometric/wrapped, server/remote/otp/gmail, captcha/CA/mess assets) instead of pruning them; write clean app/shell/core skeleton + MITAOE-only FFI surface; excision audit to grep-done (§2d), `mise.toml` rewritten to only real tasks, README corrections. Cheaper than the old strip+prune (6–9) because nothing is repaired — the writing cost lands in F–I | 4–7 | A; D1 decision for server crates |
+| B | **Phase 1 excision + clean skeleton** (§2): delete copied non-design modules/crates wholesale (account/outing/biometric/wrapped, remote/otp/gmail, captcha/CA/mess assets; the 8 legacy server crates stay as-is per settled D1) instead of pruning them; write clean app/shell/core skeleton + MITAOE-only FFI surface; excision audit to grep-done (§2d), `mise.toml` rewritten to only real tasks, README corrections. Cheaper than the old strip+prune (6–9) because nothing is repaired — the writing cost lands in F–I | 4–7 | A (D1 settled leave-as-is — not a blocker) |
 | C | **Absence audit** (F23): verify invite gate, consent/account machinery and Firebase Messaging are absent, decide Play in-app-update (present today), and confirm the developer module stays debuggable-gated; permissions audit (below). Mostly moot under write-clean — an audit, not a strip | 0–1 | B (same pass) |
 | D | **Font swap + branding + licences** (§7): Inter/Roboto Flex + licence + metrics pass, one icon variant, splash/shortcuts/strings, licences screen + `LICENSE.txt` exclusion fix | 2–3 | A (metrics need an APK) |
 | E | **Recon remainder** (§5): menu recon DONE; fixture rebuild/scrub + goldens for E1–E20 specs, session/lockout/identifier measurement, rules + ToS sourcing | 1–2 | Friend's availability (calendar time, §11) |
@@ -1123,11 +1170,11 @@ DATA-LAYER-BRIDGE; "partial" is not done):**
 | I | **Read-all III, written clean** (E7 fees read-only, E8 hostel fees read-only if source verified, E9 notices, E10 exams/admit, E11 reval/backlog status, E14 OD records, E15 placement, E16 holidays, E19 grievance history, E20 feedback status, E24 WebView non-payment escape hatch) | 8–13 | E |
 | J | **Device testing**: real-device pass (friend's phone), font scale/OEM fonts, session-expiry + WebView escape-hatch flows, offline/stale states, screenshot-diff vs upstream | 4–6 | F–I; friend's device (§11) |
 | K | **Distribution** (§7/F16/F23): D2 name decision, Play listing, Data Safety + privacy-policy URL, credential-collection rationale, closed-testing setup, sideload fallback + update check | 3–5 focused **+ closed-test calendar duration** (tester count/duration requirements verified at submission time; budget weeks of calendar, not days) | D2; Play account state |
-| L | **Release engineering** (F31): targetSdk set to Play-current requirement, versionCode bump discipline, keystore custody + backup, update channel, ABI decision | 1–2 | K |
+| L | **Release engineering** (F31): targetSdk already pinned 37 (verify behaviour at that level + Play-current requirement at submission), versionCode bump discipline, keystore custody + backup, update channel, ABI decision | 1–2 | K |
 | M | **Writes** (§4d, pulled forward 22 Dec): OD apply + grievance/feedback/registration/bonafide/scholarship/branch-change/document-upload/hostel-leave/assignment seams — form-discovery + confirmation + read-back. Seams mock-tested; asli submit sirf Kunal ke order pe | 4–7 (part spent) | Kunal's order per real submit; form capture checklists |
 | | **v1 read-all total (A–L)** | **40–67 focused days** | |
 | | **v1 + v1.1 writes (A–M)** | **44–74 focused days** | |
-| N | **MCP read-only, local stdio** (§4e/E25): cache-backed reader built 22 Dec over bridge envelopes (freshness/stale, whitelist, fees read-only); consent/audit/client-docs to complete | 7–11 (part spent) | G–I parser verification for full trust; D1 for legacy MCP crates |
+| N | **MCP read-only, local stdio** (§4e/E25): cache-backed reader built 22 Dec over bridge envelopes (freshness/stale, whitelist, fees read-only); consent/audit/client-docs to complete | 7–11 (part spent) | G–I parser verification for full trust (D1 settled leave-as-is) |
 | O | **MCP hosted remote** (§4e, only if D3 chooses it): session-proof (Burn-After-Proving-style) feasibility spike first — no-custody design or no launch — then OAuth 2.1 + scoped access keys, rate limits, server audit log + retention, revoke, hosting/abuse/cessation runbook. Excludes ongoing hosting/support cost | 8–14 | N; **gate D3** (user-hosted vs Kunal-hosted, credential custody) |
 | P | **MCP write tools** (§4e): `apply_od` + `submit_grievance`, off by default, separate consent scope, two-step confirm + read-back, failure-path tests. No payment in app or via MCP (§4d) | 3–5 | M (same writes proven in-app); N (O only if writes are offered remotely) |
 | | **MCP total, local read-only (N)** | **7–11 focused days, separate from v1** | |
@@ -1145,7 +1192,7 @@ and C −1/−1 (delete wholesale, nothing to prune/patch), F +1/+1,
 G +2/+3, H +1/+2, I +2/+3 (clean screens/core/session written, not
 adapted); A/D/E/J/K/L unchanged (J: fewer dangling-connection bugs,
 more new-code bugs — offsetting). Net +3/+6. What the extra days buy:
-no dead server/OTP/Gmail/ERP wiring in the shipped tree, no rename
+no dead server/OTP/Gmail/VTOP wiring in the shipped tree, no rename
 residue inside kept logic, and a core sized to MITAOE instead of
 upstream. What they do **not** buy: upstream breadth — Wrapped,
 widgets/inbox depth, Theme Studio and server features stay out, and
@@ -1180,10 +1227,11 @@ absorbing silently.
 **Permissions absence list (F23)** — each justified in writing or never declared, audited in package C:
 calendar read/write, DND access, promoted notifications, boot
 receiver, `POST_NOTIFICATIONS`, `ACCESS_NETWORK_STATE`,
-`WRITE_EXTERNAL_STORAGE` (maxSdk 28; request-vs-drop undecided in the
-manifest itself) and the WorkManager-merged `WAKE_LOCK` — all inherited,
-none needed by the MVP as cut (`INTERNET` is the one permission the MVP
-does need, for the ERP/public fetches). `FOREGROUND_SERVICE` appears in
+`WRITE_EXTERNAL_STORAGE` (maxSdk 28; dropped 23 Dec 2026 — API 28's
+default folder is the app's own external Downloads, no storage
+permission declared) and the WorkManager-merged `WAKE_LOCK` — the rest
+inherited, none needed by the MVP as cut (`INTERNET` is the one
+permission the MVP does need, for the ERP/public fetches). `FOREGROUND_SERVICE` appears in
 the manifest only as a `tools:node="remove"` entry stripping WorkManager's
 merged declaration, so the permission is not held; do not actually add
 one without the same justification. Firebase Messaging is absent; Play in-app-update
@@ -1316,17 +1364,17 @@ unexplained red item does not count as clean.
    registration submit is a real-world action on the student's record:
    mitigated by read-first shipping, two-step confirm, one-POST-no-retry,
    read-back verification. Payment risk is removed by scope, not by
-   handling: no payment in app or MCP (Kunal, 21 Dec 2026, like Mitaoe
+   handling: no payment in app or MCP (Kunal, 21 Dec 2026, like Vitap
    Mate) — no gateway, pay button or payment WebView; the ERP payment
    pages are not parsed or navigated to, and fees are read-only display.
 
 ## 11. Ownership and maintenance model (F21)
 
-The maintainer is a student at **another college** (Kunal, MITAOE); the MITAOE
+The maintainer is a student at **another college** (Kunal, VIT-AP); the MITAOE
 user/tester is **one friend** with the live login and device. That dependency is
 now named instead of assumed away:
 
-- **Roles**: Kunal — maintainer, release/distribution owner, D1/D2/D3 decision owner,
+- **Roles**: Kunal — maintainer, release/distribution owner, D2/D3 decision owner (D1 settled leave-as-is, 23 Dec 2026),
   support triage. Friend — recon participant, fixture capture (secure-card, own
   account), device testing, first reporter when the ERP changes. No one else holds
   credentials; no credential is ever shared with Kunal or any agent.
@@ -1381,10 +1429,10 @@ All 31 findings addressed: fixed in plan, or gated as a named decision with owne
 | F14 | minor | §8: CI latency measured at Phase 0.5, arm64-only debug + boltffi caching evaluated |
 | F15 | major | §6/§7: font swap in Phase 1 (file + licence + credit + metrics pass); "same design" unclaimed until landed |
 | F16 | major | §7 gate D2: name/distribution decision + fallback name + sideload plan before Play upload; disclaimer on login screen |
-| F17 | major | §7: licences screen + asset inventory, `META-INF/**/LICENSE.txt`/`AL2.0`/`LGPL2.1` APK stripping fixed, captcha/CA/mess assets deleted, About credit verified in APK; README credit fix already done by coordinator |
+| F17 | major | §7: licences screen + asset inventory, `META-INF/**/LICENSE.txt`/`AL2.0`/`LGPL2.1` APK stripping fixed, VTOP captcha/CA/mess assets deleted, About credit to be verified in APK; README credit fixed, licences screen exists with Vitap Mate MIT entry, LICENSE holder verified/restored, packaging exclusions removed in source, built-APK verification pending CI |
 | F18 | minor | §7: one icon variant for v1, coupled-change scheduling, outing/mess surfaces removed Phase 1 |
 | F19 | major | §2a true MVP cut list + post-v1 re-entry criteria; every kept module justified |
-| F20 | major | §2c gate D1 (owner Kunal, before Phase 1): delete vs freeze-and-exclude; interim state named; docs aligned in same change |
+| F20 | major | §2c D1 — **settled leave-as-is (Kunal, 23 Dec 2026 01:25 IST)**, not a pending gate; interim state named |
 | F21 | major | §11 ownership model: maintainer at another college, friend dependency, fixture/triage roles, upstream freeze policy, pause/kill criteria |
 | F22 | major | §5 recon includes ToS/college-policy reading; §10 posture + stop-request response plan |
 | F23 | major | §2/§9C/K: invite/consent/Firebase/Play-update/permissions strip list; Play-policy workstream priced incl. closed testing |
@@ -1427,7 +1475,7 @@ writes. SCREENS.md revised in the same change.
 
 ### Loop 3 — MCP decision (21 Dec 2026)
 
-Kunal asked whether an MCP server like MITAOE Mate's will also be made —
+Kunal asked whether an MCP server like Vitap Mate's will also be made —
 **answer: yes** (§4e, E25). Added: MCP scope + 12 read-only tools first
 (`get_attendance` subject+date-wise, `get_timetable` today/week,
 `get_marks` internal components, `get_fees` incl. hostel, `get_notices`,
@@ -1480,7 +1528,7 @@ total, superseding the old PYQ +5–8 d hosting allowance.
 
 ### Loop 5 — no-payment decision (21 Dec 2026, Kunal)
 
-**Decision: no payment in app (like MITAOE Mate); fees read-only only.**
+**Decision: no payment in app (like Vitap Mate); fees read-only only.**
 Do not copy/build the payment part: no Online Payment / Online Payment
 Hostel flows, no HDFC gateway, no Pay Now / pay button, no payment
 WebView — in the app or via MCP (the MCP payment-never rule now extends
@@ -1502,10 +1550,10 @@ gateway field in fee types before those parsers are built on.
 
 ### Loop 6 — inspiration, not patched copy (21 Dec 2026, Kunal clarification)
 
-**Clarification: do not copy MITAOE Mate code and patch its connections;
+**Clarification: do not copy Vitap Mate code and patch its connections;
 take inspiration from its code/design and write the code ourselves
 properly. Design/themes copy remains approved; logic, data layer and
-screens are written clean for MITAOE, not patched ERP. Where copied
+screens are written clean for MITAOE, not patched VTOP code. Where copied
 code causes dangling churn, rewrite fresh.** This supersedes the
 copy-first framing of loops 1–5 wherever they conflict: §2 module
 decisions are now copy (design/themes only) / write clean / drop;

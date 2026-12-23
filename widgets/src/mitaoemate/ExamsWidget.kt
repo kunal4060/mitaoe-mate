@@ -101,7 +101,7 @@ internal fun examsCountdown(days: Long): String = when (days) {
 
 object ExamsWidget : GlanceAppWidget() {
     /** [updatedAtMs] is when the exam schedule was last fetched; [demo] labels fictional bundle/preview data. */
-    private class Schedule(val papers: List<WidgetPaper>, val updatedAtMs: Long, val demo: Boolean)
+    private class Schedule(val papers: List<WidgetPaper>, val updatedAtMs: Long, val demo: Boolean, val owner: String?)
 
     override val sizeMode = SizeMode.Exact
 
@@ -113,7 +113,7 @@ object ExamsWidget : GlanceAppWidget() {
             provideContent { WidgetTheme { WidgetRedacted("exams", "widget_calendar", "exams") } }
             return
         }
-        val schedule = load(context)
+        val schedule = load(context)?.takeIf { Widgets.ownerStillCurrent(context, "exams", it.owner) }
         // Raw clock: istDay/istMinute apply the debug shift themselves (see TimetableWidget).
         val raw = System.currentTimeMillis()
         provideContent { WidgetTheme { Widget(schedule, istDay(raw), istMinute(raw), clockMs()) } }
@@ -133,14 +133,14 @@ object ExamsWidget : GlanceAppWidget() {
         )
         val at = System.currentTimeMillis()
         // A fresh-looking preview: a stale banner in the picker reads as a broken app.
-        provideContent { WidgetTheme { Widget(Schedule(papers, at - 2 * 3_600_000L, demo = true), today, 0, at) } }
+        provideContent { WidgetTheme { Widget(Schedule(papers, at - 2 * 3_600_000L, demo = true, owner = WIDGET_DEMO_USERNAME), today, 0, at) } }
     }
 
     private suspend fun load(context: Context): Schedule? {
-        // Real-data seam (docs/WIDGETS-REAL-DATA.md): only this load swaps
-        // to the erp_bridge record once it crosses FFI; WidgetPaper/render stay.
-        val schedule = Widgets.cached(context, "exams") { c, f ->
-            val demo = Widgets.demoData(c, f)
+        // `now` and the fetch stamp both read the clean bridge exam
+        // schedule (docs/WIDGETS-REAL-DATA.md); WidgetPaper/render stay.
+        val schedule = Widgets.cached(context, "exams") { c, f, owner ->
+            val demo = Widgets.demoData(owner)
             val now = c.now(f, clockMs())
             // Read the 24-hour preference at mapping time, not before the
             // load: a change during the cache read must not strand this
@@ -167,7 +167,7 @@ object ExamsWidget : GlanceAppWidget() {
             // The fetch stamp is only the age label: its read failing must not
             // sink the papers `now` already gave (age reads unknown instead).
             val updatedAtMs = widgetAttempt { c.cachedExams(f)?.fetchedAtUnix?.let { widgetUpdatedAtMs(it.toLong()) } }.getOrNull() ?: 0L
-            Schedule(papers, updatedAtMs, demo)
+            Schedule(papers, updatedAtMs, demo, owner)
         }
         // Flip at the paper's end and at midnight instead of waiting out the
         // 30-minute period with yesterday's countdown. A null schedule (no

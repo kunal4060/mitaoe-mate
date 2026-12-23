@@ -386,39 +386,35 @@
       "fetched_at_unix": 1797811200
     },
     "mentor": {
-      "details": [
+      "mentor_name": "Demo Mentor (fictional)",
+      "sections": [
         {
-          "label": "Faculty Name",
-          "value": "Demo Mentor"
-        },
-        {
-          "label": "Designation",
-          "value": "Assistant Professor"
-        },
-        {
-          "label": "Department",
-          "value": "Computer Engineering"
-        },
-        {
-          "label": "Cabin",
-          "value": "Main Building, Room 210"
-        }
-      ],
-      "messages": [
-        {
+          "title": "Mentor-Mentee (demo)",
           "fields": [
             {
-              "label": "Subject",
-              "value": "Welcome to the demo"
+              "label": "Mentor Name",
+              "value": "Demo Mentor (fictional)"
+            },
+            {
+              "label": "Designation",
+              "value": "Assistant Professor (demo)"
+            },
+            {
+              "label": "Department",
+              "value": "Computer Engineering"
+            },
+            {
+              "label": "Cabin",
+              "value": "Main Building, Room 210 (demo)"
             },
             {
               "label": "Message",
-              "value": "This is fictional demo data."
+              "value": "Welcome to the demo. This is fictional demo data."
             }
           ]
         }
       ],
-      "update_time": 1797811200
+      "fetched_at_unix": 1797811200
     },
     "fees": {
       "kind": "Academic",
@@ -505,6 +501,903 @@
           "source": "Central Library",
           "expires_on": null
         }
+      ],
+      "fetched_at_unix": 1797811200
+    },
+    "dashboard": {
+      "institute": [
+        {
+          "label": "Institute",
+          "value": "MITAOE (demo)"
+        },
+        {
+          "label": "Academic Year",
+          "value": "2026-27"
+        }
+      ],
+      "attendance_overall_percent": 83.7,
+      "assignments_count": 3,
+      "announcements": [],
+      "notifications": [],
+      "today_timetable": [
+        {
+          "slot_label": "09:00-10:00",
+          "course_code": "23CS301"
+        },
+        {
+          "slot_label": "10:00-11:00",
+          "course_code": "23CS302"
+        }
+      ],
+      "class_timetable": [
+        {
+          "weekday": "Mon",
+          "slot_label": "09:00-10:00",
+          "start_min": 540,
+          "end_min": 600,
+          "course_code": "23CS301",
+          "course_name": "Data Structures",
+          "faculty": null,
+          "room": null
+        },
+        {
+          "weekday": "Mon",
+          "slot_label": "10:00-11:00",
+          "start_min": 600,
+          "end_min": 660,
+          "course_code": "23CS302",
+          "course_name": "Database Management Systems",
+          "faculty": null,
+          "room": null
+        },
+        {
+          "weekday": "Tue",
+          "slot_label": "09:00-10:00",
+          "start_min": 540,
+          "end_min": 600,
+          "course_code": "23CS303",
+          "course_name": "Operating Systems",
+          "faculty": null,
+          "room": null
+        },
+        {
+          "weekday": "Tue",
+          "slot_label": "11:00-12:00",
+          "start_min": 660,
+          "end_min": 720,
+          "course_code": "23MA301",
+          "course_name": "Discrete Mathematics",
+          "faculty": null,
+          "room": null
+        },
+        {
+          "weekday": "Wed",
+          "slot_label": "09:00-10:00",
+          "start_min": 540,
+          "end_min": 600,
+          "course_code": "23CS301",
+          "course_name": "Data Structures",
+          "faculty": null,
+          "room": null
+        },
+        {
+          "weekday": "Wed",
+          "slot_label": "14:00-16:00",
+          "start_min": 840,
+          "end_min": 960,
+          "course_code": "23CS304",
+          "course_name": "Data Structures Lab",
+          "faculty": null,
+          "room": null
+        },
+        {
+          "weekday": "Thu",
+          "slot_label": "09:00-10:00",
+          "start_min": 540,
+          "end_min": 600,
+          "course_code": "23CS302",
+          "course_name": "Database Management Systems",
+          "faculty": null,
+          "room": null
+        },
+        {
+          "weekday": "Thu",
+          "slot_label": "10:00-11:00",
+          "start_min": 600,
+          "end_min": 660,
+          "course_code": "23CS303",
+          "course_name": "Operating Systems",
+          "faculty": null,
+          "room": null
+        },
+        {
+          "weekday": "Fri",
+          "slot_label": "09:00-10:00",
+          "start_min": 540,
+          "end_min": 600,
+          "course_code": "23MA301",
+          "course_name": "Discrete Mathematics",
+          "faculty": null,
+          "room": null
+        },
+        {
+          "weekday": "Fri",
+          "slot_label": "10:00-11:00",
+          "start_min": 600,
+          "end_min": 660,
+          "course_code": "23CS301",
+          "course_name": "Data Structures",
+          "faculty": null,
+          "room": null
+        }
+      ],
+      "attendance_by_subject": [
+        {
+          "subject": "Data Structures",
+          "lectures_present": 34,
+          "lectures_total": 40,
+          "percent": 85.0
+        },
+        {
+          "subject": "Database Management Systems",
+          "lectures_present": 30,
+          "lectures_total": 38,
+          "percent": 79.0
+        },
+        {
+          "subject": "Operating Systems",
+          "lectures_present": 36,
+          "lectures_total": 40,
+          "percent": 90.0
+        },
+        {
+          "subject": "Discrete Mathematics",
+          "lectures_present": 28,
+          "lectures_total": 36,
+          "percent": 78.0
+        },
+        {
+          "subject": "Data Structures Lab",
+          "lectures_present": 11,
+          "lectures_total": 12,
+          "percent": 92.0
+        }
+      ],
+      "exam_timetable": [
+        {
+          "date": "2027-01-05",
+          "slot_label": "10:00 AM - 01:00 PM",
+          "start_min": 600,
+          "end_min": 780,
+          "course_code": "23CS301",
+          "course_name": "Data Structures",
+          "semester": "Semester 3",
+          "registration_kind": "Regular"
+        },
+        {
+          "date": "2027-01-06",
+          "slot_label": "10:00 AM - 01:00 PM",
+          "start_min": 600,
+          "end_min": 780,
+          "course_code": "23CS302",
+          "course_name": "Database Management Systems",
+          "semester": "Semester 3",
+          "registration_kind": "Regular"
+        },
+        {
+          "date": "2027-01-07",
+          "slot_label": "10:00 AM - 01:00 PM",
+          "start_min": 600,
+          "end_min": 780,
+          "course_code": "23CS303",
+          "course_name": "Operating Systems",
+          "semester": "Semester 3",
+          "registration_kind": "Regular"
+        },
+        {
+          "date": "2027-01-08",
+          "slot_label": "10:00 AM - 01:00 PM",
+          "start_min": 600,
+          "end_min": 780,
+          "course_code": "23MA301",
+          "course_name": "Discrete Mathematics",
+          "semester": "Semester 3",
+          "registration_kind": "Regular"
+        }
+      ],
+      "placement": [
+        {
+          "company": "Demo NovaSoft (fictional)",
+          "date": "2027-01-15",
+          "salary": "₹6–8 LPA",
+          "eligibility": "CGPA 7.0 and above, no active backlogs",
+          "degree_branch": "B.Tech Computer Engineering"
+        },
+        {
+          "company": "Example FinEdge (fictional)",
+          "date": "2027-01-22",
+          "salary": "₹4.5 LPA",
+          "eligibility": "All branches, 60% throughout",
+          "degree_branch": "B.Tech — all branches"
+        },
+        {
+          "company": "Sample AutoWorks (fictional)",
+          "date": null,
+          "salary": null,
+          "eligibility": null,
+          "degree_branch": "B.Tech Mechanical Engineering"
+        }
+      ],
+      "holidays": [
+        {
+          "title": "Christmas",
+          "date": "2026-12-25",
+          "day": "Friday"
+        },
+        {
+          "title": "New Year",
+          "date": "2027-01-01",
+          "day": "Friday"
+        }
+      ],
+      "notices": [
+        {
+          "id": "demo-n1",
+          "title": "End-semester examination timetable published (demo)",
+          "date": "2026-12-21",
+          "category": "Exams",
+          "body": "Fictional demo notice. Papers run in the morning slot.",
+          "attachment": null,
+          "source": "Examination Section",
+          "expires_on": null
+        },
+        {
+          "id": "demo-n2",
+          "title": "Third instalment due date reminder (demo)",
+          "date": "2026-12-21",
+          "category": "Fees",
+          "body": "Fictional demo notice. Fee payment is not done through MITAOE Mate.",
+          "attachment": null,
+          "source": "Accounts Section",
+          "expires_on": null
+        },
+        {
+          "id": "demo-n3",
+          "title": "Library extended hours during examinations (demo)",
+          "date": "2026-12-20",
+          "category": "General",
+          "body": "Fictional demo notice.",
+          "attachment": null,
+          "source": "Central Library",
+          "expires_on": null
+        }
+      ],
+      "fetched_at_unix": 1797811200
+    },
+    "exam_registration": {
+      "semester": "Semester 3",
+      "session": "2026-27",
+      "rows": [
+        {
+          "course_code": "23CS301",
+          "course_name": "Data Structures",
+          "semester": "Semester 3",
+          "status": "REGISTERED",
+          "extra": [
+            {
+              "label": "Registration Type",
+              "value": "Regular"
+            }
+          ]
+        },
+        {
+          "course_code": "23CS302",
+          "course_name": "Database Management Systems",
+          "semester": "Semester 3",
+          "status": "REGISTERED",
+          "extra": [
+            {
+              "label": "Registration Type",
+              "value": "Regular"
+            }
+          ]
+        },
+        {
+          "course_code": "23CS303",
+          "course_name": "Operating Systems",
+          "semester": "Semester 3",
+          "status": "REGISTERED",
+          "extra": [
+            {
+              "label": "Registration Type",
+              "value": "Regular"
+            }
+          ]
+        },
+        {
+          "course_code": "23MA301",
+          "course_name": "Discrete Mathematics",
+          "semester": "Semester 3",
+          "status": "REGISTERED",
+          "extra": [
+            {
+              "label": "Registration Type",
+              "value": "Regular"
+            }
+          ]
+        }
+      ],
+      "fetched_at_unix": 1797811200
+    },
+    "admit_card": {
+      "rows": [
+        {
+          "course_code": null,
+          "course_name": "B.Tech Computer Engineering",
+          "exam_name": "End Semester Examination",
+          "seat_no": null,
+          "extra": [
+            {
+              "label": "Session",
+              "value": "2026-27"
+            },
+            {
+              "label": "Registration Type",
+              "value": "Regular"
+            },
+            {
+              "label": "Semester",
+              "value": "Semester 3"
+            }
+          ]
+        },
+        {
+          "course_code": null,
+          "course_name": "B.Tech Computer Engineering",
+          "exam_name": "Mid Semester Examination",
+          "seat_no": null,
+          "extra": [
+            {
+              "label": "Session",
+              "value": "2026-27"
+            },
+            {
+              "label": "Registration Type",
+              "value": "Regular"
+            },
+            {
+              "label": "Semester",
+              "value": "Semester 3"
+            }
+          ]
+        }
+      ],
+      "download_available": true,
+      "fetched_at_unix": 1797811200
+    },
+    "student_detail": {
+      "sections": [
+        {
+          "title": "Student Info",
+          "fields": [
+            {
+              "label": "Name",
+              "value": "Demo Student (fictional)"
+            },
+            {
+              "label": "PRN",
+              "value": "DEMO2026"
+            },
+            {
+              "label": "Programme",
+              "value": "B.Tech"
+            },
+            {
+              "label": "Branch",
+              "value": "Computer Engineering"
+            },
+            {
+              "label": "Semester",
+              "value": "Semester 3"
+            }
+          ]
+        },
+        {
+          "title": "Personal",
+          "fields": [
+            {
+              "label": "Full name",
+              "value": "Demo Student (fictional)"
+            },
+            {
+              "label": "Date of birth",
+              "value": "Not shown in demo"
+            }
+          ]
+        },
+        {
+          "title": "Address",
+          "fields": [
+            {
+              "label": "Address",
+              "value": "Fictional demo address — not a real address"
+            }
+          ]
+        },
+        {
+          "title": "Qualification",
+          "fields": [
+            {
+              "label": "Previous qualification",
+              "value": "Demo qualification (fictional)"
+            }
+          ]
+        }
+      ],
+      "fetched_at_unix": 1797811200
+    },
+    "course_registered": {
+      "session": "2026-27",
+      "semester": "Semester 3",
+      "courses": [
+        {
+          "course_code": "23CS301",
+          "course_name": "Data Structures",
+          "credits": 4.0,
+          "is_audit": false,
+          "is_honor": false,
+          "is_backlog": false,
+          "course_type": "Theory",
+          "session": "2026-27",
+          "semester": "Semester 3",
+          "section": "A",
+          "course_status": "Registered",
+          "exam_type": "Regular",
+          "registration_type": "Regular"
+        },
+        {
+          "course_code": "23CS302",
+          "course_name": "Database Management Systems",
+          "credits": 3.0,
+          "is_audit": false,
+          "is_honor": false,
+          "is_backlog": false,
+          "course_type": "Theory",
+          "session": "2026-27",
+          "semester": "Semester 3",
+          "section": "A",
+          "course_status": "Registered",
+          "exam_type": "Regular",
+          "registration_type": "Regular"
+        },
+        {
+          "course_code": "23CS303",
+          "course_name": "Operating Systems",
+          "credits": 3.0,
+          "is_audit": false,
+          "is_honor": false,
+          "is_backlog": false,
+          "course_type": "Theory",
+          "session": "2026-27",
+          "semester": "Semester 3",
+          "section": "A",
+          "course_status": "Registered",
+          "exam_type": "Regular",
+          "registration_type": "Regular"
+        },
+        {
+          "course_code": "23MA301",
+          "course_name": "Discrete Mathematics",
+          "credits": 4.0,
+          "is_audit": false,
+          "is_honor": false,
+          "is_backlog": false,
+          "course_type": "Theory",
+          "session": "2026-27",
+          "semester": "Semester 3",
+          "section": "A",
+          "course_status": "Registered",
+          "exam_type": "Regular",
+          "registration_type": "Regular"
+        },
+        {
+          "course_code": "23CS304",
+          "course_name": "Data Structures Lab",
+          "credits": 1.0,
+          "is_audit": false,
+          "is_honor": false,
+          "is_backlog": false,
+          "course_type": "Lab",
+          "session": "2026-27",
+          "semester": "Semester 3",
+          "section": "A",
+          "course_status": "Registered",
+          "exam_type": "Regular",
+          "registration_type": "Regular"
+        }
+      ],
+      "registration_slip_available": false,
+      "fetched_at_unix": 1797811200
+    },
+    "od_records": {
+      "records": [
+        {
+          "id": "od1",
+          "from_date": "2026-12-12",
+          "to_date": "2026-12-13",
+          "reason": "Smart India Hackathon finals",
+          "status": "Approved",
+          "extra": [
+            {
+              "label": "Type",
+              "value": "Competition"
+            },
+            {
+              "label": "Semester",
+              "value": "Semester 3"
+            }
+          ]
+        },
+        {
+          "id": "od2",
+          "from_date": "2026-11-28",
+          "to_date": "2026-11-28",
+          "reason": "Inter-college cricket tournament",
+          "status": "Approved",
+          "extra": [
+            {
+              "label": "Type",
+              "value": "Sports"
+            },
+            {
+              "label": "Semester",
+              "value": "Semester 3"
+            }
+          ]
+        },
+        {
+          "id": "od3",
+          "from_date": "2027-01-09",
+          "to_date": "2027-01-09",
+          "reason": "Android development workshop",
+          "status": "Pending",
+          "extra": [
+            {
+              "label": "Type",
+              "value": "Workshop"
+            },
+            {
+              "label": "Semester",
+              "value": "Semester 3"
+            }
+          ]
+        },
+        {
+          "id": "od4",
+          "from_date": "2026-10-17",
+          "to_date": "2026-10-17",
+          "reason": "Cultural fest volunteering",
+          "status": "Rejected",
+          "extra": [
+            {
+              "label": "Type",
+              "value": "Cultural"
+            },
+            {
+              "label": "Semester",
+              "value": "Semester 3"
+            }
+          ]
+        }
+      ],
+      "fetched_at_unix": 1797811200
+    },
+    "placement": {
+      "drives": [
+        {
+          "company": "Demo NovaSoft (fictional)",
+          "date": "2027-01-15",
+          "salary": "₹6–8 LPA",
+          "eligibility": "CGPA 7.0 and above, no active backlogs",
+          "degree_branch": "B.Tech Computer Engineering"
+        },
+        {
+          "company": "Example FinEdge (fictional)",
+          "date": "2027-01-22",
+          "salary": "₹4.5 LPA",
+          "eligibility": "All branches, 60% throughout",
+          "degree_branch": "B.Tech — all branches"
+        },
+        {
+          "company": "Sample AutoWorks (fictional)",
+          "date": null,
+          "salary": null,
+          "eligibility": null,
+          "degree_branch": "B.Tech Mechanical Engineering"
+        }
+      ],
+      "fetched_at_unix": 1797811200
+    },
+    "assignments": {
+      "count": 3,
+      "fetched_at_unix": 1797811200
+    },
+    "feedback": {
+      "rows": [
+        {
+          "fields": [
+            {
+              "label": "Form",
+              "value": "Course feedback — Semester 3"
+            },
+            {
+              "label": "Subject",
+              "value": "Data Structures (demo)"
+            },
+            {
+              "label": "Status",
+              "value": "Recorded"
+            }
+          ],
+          "status": "Recorded"
+        },
+        {
+          "fields": [
+            {
+              "label": "Form",
+              "value": "Course feedback — Semester 3"
+            },
+            {
+              "label": "Subject",
+              "value": "Operating Systems (demo)"
+            },
+            {
+              "label": "Status",
+              "value": "Awaiting response"
+            }
+          ],
+          "status": "Awaiting response"
+        },
+        {
+          "fields": [
+            {
+              "label": "Form",
+              "value": "Faculty feedback — Semester 2"
+            },
+            {
+              "label": "Subject",
+              "value": "Database Systems (demo)"
+            }
+          ],
+          "status": null
+        }
+      ],
+      "fetched_at_unix": 1797811200
+    },
+    "grievance_history": {
+      "history": [
+        {
+          "fields": [
+            {
+              "label": "Subject",
+              "value": "Library book renewal (demo)"
+            },
+            {
+              "label": "Category",
+              "value": "Library"
+            },
+            {
+              "label": "Date",
+              "value": "2026-12-10"
+            },
+            {
+              "label": "Status",
+              "value": "Resolved"
+            }
+          ],
+          "status": "Resolved"
+        }
+      ],
+      "fetched_at_unix": 1797811200
+    },
+    "attendance_history?course_code=23CS301": {
+      "course_code": "23CS301",
+      "course_name": "Data Structures",
+      "entries": [
+        {"date": "2026-09-18", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-21", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-23", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-25", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-28", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-09-30", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-02", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-05", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-07", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-09", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-12", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-10-14", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-16", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-19", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-21", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-23", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-26", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-10-28", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-30", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-02", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-04", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-06", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-09", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-11-11", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-13", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-16", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-18", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-20", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-23", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-11-25", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-27", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-30", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-02", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-04", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-07", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-12-09", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-11", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-14", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-16", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-18", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"}
+      ],
+      "fetched_at_unix": 1797811200
+    },
+    "attendance_history?course_code=23CS302": {
+      "course_code": "23CS302",
+      "course_name": "Database Management Systems",
+      "entries": [
+        {"date": "2026-08-10", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-13", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-17", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-20", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-08-24", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-27", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-31", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-03", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-09-07", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-10", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-14", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-17", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-21", "slot": "10:00-11:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-09-24", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-28", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-01", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-05", "slot": "10:00-11:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-10-08", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-12", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-15", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-19", "slot": "10:00-11:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-10-22", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-26", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-29", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-02", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-05", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-11-09", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-12", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-16", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-19", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-11-23", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-26", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-30", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-03", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-12-07", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-10", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-14", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-17", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"}
+      ],
+      "fetched_at_unix": 1797811200
+    },
+    "attendance_history?course_code=23CS303": {
+      "course_code": "23CS303",
+      "course_name": "Operating Systems",
+      "entries": [
+        {"date": "2026-08-04", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-06", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-11", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-13", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-18", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-20", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-25", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-27", "slot": "10:00-11:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-09-01", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-03", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-08", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-10", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-15", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-17", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-22", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-24", "slot": "10:00-11:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-09-29", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-01", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-06", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-08", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-13", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-15", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-20", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-22", "slot": "10:00-11:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-10-27", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-29", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-03", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-05", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-10", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-12", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-17", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-19", "slot": "10:00-11:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-11-24", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-26", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-01", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-03", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-08", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-10", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-15", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-17", "slot": "10:00-11:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"}
+      ],
+      "fetched_at_unix": 1797811200
+    },
+    "attendance_history?course_code=23MA301": {
+      "course_code": "23MA301",
+      "course_name": "Discrete Mathematics",
+      "entries": [
+        {"date": "2026-08-18", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-21", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-25", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-08-28", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-09-01", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-04", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-08", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-11", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-09-15", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-18", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-22", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-09-25", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-09-29", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-02", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-06", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-09", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-10-13", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-16", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-20", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-23", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-10-27", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-30", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-03", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-06", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-11-10", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-13", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-17", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-20", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-11-24", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-27", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-01", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-04", "slot": "09:00-10:00", "session_type": "Theory", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-12-08", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-11", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-15", "slot": "11:00-12:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-18", "slot": "09:00-10:00", "session_type": "Theory", "status": "Present", "label": "PRESENT"}
+      ],
+      "fetched_at_unix": 1797811200
+    },
+    "attendance_history?course_code=23CS304": {
+      "course_code": "23CS304",
+      "course_name": "Data Structures Lab",
+      "entries": [
+        {"date": "2026-09-30", "slot": "14:00-16:00", "session_type": "Lab", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-07", "slot": "14:00-16:00", "session_type": "Lab", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-14", "slot": "14:00-16:00", "session_type": "Lab", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-21", "slot": "14:00-16:00", "session_type": "Lab", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-10-28", "slot": "14:00-16:00", "session_type": "Lab", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-04", "slot": "14:00-16:00", "session_type": "Lab", "status": "Absent", "label": "ABSENT"},
+        {"date": "2026-11-11", "slot": "14:00-16:00", "session_type": "Lab", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-18", "slot": "14:00-16:00", "session_type": "Lab", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-11-25", "slot": "14:00-16:00", "session_type": "Lab", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-02", "slot": "14:00-16:00", "session_type": "Lab", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-09", "slot": "14:00-16:00", "session_type": "Lab", "status": "Present", "label": "PRESENT"},
+        {"date": "2026-12-16", "slot": "14:00-16:00", "session_type": "Lab", "status": "Present", "label": "PRESENT"}
       ],
       "fetched_at_unix": 1797811200
     }

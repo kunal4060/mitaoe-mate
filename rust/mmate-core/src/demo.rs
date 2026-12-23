@@ -8,8 +8,12 @@
 //! (the old `guides:demo` route and its `backend/guides/demo.json` are not in this repo, and
 //! the local-only stub answers every such call offline), so the bundle ships in the binary.
 //! It is hand-written fictional data in the shape of the pages the app reads — the legacy
-//! read pages plus the ERP-shaped `attendance`/`fees`/`notices`/`timetable`/`exam_schedule`/`holidays`/`internal_marks`/`results`/`profile` pages — never recorded from a real
-//! account. `demo_record.json` recording ([`Core::record_demo`]) stays for debuggable builds.
+//! read pages plus the ERP-shaped `attendance`/`attendance_history`/`dashboard`/`fees`/
+//! `notices`/`timetable`/`exam_schedule`/`exam_registration`/`admit_card`/`holidays`/
+//! `internal_marks`/`results`/`profile`/`student_detail`/`course_registered`/`od_records`/
+//! `placement`/`assignments`/`mentor`/`feedback`/`grievance_history` pages — never recorded
+//! from a real account. The disabled pages and `internal_marks_detail` carry no demo
+//! payload, and no payload carries a payment field: fees stay read-only display data. `demo_record.json` recording ([`Core::record_demo`]) stays for debuggable builds.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::Ordering;
@@ -22,13 +26,16 @@ use serde_json::value::RawValue;
 use tracing::{info, warn};
 
 use erp_proto::pagespec::{
-    ATTENDANCE, EXAM_SCHEDULE, FEES, HOLIDAYS, INTERNAL_MARKS, NOTICES, PROFILE, Query, RESULTS,
-    TIMETABLE,
+    ADMIT_CARD, ASSIGNMENTS, ATTENDANCE, ATTENDANCE_HISTORY, COURSE_REGISTERED, DASHBOARD,
+    EXAM_REGISTRATION, EXAM_SCHEDULE, FEEDBACK, FEES, GRIEVANCE_HISTORY, HOLIDAYS, INTERNAL_MARKS,
+    MENTOR, NOTICES, OD_RECORDS, PLACEMENT, PROFILE, Query, RESULTS, STUDENT_DETAIL, TIMETABLE,
 };
 use erp_proto::term::TermKey;
 use erp_proto::types::{
-    AttendanceData, ExamScheduleData, FeeStatus, HolidaysData, InternalMarksData, NoticesData,
-    ResultData, StudentProfile, TimetableData,
+    AdmitCardData, AssignmentsData, AttendanceData, AttendanceHistoryData, CourseRegisteredData,
+    DashboardData, ExamRegistrationData, ExamScheduleData, FeeStatus, FeedbackData, GrievanceData,
+    HolidaysData, InternalMarksData, MentorData, NoticesData, OdRecordsData, PlacementData,
+    ResultData, StudentDetailData, StudentProfile, TimetableData,
 };
 
 use crate::erp_bridge::cache_io::CacheNamespace;
@@ -91,6 +98,26 @@ fn encode_component(component: &str) -> String {
         }
     }
     out
+}
+
+/// The inverse of [`encode_component`] for one bundle-key component: `%XX`
+/// escapes decode, anything else (a lone `%`, non-UTF-8 bytes) is `None`, so
+/// a malformed key never names a page argument it did not encode.
+fn decode_component(component: &str) -> Option<String> {
+    let bytes = component.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&byte) = bytes.get(i) {
+        if byte == b'%' {
+            let hex = component.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(byte);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// `name`, `name@semester`, then `?key=value&…` for the arguments, in the caller's order.
@@ -157,13 +184,15 @@ fn schema_error(schema: u32) -> Option<CoreError> {
     }
 }
 
-/// Demo identity is case-insensitive, matching the Kotlin boot/shell gates
-/// (`DemoGate.kt`, `App.kt` compare with `ignoreCase`): sign-in normalises to
-/// upper case, but a restored saved account is not normalised, so an exact
-/// match here let a restored `demo2026` pass those gates yet be treated as a
-/// real account (standing Good, no demo pages, real fetch/re-login path).
+/// Demo identity is case-insensitive and ignores surrounding whitespace,
+/// matching the Kotlin boot/shell gates (`DemoGate.kt`, `App.kt` trim and
+/// compare with `ignoreCase`): sign-in normalises to upper case, but a
+/// restored saved account is not normalised, so an exact match here let a
+/// restored `demo2026` (or a padded ` DEMO2026 `) pass those gates yet be
+/// treated as a real account (standing Good, no demo pages, real
+/// fetch/re-login path).
 pub(crate) fn is_username(username: &str) -> bool {
-    username.eq_ignore_ascii_case(USERNAME)
+    username.trim().eq_ignore_ascii_case(USERNAME)
 }
 
 pub(crate) fn is(account: &Account) -> bool {
@@ -452,6 +481,9 @@ impl Core {
         // must not land their real pages under the demo's cache.
         self.stop_live_watches();
         self.schedule.cancel_all();
+        // Previous student's cache/docs leave before the demo
+        // session installs, as on a real sign-in.
+        self.teardown_previous_student(USERNAME, None);
         let slot = self.install(session);
         self.save(&slot, &*slot.read().await);
         // After the save, which drops the last account's files (these among them): the
@@ -465,7 +497,7 @@ impl Core {
             self.write(crate::SELECTED, &first.id);
         }
         // Seed the demo namespace's ERP envelopes from the bundle's
-        // fictional fees/notices/timetable/exams/holidays/marks/results/profile payloads, so the demo account reads
+        // fictional ERP-shaped payloads, so the demo account reads
         // those pages through the same bridge-cache path a real
         // account will (watch row → envelope → record). Explicit
         // demo mode only: the identity gate inside the cache store
@@ -484,18 +516,23 @@ impl Core {
         Ok(SignIn::Done)
     }
 
-    /// Stores the bundle's fictional attendance/fees/notices/timetable/exams/holidays/marks/results/profile payloads
-    /// as demo ERP cache envelopes (one reserved generation for all).
-    /// The timetable and exam schedule are term-scoped: their
-    /// envelopes file under the timetable payload's own
-    /// session/semester labels, which also become the demo
-    /// namespace's stored current term — the watch rows read
-    /// exactly that term, never a legacy semester id parsed apart.
-    /// The exams payload carries no session label of its own, so it
-    /// seeds only when its semester label matches that term.
-    /// Best-effort: any failure logs and leaves the page unseeded —
-    /// sign-in must not fail over sample data, and the watch then
-    /// honestly reads nothing for that page.
+    /// Stores the bundle's fictional ERP-shaped payloads as demo ERP
+    /// cache envelopes (one reserved generation for all, the demo
+    /// namespace and the demo owner stamp only — never a real
+    /// account's cache). Term-scoped envelopes file under the
+    /// timetable payload's own session/semester labels, which also
+    /// become the demo namespace's stored current term — the watch
+    /// rows read exactly that term, never a legacy semester id
+    /// parsed apart. A payload carrying its own session/semester
+    /// labels seeds only when they match that term; one carrying
+    /// none (dashboard, admit card, OD, assignments, feedback,
+    /// grievance, attendance history) files under the term as-is,
+    /// the admit card's printed Session/Semester extras included in
+    /// the match when present. Global pages (fees, notices,
+    /// profile, mentor, holidays, student detail, placement) file
+    /// once, term-free. Best-effort: any failure logs and leaves
+    /// the page unseeded — sign-in must not fail over sample data,
+    /// and the watch then honestly reads nothing for that page.
     fn seed_demo_erp_pages(&self, bundle: &RawBundle) {
         let fees = bundle
             .pages
@@ -533,6 +570,78 @@ impl Core {
             .pages
             .get(HOLIDAYS.name)
             .and_then(|raw| serde_json::from_str::<HolidaysData>(raw.get()).ok());
+        let mentor = bundle
+            .pages
+            .get(MENTOR.name)
+            .and_then(|raw| serde_json::from_str::<MentorData>(raw.get()).ok());
+        let dashboard = bundle
+            .pages
+            .get(DASHBOARD.name)
+            .and_then(|raw| serde_json::from_str::<DashboardData>(raw.get()).ok());
+        let exam_registration = bundle
+            .pages
+            .get(EXAM_REGISTRATION.name)
+            .and_then(|raw| serde_json::from_str::<ExamRegistrationData>(raw.get()).ok());
+        let admit_card = bundle
+            .pages
+            .get(ADMIT_CARD.name)
+            .and_then(|raw| serde_json::from_str::<AdmitCardData>(raw.get()).ok());
+        let student_detail = bundle
+            .pages
+            .get(STUDENT_DETAIL.name)
+            .and_then(|raw| serde_json::from_str::<StudentDetailData>(raw.get()).ok());
+        let course_registered = bundle
+            .pages
+            .get(COURSE_REGISTERED.name)
+            .and_then(|raw| serde_json::from_str::<CourseRegisteredData>(raw.get()).ok());
+        let od_records = bundle
+            .pages
+            .get(OD_RECORDS.name)
+            .and_then(|raw| serde_json::from_str::<OdRecordsData>(raw.get()).ok());
+        let placement = bundle
+            .pages
+            .get(PLACEMENT.name)
+            .and_then(|raw| serde_json::from_str::<PlacementData>(raw.get()).ok());
+        let assignments = bundle
+            .pages
+            .get(ASSIGNMENTS.name)
+            .and_then(|raw| serde_json::from_str::<AssignmentsData>(raw.get()).ok());
+        let feedback = bundle
+            .pages
+            .get(FEEDBACK.name)
+            .and_then(|raw| serde_json::from_str::<FeedbackData>(raw.get()).ok());
+        let grievance = bundle
+            .pages
+            .get(GRIEVANCE_HISTORY.name)
+            .and_then(|raw| serde_json::from_str::<GrievanceData>(raw.get()).ok());
+        // One history per course, keyed by its `course_code`
+        // argument exactly as `demo_page` keys it. A payload whose
+        // own course code disagrees with the key's argument is
+        // another course's history under this course's name: warn
+        // and skip it, never file it.
+        let mut attendance_histories: Vec<(String, AttendanceHistoryData)> = Vec::new();
+        for (bundle_key, raw) in &bundle.pages {
+            let Some(arg) = bundle_key
+                .strip_prefix(ATTENDANCE_HISTORY.name)
+                .and_then(|rest| rest.strip_prefix("?course_code="))
+            else {
+                continue;
+            };
+            let Some(course_code) = decode_component(arg).filter(|code| !code.is_empty()) else {
+                warn!("demo attendance history key has no readable course_code argument");
+                continue;
+            };
+            let Some(history) = serde_json::from_str::<AttendanceHistoryData>(raw.get()).ok()
+            else {
+                warn!("demo attendance history payload is unreadable");
+                continue;
+            };
+            if history.course_code != course_code {
+                warn!("demo attendance history payload course_code disagrees with its key");
+                continue;
+            }
+            attendance_histories.push((course_code, history));
+        }
         if fees.is_none()
             && notices.is_none()
             && timetable.is_none()
@@ -542,6 +651,18 @@ impl Core {
             && results.is_none()
             && profile.is_none()
             && holidays.is_none()
+            && mentor.is_none()
+            && dashboard.is_none()
+            && exam_registration.is_none()
+            && admit_card.is_none()
+            && student_detail.is_none()
+            && course_registered.is_none()
+            && od_records.is_none()
+            && placement.is_none()
+            && assignments.is_none()
+            && feedback.is_none()
+            && grievance.is_none()
+            && attendance_histories.is_empty()
         {
             return;
         }
@@ -587,6 +708,24 @@ impl Core {
             )
         {
             warn!(%error, "demo profile envelope not seeded");
+        }
+        // Global page, like profile (`MENTOR.term_scoped` is false).
+        // The mentor watch row is still `not_wired` — no cache
+        // accessor/converter reads this envelope yet — but seeding
+        // the fictional payload now keeps the bundle page in the
+        // current `MentorData` shape and lets that wiring land as a
+        // pure read, with the demo already answering from here.
+        if let Some(mentor) = &mentor
+            && let Err(error) = self.erp_cache_store(
+                CacheNamespace::Demo,
+                &MENTOR,
+                &Query::NONE,
+                generation,
+                mentor.fetched_at_unix,
+                mentor,
+            )
+        {
+            warn!(%error, "demo mentor envelope not seeded");
         }
         // Global page, like fees/notices/profile: with the seeded
         // exam schedule it feeds the demo calendar's light clean
@@ -709,6 +848,137 @@ impl Core {
                     }
                 }
                 _ => warn!("demo results payload has no matching session/semester term"),
+            }
+        }
+        // The remaining global pages, like fees/notices/profile:
+        // student detail and placement carry no term of their own.
+        if let Some(student_detail) = &student_detail
+            && let Err(error) = self.erp_cache_store(
+                CacheNamespace::Demo,
+                &STUDENT_DETAIL,
+                &Query::NONE,
+                generation,
+                student_detail.fetched_at_unix,
+                student_detail,
+            )
+        {
+            warn!(%error, "demo student detail envelope not seeded");
+        }
+        if let Some(placement) = &placement
+            && let Err(error) = self.erp_cache_store(
+                CacheNamespace::Demo,
+                &PLACEMENT,
+                &Query::NONE,
+                generation,
+                placement.fetched_at_unix,
+                placement,
+            )
+        {
+            warn!(%error, "demo placement envelope not seeded");
+        }
+        // The remaining term-scoped pages. One macro so every page
+        // files the same way — demo namespace, the timetable's
+        // term, the payload's own stamp, a logged skip on failure
+        // or a label mismatch — and no page can drift onto another
+        // namespace, term or generation by a copy-paste slip.
+        macro_rules! seed_term {
+            ($spec:expr, $payload:expr, $label:literal, $matches:expr) => {
+                if let Some(payload) = &$payload {
+                    match &term {
+                        Some(term) if $matches(payload, term) => {
+                            if let Err(error) = self.erp_cache_store(
+                                CacheNamespace::Demo,
+                                &$spec,
+                                &Query::for_term(term),
+                                generation,
+                                payload.fetched_at_unix,
+                                payload,
+                            ) {
+                                warn!(
+                                    %error,
+                                    concat!("demo ", $label, " envelope not seeded")
+                                );
+                            }
+                        }
+                        _ => warn!(concat!(
+                            "demo ",
+                            $label,
+                            " payload has no matching session/semester term"
+                        )),
+                    }
+                }
+            };
+        }
+        // No session/semester labels of its own: the widgets copy
+        // the bundle's timetable/exams/holidays/notices/placement/
+        // attendance payloads, filed under their term.
+        seed_term!(DASHBOARD, dashboard, "dashboard", |_, _| true);
+        seed_term!(
+            EXAM_REGISTRATION,
+            exam_registration,
+            "exam registration",
+            |payload: &ExamRegistrationData, term: &TermKey| {
+                payload.session.as_deref() == Some(term.session())
+                    && payload.semester.as_deref() == Some(term.semester())
+            }
+        );
+        // No typed term either; the printed Session/Semester
+        // extras, when present, must still agree with the term
+        // the envelope files under.
+        seed_term!(
+            ADMIT_CARD,
+            admit_card,
+            "admit card",
+            |payload: &AdmitCardData, term: &TermKey| {
+                payload.rows.iter().all(|row| {
+                    row.extra.iter().all(|field| {
+                        !(field.label.eq_ignore_ascii_case("session")
+                            && field.value != term.session())
+                            && !(field.label.eq_ignore_ascii_case("semester")
+                                && field.value != term.semester())
+                    })
+                })
+            }
+        );
+        seed_term!(
+            COURSE_REGISTERED,
+            course_registered,
+            "course registered",
+            |payload: &CourseRegisteredData, term: &TermKey| {
+                payload.session.as_deref() == Some(term.session())
+                    && payload.semester.as_deref() == Some(term.semester())
+            }
+        );
+        seed_term!(OD_RECORDS, od_records, "od records", |_, _| true);
+        seed_term!(ASSIGNMENTS, assignments, "assignments", |_, _| true);
+        seed_term!(FEEDBACK, feedback, "feedback", |_, _| true);
+        seed_term!(GRIEVANCE_HISTORY, grievance, "grievance history", |_, _| {
+            true
+        });
+        // Per-course histories, each under its validated
+        // `course_code` argument (see the parse above).
+        for (course_code, history) in &attendance_histories {
+            match &term {
+                Some(term) => {
+                    let query = Query {
+                        term: Some(term),
+                        args: &[("course_code", course_code.as_str())],
+                        discovered_href: None,
+                    };
+                    if let Err(error) = self.erp_cache_store(
+                        CacheNamespace::Demo,
+                        &ATTENDANCE_HISTORY,
+                        &query,
+                        generation,
+                        history.fetched_at_unix,
+                        history,
+                    ) {
+                        warn!(%error, "demo attendance history envelope not seeded");
+                    }
+                }
+                None => {
+                    warn!("demo attendance history payload has no matching session/semester term")
+                }
             }
         }
         // The demo inbox, seeded from the same bundle payloads

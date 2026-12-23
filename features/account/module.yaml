@@ -1,6 +1,6 @@
-# Demo-only account page (sign-out + login-disabled explanation; no credential fields
-# while ERP login is hard-disabled): depends on design (and through it core), never on
-# another feature.
+# Account page (signed-in/saved identity, demo label, sign-out; no credential fields —
+# ERP sign-in with manual captcha lives on the login screen): depends on design (and
+# through it core), never on another feature.
 product:
   type: kmp/lib
   platforms: [android, iosArm64, iosSimulatorArm64]

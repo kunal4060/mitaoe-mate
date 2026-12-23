@@ -229,6 +229,23 @@ class WriteActionHubTest {
     }
 
     @Test
+    fun hubFeatureSeamIsTheMenuFedEntryPoint() {
+        // The shell feeds the discovered menu through writeHubFeature;
+        // the bare writeFeature is that seam with no menu yet, so it
+        // lists nothing (visibleWriteActions(null) is empty, above).
+        assertEquals("write", writeFeature.id)
+        assertEquals(WRITE_HUB_TITLE, writeFeature.label)
+        assertEquals(writeFeature.id, writeHubFeature(null).id)
+        assertEquals(
+            writeFeature.id,
+            writeHubFeature(
+                listOf("Academic > Attendance Management > OD Apply by Student"),
+            ).id,
+        )
+        assertEquals(writeFeature.label, writeHubFeature(emptyList()).label)
+    }
+
+    @Test
     fun grievanceRowNamesItsVerbatimMenuLabel() {
         val grievance = writeActionCatalog.single { it.id == "grievance" }
         assertEquals("Transaction", grievance.menuLabel)

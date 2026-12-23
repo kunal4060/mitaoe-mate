@@ -179,9 +179,9 @@ private val ProfileIcon: ImageVector by lazy {
 }
 
 /** Open textbook with a ribbon bookmark on the right page. */
-private val CoursePageIcon: ImageVector by lazy {
+private val CourseRegisteredIcon: ImageVector by lazy {
     penIcon(
-        "CoursePage",
+        "CourseRegistered",
         listOf(
             "M12 6.5C10 5 7 4.5 3 5v13c4-0.5 7 0 9 1.5",
             "M12 6.5c2-1.5 5-2 9-1.5v13c-4-0.5-7 0-9 1.5",
@@ -207,6 +207,132 @@ private val PortalIcon: ImageVector by lazy {
     )
 }
 
+/** House sketched in ink, nib star in the window. */
+private val DashboardIcon: ImageVector by lazy {
+    penIcon(
+        "Dashboard",
+        listOf("M3.5 11L12 4l8.5 7", "M6 9.5V20a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9.5", "M10 21v-5.5h4V21"),
+        listOf(nibStar(12f, 11.5f, 2f)),
+    )
+}
+
+/** Assignment list: ticked boxes on a ruled page. */
+private val AssignmentsIcon: ImageVector by lazy {
+    penIcon(
+        "Assignments",
+        listOf(
+            "M6 3.5h12a2 2 0 0 1 2 2V19a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2z",
+            "M7.5 9.5l1.4 1.4L11.5 8",
+            "M13.5 9.5H17",
+            "M7.5 14.5l1.4 1.4l2.6-2.9",
+            "M13.5 14.5H17",
+            "M7.5 18.5H14",
+        ),
+    )
+}
+
+/** Exam registration form with one bold ticked answer. */
+private val ExamRegistrationIcon: ImageVector by lazy {
+    penIcon(
+        "ExamRegistration",
+        listOf(
+            "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z",
+            "M14 3v5h5",
+            "M8.5 9.5h4",
+            "M8.5 15l2.2 2.2L15 12.5",
+        ),
+        listOf(circle(17.8f, 18.2f, 0.85f)),
+    )
+}
+
+/** Admit card on a string, barcode ticks along the foot. */
+private val AdmitCardIcon: ImageVector by lazy {
+    penIcon(
+        "AdmitCard",
+        listOf(
+            "M9 3l3 4 3-4",
+            "M4 9h16a1 1 0 0 1 1 1v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9a1 1 0 0 1 1-1z",
+            circle(8.5f, 14f, 2f),
+            "M13.5 13H18",
+            "M13.5 16.5h3",
+            "M5.5 19.5v-1.5",
+            "M8 19.5v-1.5",
+        ),
+    )
+}
+
+/** Briefcase with a nib-star clasp. */
+private val PlacementIcon: ImageVector by lazy {
+    penIcon(
+        "Placement",
+        listOf(
+            "M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2",
+            "M4 7h16a1 1 0 0 1 1 1v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a1 1 0 0 1 1-1z",
+            "M3 13h7",
+            "M14 13h7",
+        ),
+        listOf(nibStar(12f, 13f, 2.2f)),
+    )
+}
+
+/** Fountain pen nib over a written line. */
+private val WriteIcon: ImageVector by lazy {
+    penIcon(
+        "Write",
+        listOf(
+            "M5 19l1.2-4.8L17 3.5a2.1 2.1 0 0 1 3 3L9.2 17.2z",
+            "M15 5.5l3 3",
+            "M4 21.5h12",
+        ),
+        listOf(circle(19.5f, 19.5f, 0.9f)),
+    )
+}
+
+/** Mentor portrait with a guiding nib star. */
+private val MentorIcon: ImageVector by lazy {
+    penIcon(
+        "Mentor",
+        listOf(
+            circle(10.5f, 9f, 3.6f),
+            "M4 21c0.6-3.8 3.2-5.8 6.5-5.8c2 0 3.8 0.7 5 2",
+        ),
+        listOf(nibStar(18.5f, 6.5f, 2.8f)),
+    )
+}
+
+/** Margin flag on a ruled pole. */
+private val GrievanceIcon: ImageVector by lazy {
+    penIcon(
+        "Grievance",
+        listOf("M6 21.5V4", "M6 5h12l-2.5 3.5L18 12H6"),
+        listOf(circle(6f, 3.5f, 1f)),
+    )
+}
+
+/** Speech bubble with a starred remark. */
+private val FeedbackIcon: ImageVector by lazy {
+    penIcon(
+        "Feedback",
+        listOf("M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z"),
+        listOf(nibStar(12f, 12f, 3f)),
+    )
+}
+
+/** Student record page: photo, ruled details, ink seal. */
+private val StudentDetailIcon: ImageVector by lazy {
+    penIcon(
+        "StudentDetail",
+        listOf(
+            "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
+            circle(8.5f, 9.5f, 2f),
+            "M13.5 8.5H18",
+            "M13.5 12H18",
+            "M6.5 16.5h7",
+        ),
+        listOf(nibStar(17.5f, 17f, 1.9f)),
+    )
+}
+
 /** Notebook replacement for a nav or hub feature id, or null to keep the default Lucide icon. */
 internal fun notebookIcon(featureId: String): ImageVector? = when (featureId) {
     "timetable", "p_tt" -> TimetableIcon
@@ -219,7 +345,17 @@ internal fun notebookIcon(featureId: String): ImageVector? = when (featureId) {
     "calendar" -> CalendarIcon
     "docs" -> DocsIcon
     "profile" -> ProfileIcon
-    "coursepage" -> CoursePageIcon
+    "course-registered" -> CourseRegisteredIcon
+    "dashboard" -> DashboardIcon
+    "assignments" -> AssignmentsIcon
+    "exam-registration" -> ExamRegistrationIcon
+    "admit-card" -> AdmitCardIcon
+    "placement" -> PlacementIcon
+    "write" -> WriteIcon
+    "mentor" -> MentorIcon
+    "grievance" -> GrievanceIcon
+    "feedback" -> FeedbackIcon
+    "student-detail" -> StudentDetailIcon
     "erp", "erp" -> PortalIcon
     else -> null
 }

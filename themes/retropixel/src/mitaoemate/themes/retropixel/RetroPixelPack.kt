@@ -240,6 +240,20 @@ private fun resolvePixel16Palette(dark: Boolean, pureBlack: Boolean): Pair<Color
             surfaceContainer = Color(0xFFECE5CE),
             surfaceContainerHigh = Color(0xFFE4DCC1),
             surfaceContainerHighest = Color(0xFFDAD1B2),
+            // Fixed roles are identical in light, dark and pure-black (M3 definition):
+            // light accent tones, dark on-Fixed text, variant readable on FixedDim.
+            primaryFixed = Color(0xFFD6E0FF),
+            primaryFixedDim = Color(0xFFAEC2FF),
+            onPrimaryFixed = Color(0xFF0E1F5C),
+            onPrimaryFixedVariant = Color(0xFF2946AF),
+            secondaryFixed = Color(0xFFD9DEEE),
+            secondaryFixedDim = Color(0xFFB4BDDD),
+            onSecondaryFixed = Color(0xFF1B1B26),
+            onSecondaryFixedVariant = Color(0xFF3D4768),
+            tertiaryFixed = Color(0xFFFFDADE),
+            tertiaryFixedDim = Color(0xFFFFB3BA),
+            onTertiaryFixed = Color(0xFF54101A),
+            onTertiaryFixedVariant = Color(0xFF9A2333),
         )
     } else {
         val bg = if (pureBlack) Color.Black else Color(0xFF141522)
@@ -285,6 +299,18 @@ private fun resolvePixel16Palette(dark: Boolean, pureBlack: Boolean): Pair<Color
             surfaceContainer = mid,
             surfaceContainerHigh = high,
             surfaceContainerHighest = highest,
+            primaryFixed = Color(0xFFD6E0FF),
+            primaryFixedDim = Color(0xFFAEC2FF),
+            onPrimaryFixed = Color(0xFF0E1F5C),
+            onPrimaryFixedVariant = Color(0xFF2946AF),
+            secondaryFixed = Color(0xFFD9DEEE),
+            secondaryFixedDim = Color(0xFFB4BDDD),
+            onSecondaryFixed = Color(0xFF1B1B26),
+            onSecondaryFixedVariant = Color(0xFF3D4768),
+            tertiaryFixed = Color(0xFFFFDADE),
+            tertiaryFixedDim = Color(0xFFFFB3BA),
+            onTertiaryFixed = Color(0xFF54101A),
+            onTertiaryFixedVariant = Color(0xFF9A2333),
         )
     }
 

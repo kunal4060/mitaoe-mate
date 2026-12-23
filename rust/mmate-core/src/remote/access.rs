@@ -370,6 +370,13 @@ fn watch_args(regno: Option<&str>) -> Value {
     }
 }
 
+/// Demo check for identities that may arrive padded (saved account, sign-in
+/// argument): trim before comparing, any case. Local to this module until
+/// `demo::is_username` itself trims; never log the identity being checked.
+fn is_demo_identity(identity: &str) -> bool {
+    identity.trim().eq_ignore_ascii_case(demo::USERNAME)
+}
+
 fn saved_session_regno_of(core: &Core, username: &str) -> Option<String> {
     core.read::<page_client::types::PersistedErpSession>(crate::SESSION)
         .filter(|saved| saved.username.eq_ignore_ascii_case(username))
@@ -380,7 +387,7 @@ fn saved_session_regno_of(core: &Core, username: &str) -> Option<String> {
 
 fn saved_non_demo_regno(core: &Core) -> Option<String> {
     let (username, regno) = core.saved_account_identity()?;
-    if username.eq_ignore_ascii_case(demo::USERNAME) {
+    if is_demo_identity(&username) {
         return None;
     }
     let resolved = regno
@@ -410,7 +417,7 @@ pub(crate) fn init(core: &Core) {
     let username = core
         .saved_account_identity()
         .map(|(username, _)| username)
-        .filter(|username| !username.eq_ignore_ascii_case(demo::USERNAME));
+        .filter(|username| !is_demo_identity(username));
     let (initial_discord_url, initial_features, initial_invite_message) = {
         let _guard = core
             .shared
@@ -857,9 +864,7 @@ impl Core {
                 .access
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let username = student
-                .as_deref()
-                .filter(|name| !name.eq_ignore_ascii_case(demo::USERNAME));
+            let username = student.as_deref().filter(|name| !is_demo_identity(name));
             self.read_access_cached()
                 .map(|stored| stored.effective_state(server.as_deref(), regno.as_deref(), username))
                 .unwrap_or_else(|| {
@@ -893,7 +898,7 @@ impl Core {
             return;
         }
         let server = self.forwarding_server();
-        let is_demo = student.eq_ignore_ascii_case(demo::USERNAME);
+        let is_demo = is_demo_identity(&student);
         // Capture generation before any `.await` so a concurrent sign-out, account switch, or
         // newer gate run cancels this call instead of writing stale `admitted` state afterwards.
         let start_gen = self

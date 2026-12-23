@@ -3,12 +3,32 @@
 GitHub Actions is the compiler for this repo: the dev VM has no Android SDK,
 cargo, or Java build proof, so nothing below was verified by a local build.
 This file started as a static cross-check of the workflow files against the
-tree as of 21 Dec 2026 (scaffold copy of MITAOE Mate, renamed); it now also
+tree as of 21 Dec 2026 (scaffold copy of Vitap Mate, renamed); it now also
 records the first real runs. Counts in "Static verification" are
 scaffold-time and go stale as the tree grows (30 `module.yaml` files at
 last count; biometric/outing modules removed) — run results below are the proof, counts are not.
 
-## Current CI state (21 Dec 2026, ~16:45 IST snapshot)
+## Post-wiring snapshot (23 Dec 2026 — local tree, not pushed)
+
+The post-wiring tree (11 pages' converters/accessors/watch rows, demo
+seeding over 26 bundle keys, predicate-guarded multi-identity demo
+judgement, exam-fee guard, security F1/F2 fixes, theme Fixed roles +
+per-pack icons) has **not been pushed, and no CI-green run or APK is
+claimed for it**. Local test snapshot (23 Dec 2026, pre-push tree; counts only, not a green claim): Kotlin 906/848/58 discovered @Test methods; mmate-core demo-filter 24, erp_recent 22; last recorded full mmate-core run 442 pass / 1 fail — failing test, run time and command not recorded, and no re-run is recorded after the 05:48 IST erp_recent.rs/demo.rs edits, so treat the 442/1 figure as stale until re-run. Manual captcha only; auto-captcha uncalibrated. No push, CI-green or APK claimed for this state. Proof
+for this state comes only from a push + App Build / Rust Check runs
+on that head (and, for live ERP behaviour, the student-present
+manual-captcha sitting; auto-captcha stays uncalibrated/off, payment
+never). The 21 Dec table below is dated history.
+
+## Dated CI snapshot (21 Dec 2026, ~16:45 IST — history, NOT current state)
+
+> **Current CI proof (23 Dec 2026):** latest evidenced runs are
+> **App Build #78 FAILED** and **Rust Check #42 GREEN** (01:14 IST
+> check; #68–#78 failure sequence in docs/PER-ERROR-REPORT-23DEC.md).
+> Earlier green baseline: App Build #60 + Rust Check #27 SUCCESS
+> (22 Dec, debug APK uploaded). The post-wiring tree above is not
+> pushed, so no CI-green/APK is claimed for it. The 21 Dec table
+> below is preserved as dated history only.
 
 | Workflow | Latest evidence | Result |
 |---|---|---|
@@ -18,9 +38,10 @@ last count; biometric/outing modules removed) — run results below are the proo
 | Rust Check #15 | [run 50787815496](https://github.com/kunal4060/mitaoe-mate/actions/runs/50787815496) at `b6ad6bcb` | **RED** — same shape: deny + fmt green, erp-proto clippy red, workspace tests red (causes below) |
 | Maintenance #1 | [run 50782787047](https://github.com/kunal4060/mitaoe-mate/actions/runs/50782787047), manual dispatch | **GREEN** — fmt/lock refresh verified in-job and committed by the bot |
 
-So: the Android pipeline is proven end to end once; Rust is not green yet.
-Loop 1 (compile/CI all workflows green, PLAN §9) is **not** complete until
-a Rust Check run is fully green on the same head as a green App Build.
+So, at that 21 Dec snapshot: the Android pipeline was proven end to end
+once; Rust was not green yet. (Superseded since: #60/#27 green baseline
+22 Dec, then App Build #78 FAILED / Rust Check #42 GREEN — see current
+proof note above. Per-head green pair is still the bar for any new head.)
 
 ### Why Rust Check is red (#14 → #15)
 
@@ -119,10 +140,11 @@ this workflow mirrors); manual dispatch. Five jobs, mirroring
 `mise run check-rust`:
 
 - **check** (60 min cap): `cargo fmt --check`, the six feature-isolation
-  `cargo check` invocations from `mise run check-rust`,
+  `cargo check` invocations from `mise run check-rust` (seven packages:
+  `check-domain` covers `mmate-domain` + `erp-analytics`),
   `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace` — 17 workspace members (the 14 legacy crates plus
-  erp-proto, public-proto and mmate-mcp).
+  `cargo test --workspace` — 14 workspace members (incl. erp-proto,
+  erp-client, public-proto and mmate-mcp).
 - **erp-proto** (30 min cap): isolated fmt/clippy/test job for
   `rust/erp-proto/` (a workspace member, so the workspace job covers it
   too; this job is the fast, isolated signal).
@@ -131,7 +153,8 @@ this workflow mirrors); manual dispatch. Five jobs, mirroring
 - **remote-server** (60 min cap): clippy `--all-targets -D warnings` + test
   for `mmate-core`/`mmate-domain`/`mmate-ffi` with
   `--features mmate-ffi/remote-server`. The off-by-default feature gates
-  ~20k lines (209 cfg sites, incl. convex-client/backup-proto) that
+  22,784 lines across 33 files (218 cfg mentions, incl.
+  convex-client/backup-proto) that
   default-feature clippy/test never compile — before this job it had zero
   signal in CI, `mise run check-rust`, `scripts/check-changed.sh` and
   Maintenance verify (all four now run it; check-changed only when a crate
@@ -207,7 +230,7 @@ Usage: `bash scripts/ci-annotate.sh <label> <command...>` (label must match
   `%` and CR escaped for the workflow-command format. On TERM/timeout it
   emits what it has and exits 124.
 - Labels in use: `detekt`, `rust-android`, `kotlin-build`, `kotlin-test`
-  (App Build); `fmt`, `check-domain/core/client/proof/server/ffi`, `clippy`,
+  (App Build); `fmt`, `check-domain/core/client/erp-client/server/ffi`, `clippy`,
   `test`, `erp-fmt`, `erp-clippy`, `erp-test`, `public-proto-fmt/clippy/test`,
   `mmate-mcp-fmt/clippy/test`, `remote-clippy`, `remote-test`, `deny`
   (Rust Check);
@@ -281,6 +304,10 @@ its fixture tests pass (clippy step fails first, test step never runs).
 
 ## What CI does not prove
 
+- **`features/pyq` linkage.** The pyq seam is registered in
+  `project.yaml` but is not in `shell/module.yaml`'s dependencies (and
+  has no route/group in the shell), so a green App Build does not prove
+  it is linked into or reachable from the shell.
 - **Runtime behaviour.** No emulator or device run: login, ERP scraping,
   cache-first offline, widgets, notifications, biometric — none exercised.
   The APK is debug-signed and local-only (no server URL, no Firebase).
@@ -292,9 +319,10 @@ its fixture tests pass (clippy step fails first, test step never runs).
 - **iOS (flag-gated, off by default).** `.github/workflows/ios-build.yml`
   is the enablement flag: with the repository variable `IOS_ENABLED`
   unset/not `true` (the default, Android-only v1) its macOS job is skipped
-  and allocates no runner, so the 35 `src@ios`/`test@ios` Kotlin files
-  (28 modules declare `iosArm64`/`iosSimulatorArm64`) are still only
-  detekt-linted and nothing compiles them. Setting `IOS_ENABLED=true`
+  and allocates no runner, so the 36 `src@ios`/`test@ios` Kotlin files
+  (29 `src@ios`, 7 `test@ios`; 38 of 40 modules declare
+  `iosArm64`/`iosSimulatorArm64`, counted 23 Dec 2026) are still only
+  detekt-linted and nothing has compiled them. Setting `IOS_ENABLED=true`
   (push/PR) or dispatching with `ios_enabled=true` (one-off) builds the
   Rust xcframework (simulator + device slices via `mise run rust-ios-dev
   -- --device`, slices verified) and runs `./kotlin test` on `macos-15`

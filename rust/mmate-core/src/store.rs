@@ -130,6 +130,10 @@ impl Core {
         // postcondition-verified inside; a no-op in demo preview,
         // whose disk promise is that the real student's files stay.
         self.erp_cache_teardown();
+        // The Docs library (index/downloads/pending) is this
+        // student's too: it leaves with them, in-memory state and
+        // all, or the next account inherits the library list.
+        self.docs_teardown();
         self.shared.decoded.forget(&self.dir);
         if files.contains(&LEGACY_CHANGES_FILE) {
             self.push_unseen();

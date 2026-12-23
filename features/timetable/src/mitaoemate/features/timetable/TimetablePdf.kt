@@ -24,16 +24,20 @@ internal suspend fun timetablePdf(flow: String): String? {
     // Capture the account before the await: a sign-out/sign-in during
     // it must not export the previous account's timetable under the new
     // account (or drop/keep the demo label for the wrong one).
-    val owner = AppStore.view.account.username?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val account = AppStore.view.account
+    val owner = account.username?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val demoStanding = account.demo
     // The clean bridge record, identity-gated in Rust: the demo
     // account exports its seeded fictional slots (labelled below), a
     // real account only its own cached envelope — never demo data
     // under a real name, never the legacy cache.
     val tt = AppCore.await().cachedTimetable(flow)?.takeIf { it.slots.isNotEmpty() } ?: return null
     if (!owner.equals(AppStore.view.account.username?.trim(), ignoreCase = true)) return null
-    // Identity or standing: DEMO2026 named before its standing flips to
-    // Demo must still be labelled fictional.
-    val demo = owner.equals("DEMO2026", ignoreCase = true) || AppStore.view.account.demo
+    // Same identity-first judgement as the screen (timetableDataSource),
+    // on the account captured before the await: DEMO2026 named before its
+    // standing flips to Demo is still labelled fictional, and a named
+    // real owner is never labelled on a stale Demo standing.
+    val demo = timetableDataSource(demoStanding, owner) == TimetableDataSource.DemoBundle
     val h24 = is24HourClock()
     val dayIndex = mapOf("Mon" to 0, "Tue" to 1, "Wed" to 2, "Thu" to 3, "Fri" to 4, "Sat" to 5, "Sun" to 6)
     val slots = tt.slots.mapNotNull { s ->

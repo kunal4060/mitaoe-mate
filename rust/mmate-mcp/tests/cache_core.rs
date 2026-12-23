@@ -51,6 +51,33 @@ fn write_file(path: &Path, contents: &str) {
     std::fs::write(path, contents).expect("write fixture");
 }
 
+/// The fixture student's owner stamp (64 lowercase hex, the
+/// bridge's SHA-256 hex shape) and another student's.
+const OWNER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OTHER_OWNER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// Writes the app's current-term record exactly as the bridge
+/// cache I/O stores it — the owner manifest the MCP reader
+/// verifies envelopes against. `owner: None` is the unstamped
+/// pre-stamping record shape.
+fn seed_manifest(data_dir: &Path, namespace: &str, owner: Option<&str>) {
+    let mut record = json!({
+        "version": 1,
+        "session": "2026-27",
+        "semester": "Sem 5",
+    });
+    if let Some(owner) = owner {
+        record["owner"] = json!(owner);
+    }
+    write_file(
+        &data_dir
+            .join("erp-pages")
+            .join(namespace)
+            .join("current-term.json"),
+        &record.to_string(),
+    );
+}
+
 /// Writes one envelope exactly as the bridge cache I/O stores it.
 /// `rel` is the path below the namespace root (term segments already
 /// escaped, as the registry's cache path produces them). Schema
@@ -71,7 +98,41 @@ fn seed(
     fetched_at_unix: u64,
     payload: Value,
 ) {
-    let envelope = json!({
+    seed_owned(
+        data_dir,
+        namespace,
+        rel,
+        page,
+        schema_version,
+        term_scoped,
+        fetched_at_unix,
+        payload,
+        Some(OWNER),
+    );
+}
+
+/// [`seed`] with an explicit envelope owner stamp (`None` = the
+/// unstamped pre-stamping shape, no `owner` key at all). The
+/// manifest is always seeded for [`OWNER`], as the app would
+/// leave it for the signed-in student; tests that tamper with
+/// the manifest do so after seeding.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "test fixture seeder mirrors the envelope fields one to one"
+)]
+fn seed_owned(
+    data_dir: &Path,
+    namespace: &str,
+    rel: &str,
+    page: &str,
+    schema_version: u32,
+    term_scoped: bool,
+    fetched_at_unix: u64,
+    payload: Value,
+    owner: Option<&str>,
+) {
+    seed_manifest(data_dir, namespace, Some(OWNER));
+    let mut envelope = json!({
         "page": page,
         "stamp": {
             "term": if term_scoped {
@@ -85,6 +146,9 @@ fn seed(
         },
         "payload": payload,
     });
+    if let Some(owner) = owner {
+        envelope["owner"] = json!(owner);
+    }
     write_file(
         &data_dir.join("erp-pages").join(namespace).join(rel),
         &envelope.to_string(),
@@ -303,6 +367,7 @@ fn corrupt_wrong_page_schema_and_term_envelopes_are_unavailable() {
             "fetched_at_unix": FETCHED,
             "schema_version": 1,
         },
+        "owner": OWNER,
         "payload": attendance_payload(),
     });
     write_file(&path, &envelope.to_string());
@@ -377,7 +442,7 @@ fn profile_is_redacted_even_when_the_cache_carries_everything() {
 }
 
 #[test]
-fn fees_are_readonly_hostel_null_until_present_and_pay_fields_never_ride() {
+fn fees_are_readonly_hostel_never_served_while_disabled_and_pay_fields_never_ride() {
     let dir = data_dir("fees");
     // A tampered payload carrying payment fields: typed decode
     // ignores them and whitelist output cannot re-emit them.
@@ -447,31 +512,88 @@ fn fees_are_readonly_hostel_null_until_present_and_pay_fields_never_ride() {
         assert!(!text.contains(banned), "fees leak {banned}: {text}");
     }
 
-    // Once a hostel envelope exists it reads like any other ledger.
-    seed_real(
+    // A present hostel envelope is NOT served while the registry
+    // disables the page: no non-payment read source is verified,
+    // so even a well-formed, owner-stamped envelope (seed stamps
+    // the manifest owner) proves nothing about provenance — it
+    // could only have come from the excluded payment page or a
+    // planted file. Hostel stays null plus the honest note, the
+    // planted figures never appear, and its (old) stamp does not
+    // drag the academic answer's freshness.
+    seed(
         &dir,
+        "real",
         "hostel_fees.json",
         "hostel_fees",
         2,
         false,
+        NOW - 30 * 86_400,
         json!({
             "kind": "Hostel",
             "rows": [{"year": "2026-27", "semester": null,
-                      "category": "Hostel", "applied_paise": 5000000,
+                      "category": "PLANTED-HOSTEL-MUST-NOT-LEAVE",
+                      "applied_paise": 7654321,
+                      "paid_paise": 7654321, "excess_paise": 0,
+                      "outstanding_paise": 0}],
+            "installments": [],
+            "fetched_at_unix": FETCHED,
+        }),
+    );
+    let snapshot = core(&dir)
+        .fees_readonly()
+        .expect("fees despite planted hostel");
+    assert_eq!(snapshot.data["academic"]["kind"], "Academic");
+    assert_eq!(snapshot.data["hostel"], Value::Null);
+    assert!(
+        snapshot.data["hostel_note"]
+            .as_str()
+            .is_some_and(|note| note.contains("non-payment")),
+        "hostel stays explained, not served: {}",
+        snapshot.data["hostel_note"]
+    );
+    let text = snapshot.data.to_string();
+    for planted in ["PLANTED-HOSTEL-MUST-NOT-LEAVE", "7654321"] {
+        assert!(!text.contains(planted), "hostel leaks {planted}: {text}");
+    }
+    assert_eq!(
+        snapshot.freshness.fetched_at_unix,
+        Some(FETCHED as i64),
+        "planted hostel stamp must not merge into freshness"
+    );
+
+    // The envelope is not even opened: a corrupt hostel file
+    // cannot fail the academic answer either.
+    write_file(
+        &dir.join("erp-pages").join("real").join("hostel_fees.json"),
+        "not json at all",
+    );
+    let snapshot = core(&dir)
+        .fees_readonly()
+        .expect("fees despite corrupt hostel");
+    assert_eq!(snapshot.data["hostel"], Value::Null);
+
+    // Shape B rows print no receipt columns: nulls, never invented
+    // (and pre-receipt cache JSON without the keys still decodes).
+    seed_real(
+        &dir,
+        "fees.json",
+        "fees",
+        2,
+        false,
+        json!({
+            "kind": "Academic",
+            "rows": [{"year": "2026-27", "semester": null,
+                      "category": "Tuition", "applied_paise": 5000000,
                       "paid_paise": 5000000, "excess_paise": 0,
                       "outstanding_paise": 0}],
             "installments": [],
             "fetched_at_unix": FETCHED,
         }),
     );
-    let snapshot = core(&dir).fees_readonly().expect("fees with hostel");
-    assert_eq!(snapshot.data["hostel"]["kind"], "Hostel");
-    assert_eq!(snapshot.data["hostel_note"], Value::Null);
-    // Shape B rows print no receipt columns: nulls, never invented
-    // (and pre-receipt cache JSON without the keys still decodes).
+    let snapshot = core(&dir).fees_readonly().expect("shape B fees");
     for field in ["receipt_date", "receipt_no", "cancelled"] {
         assert_eq!(
-            snapshot.data["hostel"]["rows"][0][field],
+            snapshot.data["academic"]["rows"][0][field],
             Value::Null,
             "{field}"
         );
@@ -1360,4 +1482,254 @@ fn cache_core_debug_never_carries_the_data_dir() {
         "{debug}"
     );
     assert!(debug.contains("<redacted>"), "{debug}");
+}
+
+// --- Owner-manifest verification (isolation audit) -------------------------
+//
+// The MCP reader knows no username: it binds every envelope to
+// the owner stamp in the app's current-term record
+// (`erp-pages/<namespace>/current-term.json`). Another student's
+// envelope, an unstamped orphan, and a missing/unstamped/corrupt
+// manifest are all `cache_unavailable` — never served, never
+// replaced by mock data, and the stamp never rides an error.
+
+#[test]
+fn another_students_and_unstamped_envelopes_are_unavailable() {
+    // Term-scoped page stamped for another student, under this
+    // student's manifest (the failed-teardown orphan shape).
+    let dir = data_dir("owner-mismatch");
+    seed_owned(
+        &dir,
+        "real",
+        &format!("{TERM_DIR}/attendance.json"),
+        "attendance",
+        1,
+        true,
+        FETCHED,
+        attendance_payload(),
+        Some(OTHER_OWNER),
+    );
+    let error = core(&dir).attendance().expect_err("other student's cache");
+    assert_eq!(error.kind(), "cache_unavailable");
+    assert!(
+        !error.message().contains(OWNER) && !error.message().contains(OTHER_OWNER),
+        "stamp never echoed: {error}"
+    );
+
+    // Unstamped envelope (written before owner stamping): refused
+    // the same way, not grandfathered in.
+    let dir = data_dir("owner-unstamped-envelope");
+    seed_owned(
+        &dir,
+        "real",
+        &format!("{TERM_DIR}/attendance.json"),
+        "attendance",
+        1,
+        true,
+        FETCHED,
+        attendance_payload(),
+        None,
+    );
+    assert_eq!(
+        core(&dir)
+            .attendance()
+            .expect_err("unstamped envelope")
+            .kind(),
+        "cache_unavailable"
+    );
+
+    // Global pages bind too: fees stay read-only *and*
+    // owner-verified — another student's ledger is unavailable,
+    // not displayed.
+    let dir = data_dir("owner-mismatch-fees");
+    seed_owned(
+        &dir,
+        "real",
+        "fees.json",
+        "fees",
+        2,
+        false,
+        FETCHED,
+        json!({"kind": "Academic", "rows": [], "installments": [],
+               "fetched_at_unix": FETCHED}),
+        Some(OTHER_OWNER),
+    );
+    assert_eq!(
+        core(&dir)
+            .fees_readonly()
+            .expect_err("other student's fees")
+            .kind(),
+        "cache_unavailable"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests seed cache fixtures on disk; the crate itself is read-only"
+)]
+fn missing_unstamped_or_corrupt_manifest_verifies_nobody() {
+    let dir = data_dir("owner-manifest");
+    seed_attendance(&dir);
+    // The seeded manifest + matching envelope reads normally.
+    core(&dir).attendance().expect("verified cache reads");
+
+    let manifest = dir.join("erp-pages/real/current-term.json");
+
+    // Manifest deleted (teardown removed the record but an
+    // envelope survived): unverified, therefore unavailable.
+    std::fs::remove_file(&manifest).expect("remove manifest");
+    assert_eq!(
+        core(&dir).attendance().expect_err("no manifest").kind(),
+        "cache_unavailable"
+    );
+
+    // Unstamped manifest (pre-stamping record): vouches for
+    // nobody, even though the envelope is stamped.
+    seed_manifest(&dir, "real", None);
+    assert_eq!(
+        core(&dir)
+            .attendance()
+            .expect_err("unstamped manifest")
+            .kind(),
+        "cache_unavailable"
+    );
+
+    // Corrupt, wrong-version, malformed-stamp and oversize
+    // manifests refuse identically.
+    for raw in [
+        "{not json".to_string(),
+        json!({"version": 2, "session": "2026-27", "semester": "Sem 5",
+               "owner": OWNER})
+        .to_string(),
+        json!({"version": 1, "session": "2026-27", "semester": "Sem 5",
+               "owner": "STUDENT1"})
+        .to_string(),
+        "x".repeat(4096),
+    ] {
+        write_file(&manifest, &raw);
+        assert_eq!(
+            core(&dir).attendance().expect_err("bad manifest").kind(),
+            "cache_unavailable",
+            "{raw}"
+        );
+    }
+
+    // Restoring the app's stamped record restores the read: the
+    // refusal was the verification, not the envelope.
+    seed_manifest(&dir, "real", Some(OWNER));
+    core(&dir).attendance().expect("re-verified cache reads");
+}
+
+#[test]
+fn student_switch_manifest_isolates_the_previous_students_cache() {
+    // Student A synced; the manifest and envelopes carry A's
+    // stamp and read normally.
+    let dir = data_dir("owner-switch");
+    seed_attendance(&dir);
+    core(&dir).attendance().expect("student A reads");
+
+    // Student B signs in and the app stores B's current term,
+    // but A's envelopes survive (failed teardown): B's manifest
+    // must not vouch for A's attendance.
+    seed_manifest(&dir, "real", Some(OTHER_OWNER));
+    assert_eq!(
+        core(&dir)
+            .attendance()
+            .expect_err("A's envelope under B's manifest")
+            .kind(),
+        "cache_unavailable"
+    );
+
+    // B syncs: B's envelope under B's manifest reads again.
+    seed_owned(
+        &dir,
+        "real",
+        &format!("{TERM_DIR}/attendance.json"),
+        "attendance",
+        1,
+        true,
+        FETCHED,
+        attendance_payload(),
+        Some(OTHER_OWNER),
+    );
+    // seed_owned re-seeds the fixture manifest for OWNER; the
+    // app's record for B is the one that must stand.
+    seed_manifest(&dir, "real", Some(OTHER_OWNER));
+    core(&dir).attendance().expect("student B reads own cache");
+}
+
+#[test]
+fn owner_mismatch_in_a_popup_fails_the_whole_history() {
+    // One course popup is this student's, the other is an orphan
+    // from the previous student: aggregating only the verified
+    // half would present partial history as complete.
+    let dir = data_dir("owner-popup");
+    seed_history_popup(&dir, "2310218T", json!([]));
+    seed_owned(
+        &dir,
+        "real",
+        &format!("{TERM_DIR}/attendance_history/2310218L.json"),
+        "attendance_history",
+        1,
+        true,
+        FETCHED,
+        json!({
+            "course_code": "2310218L",
+            "course_name": null,
+            "entries": [],
+            "fetched_at_unix": FETCHED,
+        }),
+        Some(OTHER_OWNER),
+    );
+    assert_eq!(
+        core(&dir)
+            .attendance_history(&AttendanceHistoryArgs::default())
+            .expect_err("other student's popup")
+            .kind(),
+        "cache_unavailable"
+    );
+    // The filtered read of the orphan popup refuses too, while
+    // this student's own popup still answers.
+    assert_eq!(
+        core(&dir)
+            .attendance_history(&AttendanceHistoryArgs {
+                course_code: Some("2310218L".to_string()),
+                limit: None,
+            })
+            .expect_err("filtered orphan popup")
+            .kind(),
+        "cache_unavailable"
+    );
+    core(&dir)
+        .attendance_history(&AttendanceHistoryArgs {
+            course_code: Some("2310218T".to_string()),
+            limit: None,
+        })
+        .expect("own popup reads");
+}
+
+#[cfg(unix)]
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests seed cache fixtures on disk; the crate itself is read-only"
+)]
+fn symlinked_manifest_is_refused_not_followed() {
+    // A manifest linked in from the demo tree would vouch for
+    // the demo owner over real envelopes: refused, not followed.
+    let dir = data_dir("owner-manifest-symlink");
+    seed_attendance(&dir);
+    seed_manifest(&dir, "demo", Some(OWNER));
+    let manifest = dir.join("erp-pages/real/current-term.json");
+    std::fs::remove_file(&manifest).expect("remove real manifest");
+    std::os::unix::fs::symlink(dir.join("erp-pages/demo/current-term.json"), &manifest)
+        .expect("symlink manifest");
+    assert_eq!(
+        core(&dir)
+            .attendance()
+            .expect_err("symlinked manifest")
+            .kind(),
+        "cache_unavailable"
+    );
 }
