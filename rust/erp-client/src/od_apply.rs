@@ -2268,6 +2268,8 @@ fn multipart_request(action: String, parts: &[Part]) -> Request {
 /// was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum OdGateRefusal {
+    #[error("submitting is turned off in MITAOE Mate for now; nothing was submitted")]
+    SubmitDisabled,
     #[error("OD submission needs the student's explicit confirmation")]
     ConfirmationRequired,
     #[error("an OD submission is already in flight")]
@@ -2360,6 +2362,11 @@ impl OdSubmitGate {
         form_id: u64,
         user_confirmed: bool,
     ) -> Result<OdSubmitPermit, OdGateRefusal> {
+        // The central switch first: no permit is minted while submit
+        // is disabled, so the client's one POST cannot be reached.
+        if !crate::write_submit_allowed() {
+            return Err(OdGateRefusal::SubmitDisabled);
+        }
         if !user_confirmed {
             return Err(OdGateRefusal::ConfirmationRequired);
         }

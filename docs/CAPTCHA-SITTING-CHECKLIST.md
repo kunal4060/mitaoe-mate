@@ -7,7 +7,14 @@ only, never chat/log/file. Payment never; fees read-only.
 
 ## Gate flip = DONE (23 Dec 2026; sitting se pehle sirf verify, todo nahi)
 Real ERP wiring done hai (fetch/sweep/term discovery/owner stamp); demo
-alag labelled hai. Branch `wiring-real-erp` push pending hai.
+alag labelled hai. `wiring-real-erp` aur `main` dono head `463437b3`
+par hain: App Build #79 attempt 2 (`wiring-real-erp`) + #80 (`main`)
+green, Rust Check #43 (`wiring-real-erp`) + #44 (`main`) green.
+Us head ka APK 12,444,757 bytes hai, Drive par known hai:
+https://drive.google.com/file/d/1Q4XtO1QRmqh70AYynpHxLkOs-Qg91orx/view?usp=drivesdk
+**Lekin ye APK login fix se pehle ka hai** (neeche) — is par login
+sitting / captcha attempt mat jalao; login fix wala naya build aane
+ke baad hi sitting hogi, phir Kunal ka retest hi proof hai.
 1. [x] `REAL_ERP_LOGIN_ENABLED=true` (features/login CaptchaChallenge.kt:60),
    manual captcha only. Sitting par verify: `login_path="/"`
    (rust/erp-client client.rs) login form serve/redirect kare; form
@@ -40,18 +47,73 @@ alag labelled hai. Branch `wiring-real-erp` push pending hai.
 - Wrong captcha credential budget khata hai; cooldown 30/60/120s escalate.
   Deliberately wrong test kabhi nahi, failure par turant retry nahi.
 
+## Login failure — exact cause + fix captured/implemented (23 Dec 2026)
+Gate flip done hone ka matlab login live-proven nahi hai. Pehle live
+exercise me Continue step captcha dikhne se pehle hi `LayoutChanged` par
+fail hua. Capture se exact cause, aur usi capture par fix source me
+implemented hai — **pending sirf naya build + Kunal retest hai**:
+- Served login form ke field names: `txt_username`, `txt_password`,
+  `txtcaptcha`; submit `btnLogin` postback hai.
+- Captcha image `imgCaptcha` inline **data-URI**
+  (`data:image/png;base64,…`) hai — alag se fetch hone wala
+  same-origin image URL nahi. Purani form discovery captcha src ko
+  ERP origin par resolve karti thi
+  (`rust/erp-client/src/login.rs`, "captcha image is off the ERP
+  origin"), data-URI off-origin reject ho jata tha, aur discovery
+  wahi ruk jati thi. Yahi pre-captcha failure ki wajah thi — captcha
+  galat bharna ya credentials reject hona nahi. **Fix implemented:**
+  discovery exact `imgCaptcha` ko pehchanti hai (forgot-password
+  modal ka alag `imgForgotCaptcha` / `CaptchaImage.axd` login ke
+  liye kabhi nahi), inline data-URI ko decode + validate karke
+  (sirf png/jpeg/gif/webp, magic signature check, size cap) bina
+  fetch kiye dikhati hai; URL captcha par origin pin waisa hi hai.
+- Password **bheja hi nahi gaya**: failure submit se pehle, discovery
+  par hua; koi login POST nahi gaya.
+- `encryptData` RSA mechanics **captured + implemented** hain:
+  page ke `window.RSA_MOD_B64` / `RSA_EXP_B64` / `RSA_NONCE`
+  globals se RSA-2048 key (modulus 344-char standard base64 / 256
+  bytes, exponent `AQAB` = 65537) aur per-page-load 32-uppercase-hex
+  nonce aata hai. Dono credentials ke liye PKCS#1 v1.5 se
+  `nonce|value` encrypt hokar standard-base64 ciphertext hidden
+  fields `hdnusername` / `hdnpassword` me jata hai
+  (`rust/erp-client/src/login_crypto.rs` + client send path;
+  key/nonce/value/ciphertext kabhi log/error me nahi, shape drift
+  par fail-closed). Kuch bhi hardcode nahi — sab served page se.
+- Captcha **refresh bhi captured + implemented** hai: refresh
+  `default.aspx/GetLoginCaptcha` PageMethod hai jo JSON `.d` me
+  fresh data-URI deta hai (koi credential nahi jata, credential
+  budget nahi khata). Refresh server-side captcha rotate karta
+  hai, isliye purana challenge sirf tab restore hota hai jab
+  refresh provably bheja hi nahi gaya; bheja gaya / outcome
+  unknown ho to purana captcha answer mat karo — naya image lo
+  ya ruk jao.
+- Ye fix `463437b3` APK ke **baad** source me aaya hai. Jab tak
+  login-fix wala naya build (naya head/CI/APK/Drive identity ke
+  saath) nahi aata aur Kunal retest nahi karta, live login
+  unproven hai; purane APK par sitting ka login step (neeche 4–5)
+  pre-captcha hi fail hoga — captcha attempt jalane ki koshish
+  mat karo.
+
 ## Sitting steps
 1. Build identity check pehle: installed app version/build, branch/commit
-   (jo build me dikhe) aur install time note karo. Morning test build se
-   match na kare to captcha attempt mat jalao — sahi build install karke
-   sitting restart karo.
+   (jo build me dikhe) aur install time note karo. Known purana build:
+   `wiring-real-erp`/`main` `463437b3`, App #79 attempt 2 / #80 +
+   Rust #43 / #44 green, APK 12,444,757 bytes — **ye login-fix build
+   nahi hai**, is par login sitting mat karo. Sitting sirf us naye
+   build par hogi jiska head/CI/APK identity login fix ke baad
+   record ho; usse match na kare to captcha attempt mat jalao —
+   sahi build install karke sitting restart karo. In-app
+   version/build string abhi `TODO-VERIFY` hai (sitting par note karo).
 2. Fresh live-ERP baseline pehle (timestamp, semester, attendance overall +
    per-course, timetable, marks, fees read-only, results, profile). Purana
    89.23% snapshot truth nahi hai.
 3. Login screen: real fields, demo disclaimer nahi, Continue dono fields par.
 4. Ek Continue: readable captcha, answer field EMPTY (auto-fill = stop),
    password UI se clear. Manual captcha hi bharo — auto-filled captcha
-   dikhe to turant stop, submit mat karo.
+   dikhe to turant stop, submit mat karo. Captcha unreadable ho to
+   refresh ek baar: naya image aaye, answer field phir EMPTY ho, aur
+   sirf naye captcha ka answer bharo (refresh purana rotate kar deta
+   hai); refresh fail/unknown ho to purana answer submit mat karo.
 5. Ek Sign-in tap, exact case captcha, double-tap/retry nahi. Success par
    Ready/Onboarding, blocked screen nahi.
 6. Semester pick: login/onboarding ke baad baseline wala current semester
@@ -81,7 +143,9 @@ alag labelled hai. Branch `wiring-real-erp` push pending hai.
     auto-restore nahi, demo khule, demo data real naam par nahi.
 
 ## Failure -> action
-- Captcha image nahi: submit mat karo, time/message note, rollback decision.
+- Captcha image nahi / refresh ke baad bhi nahi: submit mat karo,
+  time/message note, rollback decision. Refresh outcome unknown ho
+  to purana captcha bhi submit mat karo (rotate ho chuka ho sakta hai).
 - Generic failure: captcha-wrong assume mat karo (cooldown/lockout/unknown/
   expired/layout ho sakta hai); owner live ERP check kare, cooldown wait.
 - Success ke baad blocked screen / restart sign-out: build incomplete.

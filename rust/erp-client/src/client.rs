@@ -45,7 +45,8 @@ use crate::improvement_exam::{
     validate_and_build,
 };
 use crate::login::{
-    LoginForm, LoginOutcome, classify_login_response, discover_login_form, page_has_login_form,
+    CaptchaImageSource, LoginForm, LoginOutcome, classify_login_response, discover_login_form,
+    page_has_login_form, parse_captcha_refresh_response,
 };
 use crate::menu::{MenuMap, discover_anchors, discover_row_href, resolve_anchor};
 use crate::od_apply::{
@@ -255,6 +256,118 @@ impl fmt::Debug for LoginCredentials<'_> {
 struct PendingChallenge {
     form: LoginForm,
     page_url: String,
+}
+
+/// How a captcha-refresh failure relates to the wire. A refresh
+/// rotates the server-side captcha, so the previous challenge is
+/// only still answerable when the refresh provably never left
+/// the device; once it was (or may have been) sent, the old
+/// image may no longer match the ERP's captcha and answering it
+/// would burn a credential attempt on a stale challenge.
+enum CaptchaRefreshFailure {
+    /// Provably never sent: the previous challenge stays valid
+    /// and is restored as pending.
+    NeverSent(ClientError),
+    /// Sent, or possibly sent: the previous challenge must be
+    /// cleared and the student sent to a fresh fetch. The raw
+    /// error is carried un-collapsed — in particular
+    /// [`ClientError::OutcomeUnknown`] (hop's sent-unknown /
+    /// too-large signal) stays distinct until the restore
+    /// decision is made, and only then is mapped to the public
+    /// fresh-fetch error (never the login POST's
+    /// outcome-unknown, which would imply a credential attempt
+    /// may have been counted).
+    Sent(ClientError),
+}
+
+impl CaptchaRefreshFailure {
+    /// Classify a failed [`ErpClient::hop`]. `hop` maps the
+    /// transport's never-sent / invalid-request kinds to
+    /// `NetworkError` and refuses off-pin URLs with
+    /// `ConfigurationError` before sending, so those two are
+    /// provably never sent; everything else — above all
+    /// `OutcomeUnknown` — is treated as sent.
+    fn from_hop_error(error: ClientError) -> Self {
+        match error {
+            ClientError::Erp(ErpError::NetworkError | ErpError::ConfigurationError(_)) => {
+                Self::NeverSent(error)
+            }
+            other => Self::Sent(other),
+        }
+    }
+
+    /// A failure after the ERP answered (non-200, non-JSON,
+    /// unparseable body): the refresh was sent and may have
+    /// rotated the captcha, so the error must force a fresh
+    /// fetch rather than an answer to the old image.
+    fn sent(detail: String) -> Self {
+        Self::Sent(ClientError::Erp(ErpError::ErpServerError(format!(
+            "{detail}; fetch a fresh login challenge"
+        ))))
+    }
+
+    /// The public error for a refresh failure, once the
+    /// restore/clear decision has been made from the variant.
+    fn into_refresh_error(self) -> ClientError {
+        match self {
+            Self::NeverSent(error) => error,
+            Self::Sent(ClientError::OutcomeUnknown) => ClientError::Erp(ErpError::ErpServerError(
+                "captcha refresh outcome is unknown and the previous \
+                     captcha may no longer be valid; fetch a fresh login challenge"
+                    .to_string(),
+            )),
+            Self::Sent(error) => error,
+        }
+    }
+}
+
+/// Base64 RSA ciphertexts for one login attempt, ready to
+/// substitute into the form's carrier hidden fields. Never
+/// logged (`Debug` shows lengths only).
+struct EncryptedCredentials {
+    username: String,
+    password: String,
+}
+
+impl fmt::Debug for EncryptedCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EncryptedCredentials")
+            .field("username_len", &self.username.len())
+            .field("password_len", &self.password.len())
+            .finish()
+    }
+}
+
+/// Encrypt the credentials for a page carrying `window.RSA_*`
+/// globals: RSA PKCS#1 v1.5 over `nonce|username` and
+/// `nonce|password` (raw values, captured 23 Dec 2026),
+/// ciphertext base64-encoded into the carrier hidden fields
+/// (see [`crate::login_crypto`]). `Ok(None)` on a page with
+/// no RSA globals (plain form POST). Any encryption failure
+/// is an error here — pre-permit, nothing sent, no budget
+/// consumed — never a plaintext fallback.
+fn encrypt_login_credentials(
+    form: &LoginForm,
+    identifier: &str,
+    password: &str,
+) -> Result<Option<EncryptedCredentials>, ClientError> {
+    match &form.rsa {
+        None => Ok(None),
+        Some(rsa) => Ok(Some(EncryptedCredentials {
+            username: crate::login_crypto::encrypt_login_value(
+                &rsa.modulus_b64,
+                &rsa.exponent_b64,
+                &rsa.nonce,
+                identifier,
+            )?,
+            password: crate::login_crypto::encrypt_login_value(
+                &rsa.modulus_b64,
+                &rsa.exponent_b64,
+                &rsa.nonce,
+                password,
+            )?,
+        })),
+    }
 }
 
 struct PendingOdForm {
@@ -644,9 +757,37 @@ impl<T: Transport> ErpClient<T> {
         self.pending = None;
         let start = self.config.origin.url_for_path(&self.config.login_path);
         let (response, page_url) = self.get_following(&start, now_unix).await?;
-        if (500..600).contains(&response.status) {
+        // Only a 200 HTML page is a login page (or an
+        // already-signed-in dashboard). Every other answer —
+        // 403/404/429, a 5xx, a redirect with nowhere to go, or a
+        // 200 whose declared type is not HTML (a JSON/plain-text
+        // error body) — means the ERP is unavailable, not that
+        // its layout changed: parsing it would misreport an
+        // outage/block as drift and could even adopt a
+        // signed-in state from an error page. `ErpServerError`
+        // is the existing taxonomy for this (the core maps it to
+        // its unavailable error); the status rides along so the
+        // student/support can tell a block from an outage. A
+        // missing Content-Type proves nothing either way, so it
+        // still parses — only a declared non-HTML type refuses.
+        let declared_non_html = response.header("content-type").is_some_and(|value| {
+            let media_type = value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            !matches!(media_type.as_str(), "text/html" | "application/xhtml+xml")
+        });
+        if response.status != 200 {
             return Err(ClientError::Erp(ErpError::ErpServerError(format!(
                 "ERP answered HTTP {} for the login page",
+                response.status
+            ))));
+        }
+        if declared_non_html {
+            return Err(ClientError::Erp(ErpError::ErpServerError(format!(
+                "ERP answered HTTP {} with a non-HTML response for the login page",
                 response.status
             ))));
         }
@@ -674,36 +815,85 @@ impl<T: Transport> ErpClient<T> {
         self.fetch_login_challenge(&solver, now_unix).await
     }
 
+    /// Present `form` as the pending challenge, fetching its
+    /// URL captcha image first when it has one. `is_refresh`
+    /// marks the captcha-refresh path: there, a failed image
+    /// fetch restores the previous challenge only when the
+    /// fetch provably never sent (see [`CaptchaRefreshFailure`]);
+    /// a sent failure clears it and forces a fresh fetch. On a
+    /// fresh fetch there is no previous challenge to restore.
     async fn present_challenge(
         &mut self,
         form: LoginForm,
         page_url: String,
         solver: &dyn CaptchaSolver,
         now_unix: u64,
-        restore_on_failure: bool,
+        is_refresh: bool,
     ) -> Result<LoginChallenge, ClientError> {
-        let (captcha_image, captcha_content_type) = match &form.captcha_image_url {
-            Some(url) => {
+        let (captcha_image, captcha_content_type) = match &form.captcha_image {
+            // Inline captcha: bytes were decoded and validated
+            // at discovery; presenting them fetches nothing.
+            Some(CaptchaImageSource::Inline {
+                bytes,
+                content_type,
+            }) => (Some(bytes.clone()), Some(content_type.to_string())),
+            Some(CaptchaImageSource::Url(url)) => {
                 let response = match self
                     .hop(Request::get(url.clone()), MAX_CAPTCHA_IMAGE_BYTES, now_unix)
                     .await
                 {
                     Ok(response) => response,
                     Err(error) => {
-                        if restore_on_failure {
-                            // A failed refresh must not destroy the
-                            // challenge the student was answering.
-                            self.pending = Some(PendingChallenge { form, page_url });
-                        }
-                        return Err(match error {
-                            ClientError::OutcomeUnknown => ClientError::Erp(ErpError::NetworkError),
-                            other => other,
+                        return Err(match CaptchaRefreshFailure::from_hop_error(error) {
+                            CaptchaRefreshFailure::NeverSent(error) => {
+                                if is_refresh {
+                                    // Provably never sent: the old
+                                    // captcha still matches the ERP,
+                                    // so the challenge the student
+                                    // was answering stays pending.
+                                    self.pending = Some(PendingChallenge { form, page_url });
+                                }
+                                error
+                            }
+                            failure @ CaptchaRefreshFailure::Sent(_) => {
+                                if is_refresh {
+                                    // Sent (or possibly sent): the
+                                    // image fetch may have rotated
+                                    // the server-side captcha. The
+                                    // old challenge is not restored
+                                    // (`pending` was taken by the
+                                    // caller); force a fresh fetch.
+                                    self.pending = None;
+                                    failure.into_refresh_error()
+                                } else {
+                                    // A fresh fetch submitted
+                                    // nothing credential-bearing:
+                                    // its failure is a network
+                                    // failure, never the login
+                                    // POST's outcome-unknown.
+                                    match failure {
+                                        CaptchaRefreshFailure::Sent(
+                                            ClientError::OutcomeUnknown,
+                                        ) => ClientError::Erp(ErpError::NetworkError),
+                                        CaptchaRefreshFailure::Sent(error) => error,
+                                        CaptchaRefreshFailure::NeverSent(error) => error,
+                                    }
+                                }
+                            }
                         });
                     }
                 };
                 if response.status != 200 {
-                    if restore_on_failure {
-                        self.pending = Some(PendingChallenge { form, page_url });
+                    // The ERP answered, so the fetch was sent and
+                    // may have rotated the captcha: on refresh the
+                    // old challenge is cleared, not restored.
+                    if is_refresh {
+                        self.pending = None;
+                        return Err(CaptchaRefreshFailure::sent(format!(
+                            "captcha image fetch answered HTTP {}",
+                            response.status
+                        ))
+                        .into_refresh_error());
                     }
                     return Err(ClientError::Erp(ErpError::ErpServerError(format!(
                         "captcha image fetch answered HTTP {}",
@@ -743,11 +933,36 @@ impl<T: Transport> ErpClient<T> {
         Ok(challenge)
     }
 
-    /// Re-fetch just the captcha image for the pending challenge
+    /// Refresh just the captcha image for the pending challenge
     /// (student tapped refresh). New challenge id, solver runs
-    /// once on the new image. Whether the ERP rotates the answer
-    /// on image fetch is [O]; the form/hidden fields are kept, and
-    /// a full [`Self::fetch_login_challenge`] is the heavier reset.
+    /// once on the new image. The form and its hidden fields
+    /// (including `hdnSystemCaptcha`, preserved verbatim) are
+    /// kept; a full [`Self::fetch_login_challenge`] is the
+    /// heavier reset.
+    ///
+    /// A URL captcha is re-fetched. An inline captcha has no
+    /// URL: refresh calls the page's `GetLoginCaptcha`
+    /// PageMethod exactly as the page's own `renderCaptcha()`
+    /// does (captured 23 Dec 2026) — POST
+    /// `default.aspx/GetLoginCaptcha` resolved against the
+    /// login page URL, `Content-Type: application/json;
+    /// charset=utf-8`, empty body, session cookie from the
+    /// jar — and strictly parses the JSON `.d` data URI. The
+    /// login page is NOT re-GET.
+    ///
+    /// A refresh rotates the server-side captcha, so the
+    /// previous challenge is restored only when the refresh
+    /// provably never sent (never-sent transport failure, or a
+    /// pre-send refusal): then the old image still matches and
+    /// the student can answer it or refresh again. If the
+    /// refresh was sent or may have been sent — sent-unknown
+    /// transport failure, a non-200/non-JSON answer, or an
+    /// unparseable body — the old challenge is cleared and the
+    /// error forces a fresh [`Self::fetch_login_challenge`],
+    /// rather than letting the student burn a credential
+    /// attempt answering a possibly stale captcha. Either way
+    /// no credential budget is spent: the gate is never touched
+    /// on a refresh failure.
     pub async fn refresh_captcha_image(
         &mut self,
         solver: &dyn CaptchaSolver,
@@ -758,14 +973,136 @@ impl<T: Transport> ErpClient<T> {
                 "no login challenge to refresh".to_string(),
             ))
         })?;
-        if pending.form.captcha_image_url.is_none() {
-            self.pending = Some(pending);
-            return Err(ClientError::Erp(ErpError::InvalidArgument(
-                "this login presents no captcha image".to_string(),
+        match &pending.form.captcha_image {
+            None => {
+                self.pending = Some(pending);
+                Err(ClientError::Erp(ErpError::InvalidArgument(
+                    "this login presents no captcha image".to_string(),
+                )))
+            }
+            Some(CaptchaImageSource::Url(_)) => {
+                self.present_challenge(pending.form, pending.page_url, solver, now_unix, true)
+                    .await
+            }
+            Some(CaptchaImageSource::Inline { .. }) => {
+                match self
+                    .fetch_refreshed_inline_captcha(&pending, now_unix)
+                    .await
+                {
+                    Ok(image) => {
+                        let mut pending = pending;
+                        pending.form.captcha_image = Some(image);
+                        self.present_challenge(
+                            pending.form,
+                            pending.page_url,
+                            solver,
+                            now_unix,
+                            true,
+                        )
+                        .await
+                    }
+                    Err(CaptchaRefreshFailure::NeverSent(error)) => {
+                        // Provably never sent: the old image
+                        // still matches the ERP's captcha, so
+                        // keep the challenge answerable.
+                        self.pending = Some(pending);
+                        Err(error)
+                    }
+                    Err(failure @ CaptchaRefreshFailure::Sent(_)) => {
+                        // Sent or possibly sent: the refresh may
+                        // have rotated the server-side captcha,
+                        // so the old challenge is cleared (not
+                        // restored) and the error forces a fresh
+                        // fetch. No budget was spent.
+                        self.pending = None;
+                        Err(failure.into_refresh_error())
+                    }
+                }
+            }
+        }
+    }
+
+    /// The `GetLoginCaptcha` PageMethod call for an inline
+    /// captcha refresh. Sends no credentials and consumes no
+    /// attempt budget. Failures carry the sent/never-sent
+    /// distinction ([`CaptchaRefreshFailure`]) so the caller
+    /// restores the old challenge only when the refresh
+    /// provably never sent.
+    async fn fetch_refreshed_inline_captcha(
+        &mut self,
+        pending: &PendingChallenge,
+        now_unix: u64,
+    ) -> Result<CaptchaImageSource, CaptchaRefreshFailure> {
+        let url = self
+            .config
+            .origin
+            .resolve(&pending.page_url, "default.aspx/GetLoginCaptcha")
+            .ok_or_else(|| {
+                // Refused before any request was built or sent.
+                CaptchaRefreshFailure::NeverSent(ClientError::Erp(ErpError::layout(
+                    "login",
+                    "captcha refresh endpoint is off the ERP origin",
+                )))
+            })?;
+        let request = Request {
+            method: Method::Post,
+            url,
+            headers: vec![
+                (
+                    "Content-Type".to_string(),
+                    "application/json; charset=utf-8".to_string(),
+                ),
+                ("Accept".to_string(), "application/json".to_string()),
+                ("Referer".to_string(), pending.page_url.clone()),
+            ],
+            body: Vec::new(),
+            // A refresh POST rotates the server-side captcha;
+            // never let a transport replay it silently.
+            retry: false,
+        };
+        // The JSON wrapper around a base64 image at the decoded
+        // cap: 4/3 of the cap plus the `{"d":"…"}` framing.
+        let body_limit = MAX_CAPTCHA_IMAGE_BYTES / 3 * 4 + 1024;
+        // Keep hop's OutcomeUnknown (sent-unknown / too-large)
+        // distinct from its never-sent NetworkError until the
+        // caller has decided restore-vs-clear; collapsing it to
+        // a network failure here would restore a possibly stale
+        // challenge. Nothing credential-bearing was submitted,
+        // so the public error is still never the login POST's
+        // outcome-unknown (see `into_refresh_error`).
+        let response = self
+            .hop(request, body_limit, now_unix)
+            .await
+            .map_err(CaptchaRefreshFailure::from_hop_error)?;
+        if response.status != 200 {
+            // The ERP answered: the refresh was sent and may
+            // have rotated the captcha.
+            return Err(CaptchaRefreshFailure::sent(format!(
+                "captcha refresh answered HTTP {}",
+                response.status
             )));
         }
-        self.present_challenge(pending.form, pending.page_url, solver, now_unix, true)
-            .await
+        if let Some(content_type) = response.header("content-type") {
+            let media_type = content_type
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if media_type != "application/json" {
+                return Err(CaptchaRefreshFailure::sent(format!(
+                    "captcha refresh answered HTTP {} with a non-JSON response",
+                    response.status
+                )));
+            }
+        }
+        // A 200 whose body does not parse was still sent and
+        // may have rotated the captcha: same clear-and-refetch.
+        parse_captcha_refresh_response(&response.body).map_err(|error| {
+            CaptchaRefreshFailure::sent(format!(
+                "captcha refresh response could not be used: {error}"
+            ))
+        })
     }
 
     /// Submit the one gated login attempt. `user_initiated` must
@@ -794,6 +1131,18 @@ impl<T: Transport> ErpClient<T> {
             self.pending = Some(pending);
             return Err(ClientError::Erp(ErpError::CaptchaRequired));
         }
+        // RSA encryption (when the page carries `window.RSA_*`
+        // globals) happens before the gate: an encryption
+        // failure aborts pre-permit, sends nothing, consumes no
+        // budget, and never falls back to a plaintext password.
+        let encrypted =
+            match encrypt_login_credentials(&pending.form, identifier, credentials.password) {
+                Ok(encrypted) => encrypted,
+                Err(error) => {
+                    self.pending = Some(pending);
+                    return Err(error);
+                }
+            };
         // The gate decides before anything is sent. A refusal
         // keeps the challenge so the student can submit after the
         // cooldown (or refresh it); nothing was consumed.
@@ -808,8 +1157,15 @@ impl<T: Transport> ErpClient<T> {
                     return Err(ClientError::Gate(refusal));
                 }
             };
-        self.send_login_post(pending, identifier, credentials, permit, now_unix)
-            .await
+        self.send_login_post(
+            pending,
+            identifier,
+            credentials,
+            encrypted,
+            permit,
+            now_unix,
+        )
+        .await
     }
 
     async fn send_login_post(
@@ -817,18 +1173,79 @@ impl<T: Transport> ErpClient<T> {
         pending: PendingChallenge,
         identifier: &str,
         credentials: &LoginCredentials<'_>,
+        encrypted: Option<EncryptedCredentials>,
         permit: AttemptPermit,
         now_unix: u64,
     ) -> Result<(), ClientError> {
         let form = &pending.form;
+        // No plaintext fallback, belt and braces: an RSA page
+        // without ciphertexts never reaches the wire. Nothing
+        // was sent, so this is a network-class failure for the
+        // gate, not a consumed attempt.
+        if form.rsa.is_some() && encrypted.is_none() {
+            self.login_flow
+                .record_failure(permit, FailureKind::Network, None, now_unix);
+            return Err(ClientError::Erp(ErpError::ConfigurationError(
+                "login page requires RSA-encrypted credentials; refusing to submit plaintext"
+                    .to_string(),
+            )));
+        }
+        // The captcha answer posts as the browser would leave
+        // it: trimmed, and uppercased when the input carries
+        // the uppercase handler (the real `txtcaptcha` does).
+        let captcha_answer = if form.captcha_uppercase {
+            credentials.captcha_answer.trim().to_ascii_uppercase()
+        } else {
+            credentials.captcha_answer.trim().to_string()
+        };
         let mut pairs: Vec<(&str, &str)> = Vec::new();
+        let mut event_argument_cleared = false;
         for (name, value) in &form.hidden_fields {
+            // In-place substitutions, each exactly once: the
+            // postback target the sign-in anchor's script
+            // would set (discovery guarantees its count), the
+            // `__EVENTARGUMENT` that same
+            // `__doPostBack('btnLogin','')` clears — first
+            // occurrence only, never invented when absent —
+            // and the RSA ciphertexts in their carrier fields.
+            // Every other hidden field — `hdnSystemCaptcha`
+            // included — posts verbatim as served.
+            let value = if name == "__EVENTTARGET" {
+                form.event_target.as_deref().unwrap_or(value)
+            } else if name == "__EVENTARGUMENT"
+                && form.event_target.is_some()
+                && !event_argument_cleared
+            {
+                event_argument_cleared = true;
+                ""
+            } else if let (Some(rsa), Some(encrypted)) = (&form.rsa, &encrypted) {
+                if name == &rsa.username_ciphertext_field {
+                    encrypted.username.as_str()
+                } else if name == &rsa.password_ciphertext_field {
+                    encrypted.password.as_str()
+                } else {
+                    value
+                }
+            } else {
+                value
+            };
             pairs.push((name, value));
         }
+        // The identifier posts in plaintext (the browser keeps
+        // `txt_username` filled); the password field posts
+        // empty when RSA ciphertexts carry it, exactly as
+        // `encryptData()` clears `txt_password`.
         pairs.push((&form.identifier_field, identifier));
-        pairs.push((&form.password_field, credentials.password));
+        pairs.push((
+            &form.password_field,
+            if encrypted.is_some() {
+                ""
+            } else {
+                credentials.password
+            },
+        ));
         if let Some(captcha_field) = &form.captcha_field {
-            pairs.push((captcha_field, credentials.captcha_answer.trim()));
+            pairs.push((captcha_field, captcha_answer.as_str()));
         }
         if credentials.remember_me
             && let Some(remember_field) = &form.remember_field
@@ -1445,6 +1862,14 @@ impl<T: Transport> ErpClient<T> {
         confirmation: ImprovementConfirmation,
         now_unix: u64,
     ) -> Result<ImprovementSubmitOutcome, ClientError> {
+        // The central switch first: while submit is disabled this
+        // refuses before the prepared form is consumed or sent.
+        if !crate::write_submit_allowed() {
+            return Err(ClientError::Erp(ErpError::InvalidArgument(
+                "submitting is turned off in MITAOE Mate for now; nothing was submitted"
+                    .to_string(),
+            )));
+        }
         if matches!(self.state, SessionState::SignedOut | SessionState::Expired) {
             // A dead session's form is never POSTed, confirmation
             // or not; it dies here instead of on the wire.

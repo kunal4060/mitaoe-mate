@@ -84,6 +84,7 @@ internal fun FeedbackScreen(data: FeedbackRecord, isDemo: Boolean) {
                             // same fields, and duplicate test tags
                             // make the rows indistinguishable.
                             "feedback.row.$index",
+                            Lucide.MessageCircle,
                             supporting = row.displaySupporting(),
                         )
                     }

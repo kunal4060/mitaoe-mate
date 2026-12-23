@@ -11,7 +11,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import com.composables.icons.lucide.Award
+import com.composables.icons.lucide.BookOpen
+import com.composables.icons.lucide.CalendarCheck
+import com.composables.icons.lucide.CalendarDays
+import com.composables.icons.lucide.ClipboardList
+import com.composables.icons.lucide.GraduationCap
 import com.composables.icons.lucide.House
+import com.composables.icons.lucide.Megaphone
+import com.composables.icons.lucide.PartyPopper
+import com.composables.icons.lucide.SquareCheckBig
 import com.composables.icons.lucide.Lucide
 import kotlin.math.roundToInt
 import mitaoemate.ui.EmptyView
@@ -39,7 +48,7 @@ internal fun DashboardScreen(data: DashboardRecord, isDemo: Boolean) {
         // however far the fictional widgets are scrolled.
         if (isDemo) {
             DemoDataLabel(
-                Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs),
+                Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.xs),
             )
         }
         if (data.isEmpty || !data.hasContent()) {
@@ -80,6 +89,7 @@ internal fun DashboardScreen(data: DashboardRecord, isDemo: Boolean) {
                             GroupItem(
                                 title = "Attendance",
                                 tag = "dashboard.summary.attendance",
+                                icon = Lucide.SquareCheckBig,
                                 supporting = label,
                             )
                         }
@@ -87,6 +97,7 @@ internal fun DashboardScreen(data: DashboardRecord, isDemo: Boolean) {
                             GroupItem(
                                 title = "Assignments",
                                 tag = "dashboard.summary.assignments",
+                                icon = Lucide.ClipboardList,
                                 supporting = count.toString(),
                             )
                         }
@@ -100,6 +111,7 @@ internal fun DashboardScreen(data: DashboardRecord, isDemo: Boolean) {
                             GroupItem(
                                 title = field.label.ifBlank { "Detail" },
                                 tag = "dashboard.institute.$index",
+                                icon = Lucide.GraduationCap,
                                 supporting = field.value.takeIf { it.isNotBlank() },
                             )
                         }
@@ -113,6 +125,7 @@ internal fun DashboardScreen(data: DashboardRecord, isDemo: Boolean) {
                             GroupItem(
                                 title = entry.courseCode.ifBlank { "Class" },
                                 tag = "dashboard.today.$index",
+                                icon = Lucide.CalendarDays,
                                 supporting = entry.slotLabel.takeIf { it.isNotBlank() },
                             )
                         }
@@ -127,6 +140,7 @@ internal fun DashboardScreen(data: DashboardRecord, isDemo: Boolean) {
                                 title = slot.courseName?.takeIf { it.isNotBlank() }
                                     ?: slot.courseCode.ifBlank { "Class" },
                                 tag = "dashboard.class_timetable.$index",
+                                icon = Lucide.CalendarDays,
                                 supporting = listOfNotNull(
                                     slot.weekday.takeIf { it.isNotBlank() },
                                     slot.slotLabel.takeIf { it.isNotBlank() },
@@ -146,6 +160,7 @@ internal fun DashboardScreen(data: DashboardRecord, isDemo: Boolean) {
                             GroupItem(
                                 title = row.subject.ifBlank { "Subject" },
                                 tag = "dashboard.attendance_by_subject.$index",
+                                icon = Lucide.BookOpen,
                                 supporting = listOfNotNull(
                                     "${row.lecturesPresent}/${row.lecturesTotal} lectures",
                                     row.percent?.let { dashboardPercentLabel(it) },
@@ -166,6 +181,7 @@ internal fun DashboardScreen(data: DashboardRecord, isDemo: Boolean) {
                                 title = exam.courseName?.takeIf { it.isNotBlank() }
                                     ?: exam.courseCode.ifBlank { "Exam" },
                                 tag = "dashboard.exam_timetable.$index",
+                                icon = Lucide.CalendarCheck,
                                 supporting = listOfNotNull(
                                     exam.date.takeIf { it.isNotBlank() },
                                     exam.slotLabel.takeIf { it.isNotBlank() },
@@ -187,6 +203,7 @@ internal fun DashboardScreen(data: DashboardRecord, isDemo: Boolean) {
                             GroupItem(
                                 title = drive.company.ifBlank { "Placement drive" },
                                 tag = "dashboard.placement.$index",
+                                icon = Lucide.Award,
                                 supporting = listOfNotNull(
                                     drive.date?.takeIf { it.isNotBlank() },
                                     drive.salary?.takeIf { it.isNotBlank() },
@@ -205,6 +222,7 @@ internal fun DashboardScreen(data: DashboardRecord, isDemo: Boolean) {
                             GroupItem(
                                 title = holiday.title.ifBlank { "Holiday" },
                                 tag = "dashboard.holidays.$index",
+                                icon = Lucide.PartyPopper,
                                 supporting = listOfNotNull(
                                     holiday.date.takeIf { it.isNotBlank() },
                                     holiday.day?.takeIf { it.isNotBlank() },
@@ -231,6 +249,7 @@ private fun LazyListScope.noticeSection(
                 GroupItem(
                     title = notice.title.ifBlank { "Notice" },
                     tag = "$tagPrefix.$index",
+                    icon = Lucide.Megaphone,
                     supporting = listOfNotNull(
                         notice.date?.takeIf { it.isNotBlank() },
                         notice.category?.takeIf { it.isNotBlank() },

@@ -109,30 +109,30 @@ fun NoticesScreen(notices: List<Notice>) {
         ) {
             if (unreadCount > 0) item("notices.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm)
                         .tappable({ filter = UNREAD }, "Show unread notices", Role.Button)
                         .testTag("notices.hero"),
-                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = tones.accentTone.subtle,
                     role = SurfaceRole.Card,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heroCookie(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Space.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(44.dp)) {
-                            Icon(Lucide.Megaphone, null, Modifier.size(20.dp), tint = tones.onAccent)
+                        ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(54.dp)) {
+                            Icon(Lucide.Megaphone, null, Modifier.size(24.dp), tint = tones.onAccent)
                         }
                         Column(Modifier.weight(1f)) {
                             Text(
                                 if (unreadCount == 1) "1 new notice" else "$unreadCount new notices",
-                                style = MaterialTheme.typography.titleMediumEmphasized,
+                                style = MaterialTheme.typography.titleLargeEmphasized,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
                                 "Tap to see only what's unread",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = tones.accentTone.onSubtle,
                             )
                         }
@@ -149,7 +149,7 @@ fun NoticesScreen(notices: List<Notice>) {
                     key = { it.lowercase() },
                     label = { it },
                     badge = { if (it == UNREAD) unreadCount else 0 },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = Space.sm),
+                    modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.sm),
                 )
             }
             // Only when the shown filter actually has unread notices to clear.
@@ -209,7 +209,7 @@ fun NoticesScreen(notices: List<Notice>) {
                                 onClick = { openDetail.open(notice.id, notice.displayTitle()) },
                                 highlight = unread,
                                 trailing = {
-                                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                                         if (unread) StatusChip("New", tones.accentTone)
                                         val attachment = notice.attachment?.takeIf { it.isNotBlank() }
                                         attachment?.let {
@@ -273,14 +273,14 @@ fun NoticeDetailScreen(item: String, notices: List<Notice>) {
         ) {
             item("notices.detail.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm),
+                    padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = tones.accentTone.subtle,
                     role = SurfaceRole.Card,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heroCookie(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Space.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(44.dp)) {
@@ -295,14 +295,14 @@ fun NoticeDetailScreen(item: String, notices: List<Notice>) {
                             noticeMeta(notice.source, notice.date)?.let { meta ->
                                 Text(
                                     meta,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = tones.accentTone.onSubtle,
                                 )
                             }
                             notice.expiresOn?.trim()?.takeIf { it.isNotEmpty() }?.let { expires ->
                                 Text(
                                     "Expires $expires",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = tones.accentTone.onSubtle,
                                 )
                             }

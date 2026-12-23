@@ -1,14 +1,30 @@
 //! Login form discovery and login-outcome classification.
 //!
-//! Field names, hidden tokens and the POST shape were not captured
-//! in recon (docs/ERP-MECHANICS.md §1.4 [O]), so nothing here
-//! hardcodes them: the form is read from the served login page —
-//! the form containing a password input, its action, hidden
-//! fields, identifier/password/captcha/remember-me field names and
-//! the captcha image — exactly as a browser would submit it. A
-//! page whose form cannot be read unambiguously is drift
-//! (`UnrecognisedLayout`): the client never guesses a field name
-//! and submits credentials into the guess.
+//! The form is read from the served login page — the form
+//! containing a password input, its action, hidden fields,
+//! identifier/password/captcha/remember-me field names and the
+//! captcha image — exactly as a browser would submit it, so no
+//! field name is hardcoded. A page whose form cannot be read
+//! unambiguously is drift (`UnrecognisedLayout`): the client
+//! never guesses a field name and submits credentials into the
+//! guess.
+//!
+//! Captured live 23 Dec 2026, the real page is an ASP.NET
+//! WebForms form: the login captcha is an inline
+//! `data:image/png;base64,…` image (not a fetchable URL — a
+//! second, forgot-password-modal captcha image is a separate
+//! `CaptchaImage.axd` and must not be used for login; refresh
+//! is the `default.aspx/GetLoginCaptcha` PageMethod returning
+//! a fresh data URI in JSON `.d`), and "Sign In" is a
+//! `javascript:__doPostBack('btnLogin','')` anchor, not a
+//! submit button (the only submit inputs are the forgot
+//! modal's Reset/Cancel). Its `encryptData()` RSA-encrypts
+//! `nonce|value` for both credentials into hidden fields,
+//! with the key/nonce in `window.RSA_*` globals on the page.
+//! Discovery therefore carries an inline-captcha variant, a
+//! postback event target and the RSA parameters; all are
+//! recognised generically from the served markup, never
+//! assumed or hardcoded.
 //!
 //! Outcome classification is wording-based with the taxonomy of
 //! `erp_proto::auth`: captcha-wrong, invalid credentials, lockout
@@ -24,10 +40,87 @@
 use std::fmt;
 
 use erp_proto::error::ErpError;
+use erp_proto::http::MAX_CAPTCHA_IMAGE_BYTES;
 
 use crate::html::{Event, scan, visible_text};
 use crate::menu::MenuMap;
 use crate::url::Origin;
+
+/// Where the captcha image bytes come from. `Url` is fetched
+/// through the origin pin; `Inline` was decoded and validated
+/// from a `data:` URI in the page itself, so presenting it
+/// needs no fetch (and refresh re-reads the login page — there
+/// is no image URL to re-fetch).
+#[derive(Clone, PartialEq, Eq)]
+pub enum CaptchaImageSource {
+    /// Absolute, on-pin captcha image URL.
+    Url(String),
+    /// Decoded inline image. `content_type` is the validated
+    /// declared type (`image/png`, `image/jpeg`, `image/gif`
+    /// or `image/webp` — never SVG), already checked against
+    /// the bytes' magic signature.
+    Inline {
+        bytes: Vec<u8>,
+        content_type: &'static str,
+    },
+}
+
+/// Per-fetch RSA parameters for the page's `encryptData()`
+/// (RSA PKCS#1 v1.5 over `nonce|value` for both credentials,
+/// captured 23 Dec 2026), parsed from the `window.RSA_MOD_B64`
+/// / `RSA_EXP_B64` / `RSA_NONCE` globals in the served page.
+/// Never hardcoded, never logged: `Debug` shows presence only.
+/// The encryption itself is wired in the client's send path;
+/// discovery only extracts and validates the parameters.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RsaLoginParams {
+    /// RSA modulus as served: 344 chars of standard base64
+    /// over 256 bytes (validated at discovery; the crypto
+    /// layer re-validates canonically before encrypting).
+    pub modulus_b64: String,
+    /// RSA public exponent as served, standard base64
+    /// (`AQAB` = 65537 as captured).
+    pub exponent_b64: String,
+    /// Per-fetch nonce prefixed to each credential plaintext.
+    pub nonce: String,
+    /// Hidden field carrying the base64 RSA ciphertext of
+    /// `nonce|username` (`hdnusername` as captured).
+    pub username_ciphertext_field: String,
+    /// Hidden field carrying the base64 RSA ciphertext of
+    /// `nonce|password` (`hdnpassword` as captured).
+    pub password_ciphertext_field: String,
+}
+
+impl fmt::Debug for RsaLoginParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RsaLoginParams")
+            .field("modulus_b64", &"<redacted>")
+            .field("exponent_b64", &"<redacted>")
+            .field("nonce", &"<redacted>")
+            .field("username_ciphertext_field", &self.username_ciphertext_field)
+            .field("password_ciphertext_field", &self.password_ciphertext_field)
+            .finish()
+    }
+}
+
+impl fmt::Debug for CaptchaImageSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            // The URL carries a session-encrypted segment; the
+            // inline bytes are the captcha itself. Neither is
+            // ever shown.
+            Self::Url(_) => write!(f, "Url(<redacted>)"),
+            Self::Inline {
+                bytes,
+                content_type,
+            } => f
+                .debug_struct("Inline")
+                .field("bytes_len", &bytes.len())
+                .field("content_type", content_type)
+                .finish(),
+        }
+    }
+}
 
 /// The login form as served. In-memory only: the action URL and
 /// hidden token values are session-scoped and never persisted or
@@ -42,17 +135,43 @@ pub struct LoginForm {
     /// when this login presents no captcha ([O] frequency,
     /// ERP-MECHANICS §1.5) — then no captcha field is submitted.
     pub captcha_field: Option<String>,
+    /// The captcha input carries an uppercase handler
+    /// (`onkeyup`/`oninput` calling `toUpperCase()`, as the
+    /// real `txtcaptcha` does): a browser posts the answer
+    /// uppercased, so the client trims and uppercases it too.
+    /// Without the handler the answer is posted as typed —
+    /// a case-sensitive captcha must not be mangled.
+    pub captcha_uppercase: bool,
     /// Remember-Me checkbox field, when present. Submitted only
     /// when the student opts in; its effect is unmeasured [O]
     /// (§1.6), so the client never checks it silently.
     pub remember_field: Option<String>,
-    /// Named submit button, when the form has one (some portals
-    /// require it in the POST body).
+    /// Named submit button to include in the POST body, when
+    /// the login action is one. Reset/cancel/forgot-password
+    /// submits (the forgot modal's, on the real page) are never
+    /// selected: sending one would tell the ERP a different
+    /// button was pressed.
     pub submit_field: Option<(String, String)>,
+    /// WebForms postback target for the login action, when
+    /// "Sign In" is a `__doPostBack('<target>','')` anchor and
+    /// the form carries the `__EVENTTARGET` hidden field the
+    /// browser script would set. The client submits that hidden
+    /// field with this value instead of its served (empty) one,
+    /// exactly as `__doPostBack` does. `None` when a submit
+    /// button is the login action or no such anchor/hidden
+    /// field pair exists — the field is never invented.
+    pub event_target: Option<String>,
     /// Hidden fields exactly as served (tokens included).
     pub hidden_fields: Vec<(String, String)>,
-    /// Absolute, on-pin captcha image URL, when the page shows one.
-    pub captcha_image_url: Option<String>,
+    /// Captcha image source, when the page shows one.
+    pub captcha_image: Option<CaptchaImageSource>,
+    /// RSA parameters when the page carries all three
+    /// `window.RSA_*` globals; `None` only on a generic page
+    /// with neither the globals nor the `hdnusername` /
+    /// `hdnpassword` ciphertext carriers. Carriers with absent
+    /// or partial globals, and a partial set of globals, are
+    /// drift — never a plaintext downgrade or a guess.
+    pub rsa: Option<RsaLoginParams>,
 }
 
 impl fmt::Debug for LoginForm {
@@ -70,7 +189,14 @@ impl fmt::Debug for LoginForm {
                     .map(|(name, _)| name.as_str())
                     .collect::<Vec<_>>(),
             )
-            .field("has_captcha_image", &self.captcha_image_url.is_some())
+            .field(
+                "submit_field_name",
+                &self.submit_field.as_ref().map(|(n, _)| n),
+            )
+            .field("event_target", &self.event_target)
+            .field("captcha_uppercase", &self.captcha_uppercase)
+            .field("captcha_image", &self.captcha_image)
+            .field("rsa", &self.rsa)
             .finish_non_exhaustive()
     }
 }
@@ -81,6 +207,15 @@ struct RawForm {
     method: Option<String>,
     inputs: Vec<RawInput>,
     images: Vec<RawImage>,
+    anchors: Vec<RawAnchor>,
+}
+
+/// An `<a>` inside the form, with its visible text. Only used
+/// to recognise a WebForms `__doPostBack` sign-in anchor.
+#[derive(Clone)]
+struct RawAnchor {
+    href: Option<String>,
+    text: String,
 }
 
 #[derive(Clone)]
@@ -95,6 +230,9 @@ struct RawInput {
     id: String,
     placeholder: String,
     value: String,
+    /// An inline handler uppercases the value as typed
+    /// (`onkeyup="…toUpperCase()…"`).
+    uppercase_handler: bool,
 }
 
 impl RawInput {
@@ -112,6 +250,15 @@ impl RawInput {
 #[derive(Clone)]
 struct RawImage {
     src: Option<String>,
+    /// Lowercased id (the strongest captcha signal: the login
+    /// captcha element's exact id `imgCaptcha`, vs a forgot
+    /// modal's `imgForgotCaptcha`, whose id also contains
+    /// "captcha" but is not the login captcha).
+    id: String,
+    /// Lowercased id/alt/class/src hint. A `data:` src
+    /// contributes only its scheme: its base64 payload is not a
+    /// hint (it could contain any substring by chance) and
+    /// copying it into a hint string is wasted memory.
     hint: String,
 }
 
@@ -141,6 +288,9 @@ pub fn discover_login_form(
     let mut forms: Vec<RawForm> = Vec::new();
     let mut current: Option<RawForm> = None;
     let mut page_images: Vec<RawImage> = Vec::new();
+    // The in-form anchor currently open, accumulating its
+    // visible text (nested spans etc. still contribute text).
+    let mut open_anchor: Option<RawAnchor> = None;
     for event in &events {
         match event {
             Event::StartTag { name, .. } if name == "form" => {
@@ -154,8 +304,40 @@ pub fn discover_login_form(
                 });
             }
             Event::EndTag { name } if name == "form" => {
+                if let (Some(form), Some(anchor)) = (current.as_mut(), open_anchor.take()) {
+                    form.anchors.push(anchor);
+                }
                 if let Some(form) = current.take() {
                     forms.push(form);
+                }
+            }
+            Event::StartTag { name, .. } if name == "a" => {
+                if current.is_some() {
+                    // An unclosed previous anchor ends here, as
+                    // a browser would close it.
+                    if let (Some(form), Some(anchor)) = (current.as_mut(), open_anchor.take()) {
+                        form.anchors.push(anchor);
+                    }
+                    open_anchor = Some(RawAnchor {
+                        href: event.attr("href").map(str::to_string),
+                        text: String::new(),
+                    });
+                }
+            }
+            Event::EndTag { name } if name == "a" => {
+                if let (Some(form), Some(anchor)) = (current.as_mut(), open_anchor.take()) {
+                    form.anchors.push(anchor);
+                }
+            }
+            Event::Text(text) => {
+                if let Some(anchor) = open_anchor.as_mut() {
+                    // Cap: a sign-in label is a few words; a
+                    // pathological anchor must not accumulate
+                    // the whole page.
+                    if anchor.text.len() < 256 {
+                        anchor.text.extend(text.chars().take(256));
+                        anchor.text.push(' ');
+                    }
                 }
             }
             Event::StartTag { name, .. } if name == "input" => {
@@ -170,6 +352,10 @@ pub fn discover_login_form(
                         id: event.attr("id").unwrap_or_default().to_string(),
                         placeholder: event.attr("placeholder").unwrap_or_default().to_string(),
                         value: event.attr("value").unwrap_or_default().to_string(),
+                        uppercase_handler: ["onkeyup", "oninput", "onchange"]
+                            .iter()
+                            .filter_map(|attr| event.attr(attr))
+                            .any(|handler| handler.to_ascii_lowercase().contains("touppercase")),
                     });
                 }
             }
@@ -193,19 +379,34 @@ pub fn discover_login_form(
                             id: event.attr("id").unwrap_or_default().to_string(),
                             placeholder: String::new(),
                             value: event.attr("value").unwrap_or_default().to_string(),
+                            uppercase_handler: false,
                         });
                     }
                 }
             }
             Event::StartTag { name, .. } if name == "img" => {
+                let src = event.attr("src").unwrap_or_default();
+                // A data: src contributes only its scheme to
+                // the hint (see RawImage); any other src is
+                // truncated so a giant URL cannot bloat it.
+                let src_hint: String = if src
+                    .trim_start()
+                    .get(..5)
+                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+                {
+                    "data:".to_string()
+                } else {
+                    src.chars().take(256).collect()
+                };
                 let image = RawImage {
                     src: event.attr("src").map(str::to_string),
+                    id: event.attr("id").unwrap_or_default().to_ascii_lowercase(),
                     hint: format!(
                         "{} {} {} {}",
                         event.attr("id").unwrap_or_default(),
                         event.attr("alt").unwrap_or_default(),
                         event.attr("class").unwrap_or_default(),
-                        event.attr("src").unwrap_or_default()
+                        src_hint
                     )
                     .to_ascii_lowercase(),
                 };
@@ -216,6 +417,9 @@ pub fn discover_login_form(
             }
             _ => {}
         }
+    }
+    if let (Some(form), Some(anchor)) = (current.as_mut(), open_anchor.take()) {
+        form.anchors.push(anchor);
     }
     if let Some(form) = current.take() {
         forms.push(form);
@@ -352,6 +556,7 @@ pub fn discover_login_form(
         Some(input) => Some(named(input, "captcha")?),
         None => None,
     };
+    let captcha_uppercase = captcha.is_some_and(|input| input.uppercase_handler);
 
     let remember_field = form
         .inputs
@@ -359,15 +564,6 @@ pub fn discover_login_form(
         .find(|i| i.input_type == "checkbox" && !i.disabled && i.hint().contains("remember"))
         .and_then(|i| i.name.clone())
         .filter(|name| !name.trim().is_empty());
-    let submit_field = form
-        .inputs
-        .iter()
-        .find(|i| {
-            i.input_type == "submit"
-                && !i.disabled
-                && i.name.as_deref().is_some_and(|n| !n.trim().is_empty())
-        })
-        .map(|i| (i.name.clone().unwrap_or_default(), i.value.clone()));
     let hidden_fields: Vec<(String, String)> = form
         .inputs
         .iter()
@@ -379,6 +575,70 @@ pub fn discover_login_form(
                 .map(|name| (name, i.value.clone()))
         })
         .collect();
+
+    // Which control is the login action? In order:
+    // 1. A submit button hinted as login/sign-in.
+    // 2. A "Sign In"/"Login" `__doPostBack` anchor, when the
+    //    form carries the `__EVENTTARGET` hidden field the
+    //    browser script sets (the real page: the only submits
+    //    are the forgot modal's Reset/Cancel, which must never
+    //    be sent as the login action).
+    // 3. The first other named submit that is not a
+    //    reset/cancel/forgot action.
+    // 4. None: a plain POST (Enter-key form).
+    // An explicit sign-in label (1 or 2) outranks an unhinted
+    // submit, which on a WebForms page is some other modal's
+    // button more often than it is the login.
+    let submits: Vec<&RawInput> = form
+        .inputs
+        .iter()
+        .filter(|i| {
+            i.input_type == "submit"
+                && !i.disabled
+                && i.name.as_deref().is_some_and(|n| !n.trim().is_empty())
+        })
+        .collect();
+    let submit_hint = |i: &RawInput| {
+        format!(
+            "{} {} {}",
+            i.name.as_deref().unwrap_or_default(),
+            i.id,
+            i.value
+        )
+        .to_ascii_lowercase()
+    };
+    let is_non_login_submit = |i: &RawInput| {
+        let hint = submit_hint(i);
+        ["reset", "cancel", "forgot"]
+            .iter()
+            .any(|needle| hint.contains(needle))
+    };
+    let login_submit = submits.iter().copied().find(|i| {
+        !is_non_login_submit(i) && {
+            let hint = submit_hint(i);
+            hint.contains("login") || hint.contains("signin") || hint.contains("sign in")
+        }
+    });
+    let (submit_field, event_target) = if let Some(submit) = login_submit {
+        (
+            Some((
+                submit.name.clone().unwrap_or_default(),
+                submit.value.clone(),
+            )),
+            None,
+        )
+    } else if let Some(target) = sign_in_postback_target(&form.anchors, &hidden_fields)? {
+        (None, Some(target))
+    } else {
+        (
+            submits
+                .iter()
+                .copied()
+                .find(|i| !is_non_login_submit(i))
+                .map(|i| (i.name.clone().unwrap_or_default(), i.value.clone())),
+            None,
+        )
+    };
 
     // Every credential-bearing name must be distinct: a hidden
     // token, the identifier, the captcha or the submit button
@@ -425,46 +685,101 @@ pub fn discover_login_form(
             .ok_or_else(|| ErpError::layout("login", "login page is off the ERP origin"))?,
     };
 
-    // Captcha image: hinted image in the form, else hinted image
-    // on the page, else the form's only image when a captcha field
-    // exists. An off-pin image is drift — the captcha is never
-    // fetched from another host.
+    // Captcha image, strongest signal first:
+    // 1. The exact login-captcha id `imgCaptcha`
+    //    (case-insensitive exact match; ids are stored
+    //    lowercased). On the real page this is the inline
+    //    data: URI, and the forgot-password modal carries its
+    //    own captcha image (`imgForgotCaptcha`, a
+    //    CaptchaImage.axd URL) in the same form — its id also
+    //    contains "captcha", so a substring-only match sees
+    //    two candidates and wrongly calls the page ambiguous.
+    //    The exact id outranks every other captcha-id image.
+    // 2. Any other image whose own id contains "captcha".
+    // 3. Any captcha-hinted image (alt/class/src).
+    // 4. The form's only image, when a captcha field exists.
+    // Ambiguity is judged within the winning tier only: with
+    // no exact-id image, two captcha-id candidates (or, with
+    // no id match at all, two captcha-hinted images) is
+    // ambiguous — which answer the login field accepts would
+    // be a guess — and two exact-id images are ambiguous for
+    // the same reason. An off-pin image URL is drift — the
+    // captcha is never fetched from another host. An inline
+    // data: image is decoded and validated here; an invalid
+    // one is drift too, never a silent fallback to another
+    // (modal) captcha whose answer the login field would not
+    // accept.
     let images: Vec<&RawImage> = form.images.iter().chain(page_images.iter()).collect();
-    let captcha_image = images
+    let exact_id: Vec<&RawImage> = images
         .iter()
         .copied()
-        .find(|img| img.hint.contains("captcha"))
-        .or_else(|| {
-            if captcha_field.is_some() && form.images.len() == 1 {
-                form.images.first()
-            } else {
-                None
-            }
-        });
-    let captcha_image_url = match captcha_image.and_then(|img| img.src.as_deref()) {
-        Some(src) => Some(
+        .filter(|img| img.id.eq_ignore_ascii_case("imgCaptcha"))
+        .collect();
+    let by_id: Vec<&RawImage> = images
+        .iter()
+        .copied()
+        .filter(|img| img.id.contains("captcha"))
+        .collect();
+    let by_hint: Vec<&RawImage> = images
+        .iter()
+        .copied()
+        .filter(|img| img.hint.contains("captcha"))
+        .collect();
+    let winning_tier = if !exact_id.is_empty() {
+        &exact_id
+    } else if !by_id.is_empty() {
+        &by_id
+    } else {
+        &by_hint
+    };
+    let captcha_image = if winning_tier.len() > 1 {
+        return Err(ErpError::layout(
+            "login",
+            "several captcha images on the page; which one logs in is ambiguous",
+        ));
+    } else if let Some(image) = winning_tier.first() {
+        Some(*image)
+    } else if captcha_field.is_some() && form.images.len() == 1 {
+        form.images.first()
+    } else {
+        None
+    };
+    let captcha_image = match captcha_image.and_then(|img| img.src.as_deref()) {
+        Some(src) if is_data_uri(src) => Some(decode_inline_captcha(src)?),
+        Some(src) => Some(CaptchaImageSource::Url(
             origin
                 .resolve(page_url, src)
                 .ok_or_else(|| ErpError::layout("login", "captcha image is off the ERP origin"))?,
-        ),
+        )),
         None => None,
     };
-    if captcha_field.is_some() && captcha_image_url.is_none() {
+    if captcha_field.is_some() && captcha_image.is_none() {
         return Err(ErpError::layout(
             "login",
             "captcha field present but no captcha image found",
         ));
     }
 
+    // RSA parameters from the page's `window.RSA_*` globals
+    // (script bodies are not in the event scan, so this reads
+    // the raw page). When present, the ciphertext carrier
+    // hidden fields must each exist exactly once — the send
+    // path substitutes their values in place and never falls
+    // back to a plaintext password.
+    let rsa = parse_rsa_login_params(html, &hidden_fields)?;
+
     Ok(LoginForm {
         action,
         identifier_field,
         password_field,
         captcha_field,
+        captcha_uppercase,
         remember_field,
         submit_field,
+        event_target,
         hidden_fields,
-        captcha_image_url,
+        captcha_image,
+        rsa,
     })
 }
 
@@ -474,6 +789,461 @@ fn named(input: &RawInput, what: &str) -> Result<String, ErpError> {
         .clone()
         .filter(|name| !name.trim().is_empty())
         .ok_or_else(|| ErpError::layout("login", format!("{what} field has no name")))
+}
+
+/// The WebForms postback target of the form's sign-in anchor,
+/// when there is exactly one such target and the form carries
+/// the `__EVENTTARGET` hidden field `__doPostBack` sets.
+/// Several distinct sign-in targets is ambiguous drift (which
+/// one logs in would be a guess with credentials); the same
+/// target repeated (desktop + mobile anchors) is one target.
+/// No anchor, or no `__EVENTTARGET` field to set, is `None` —
+/// the hidden field is never invented, because a page whose
+/// script could not set it is not the page this models.
+fn sign_in_postback_target(
+    anchors: &[RawAnchor],
+    hidden_fields: &[(String, String)],
+) -> Result<Option<String>, ErpError> {
+    let mut target: Option<String> = None;
+    for anchor in anchors {
+        let label = anchor
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        let label = label.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if !matches!(label, "sign in" | "signin" | "log in" | "login") {
+            continue;
+        }
+        let Some(found) = anchor.href.as_deref().and_then(parse_do_postback) else {
+            continue;
+        };
+        match &target {
+            None => target = Some(found),
+            Some(existing) if *existing == found => {}
+            Some(_) => {
+                return Err(ErpError::layout(
+                    "login",
+                    "several sign-in postback targets on the form; ambiguous",
+                ));
+            }
+        }
+    }
+    if target.is_some() {
+        // The browser script sets the one `__EVENTTARGET`
+        // element; zero means this page is not the shape
+        // modelled (never invent the field), several means
+        // which value the ERP reads is a guess.
+        match hidden_fields
+            .iter()
+            .filter(|(name, _)| name == "__EVENTTARGET")
+            .count()
+        {
+            0 => return Ok(None),
+            1 => {}
+            _ => {
+                return Err(ErpError::layout(
+                    "login",
+                    "several __EVENTTARGET fields on the form; ambiguous",
+                ));
+            }
+        }
+    }
+    Ok(target)
+}
+
+/// Parse `javascript:__doPostBack('<target>','')` (either quote
+/// style, whitespace tolerated) into its target. Only an empty
+/// event argument is modelled: a non-empty one would also set
+/// `__EVENTARGUMENT`, which this login does not guess at, so
+/// such an anchor is not a recognised sign-in action. The
+/// target charset is the ASP.NET control-id alphabet
+/// (letters, digits, `_`, `$`, `.`, `-`, `:`); anything else
+/// is not a target this client will submit.
+fn parse_do_postback(href: &str) -> Option<String> {
+    let script = href.trim();
+    let script = script
+        .get(..11)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("javascript:"))
+        .map(|_| script.get(11..).unwrap_or_default())?;
+    let args = script
+        .trim()
+        .strip_prefix("__doPostBack")?
+        .trim_start()
+        .strip_prefix('(')?;
+    let (target, rest) = parse_js_string(args.trim_start())?;
+    let rest = rest.trim_start().strip_prefix(',')?.trim_start();
+    let (argument, rest) = parse_js_string(rest)?;
+    if !argument.is_empty() {
+        return None;
+    }
+    // After the arguments only the closing paren (and an
+    // optional trailing semicolon) may follow.
+    let rest = rest.trim().strip_prefix(')')?.trim();
+    if !rest.is_empty() && rest != ";" {
+        return None;
+    }
+    if target.is_empty()
+        || target.len() > 128
+        || !target
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.' | '-' | ':'))
+    {
+        return None;
+    }
+    Some(target)
+}
+
+/// One single- or double-quoted JS string literal with no
+/// escapes (a postback target never needs one; an escaped
+/// quote would make the value a guess). Returns the value and
+/// the remainder after the closing quote.
+fn parse_js_string(input: &str) -> Option<(String, &str)> {
+    let quote = input.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let rest = input.get(quote.len_utf8()..)?;
+    let end = rest.find(quote)?;
+    let value = rest.get(..end)?;
+    if value.contains('\\') {
+        return None;
+    }
+    Some((value.to_string(), rest.get(end + quote.len_utf8()..)?))
+}
+
+fn is_data_uri(src: &str) -> bool {
+    src.trim_start()
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+}
+
+/// Decode and validate an inline captcha `data:` URI. Only
+/// `data:image/{png,jpeg,gif,webp};base64,…` is accepted — no
+/// SVG (script-bearing), no percent-encoded payload, no other
+/// parameters — the encoded length is rejected before decoding
+/// when it cannot fit [`MAX_CAPTCHA_IMAGE_BYTES`], and the
+/// bytes must carry the declared format's magic signature, so
+/// a mislabelled or truncated payload is drift rather than an
+/// image the student is asked to read. The payload never
+/// appears in errors.
+fn decode_inline_captcha(src: &str) -> Result<CaptchaImageSource, ErpError> {
+    let invalid = || ErpError::layout("login", "inline captcha image is not a valid image");
+    let rest = src.trim().get(5..).ok_or_else(invalid)?;
+    let (metadata, payload) = rest.split_once(',').ok_or_else(invalid)?;
+    let mut parts = metadata.split(';');
+    let content_type = match parts.next().map(str::trim) {
+        Some(mime) if mime.eq_ignore_ascii_case("image/png") => "image/png",
+        Some(mime) if mime.eq_ignore_ascii_case("image/jpeg") => "image/jpeg",
+        Some(mime) if mime.eq_ignore_ascii_case("image/gif") => "image/gif",
+        Some(mime) if mime.eq_ignore_ascii_case("image/webp") => "image/webp",
+        _ => return Err(invalid()),
+    };
+    // Exactly one further parameter, and it must be `base64`.
+    match (parts.next(), parts.next()) {
+        (Some(flag), None) if flag.trim().eq_ignore_ascii_case("base64") => {}
+        _ => return Err(invalid()),
+    }
+    let bytes = decode_base64_capped(payload, MAX_CAPTCHA_IMAGE_BYTES).ok_or_else(invalid)?;
+    let magic_ok = match content_type {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        _ => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()),
+    };
+    if !magic_ok {
+        return Err(invalid());
+    }
+    Ok(CaptchaImageSource::Inline {
+        bytes,
+        content_type,
+    })
+}
+
+/// Strict base64 decode with a decoded-size cap. ASCII
+/// whitespace in the payload is tolerated (encoders wrap
+/// lines); padding may be present or omitted, but only at the
+/// end and never more than two `=`. The encoded length is
+/// rejected before decoding when it cannot fit the cap, so a
+/// hostile page cannot make this allocate past it.
+fn decode_base64_capped(payload: &str, cap: usize) -> Option<Vec<u8>> {
+    let cleaned: Vec<u8> = payload
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    // 4 encoded chars decode to at most 3 bytes.
+    if cleaned.len() > cap.div_ceil(3) * 4 {
+        return None;
+    }
+    let padding = cleaned.iter().rev().take_while(|b| **b == b'=').count();
+    if padding > 2 {
+        return None;
+    }
+    let body = cleaned.get(..cleaned.len() - padding)?;
+    if body.contains(&b'=') || body.len() % 4 == 1 {
+        return None;
+    }
+    let value = |b: u8| -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some(u32::from(b - b'A')),
+            b'a'..=b'z' => Some(u32::from(b - b'a') + 26),
+            b'0'..=b'9' => Some(u32::from(b - b'0') + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(body.len() / 4 * 3 + 3);
+    for chunk in body.chunks(4) {
+        let mut acc: u32 = 0;
+        for (idx, byte) in chunk.iter().enumerate() {
+            acc |= value(*byte)? << (18 - 6 * idx);
+        }
+        // A full chunk yields 3 bytes; a final 2- or 3-char
+        // chunk yields 1 or 2. Padding, when present, must
+        // agree with the final chunk size.
+        let take = match chunk.len() {
+            4 => 3,
+            3 => 2,
+            2 => 1,
+            _ => return None,
+        };
+        if chunk.len() < 4 && padding != 0 && padding != 4 - chunk.len() {
+            return None;
+        }
+        let bytes = acc.to_be_bytes();
+        out.extend_from_slice(bytes.get(1..=take).unwrap_or_default());
+        if out.len() > cap {
+            return None;
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some(out)
+}
+
+/// Parse the RSA globals exactly as captured (23 Dec 2026):
+/// `window.RSA_MOD_B64='<344-char base64>';window.RSA_EXP_B64=
+/// '<base64>';window.RSA_NONCE='<32-char uppercase hex>';`
+/// concatenated with no spaces, each assigned exactly once.
+/// A generic page with none of the three names and neither
+/// ciphertext carrier (`hdnusername` / `hdnpassword`) has no
+/// RSA login (`None`). Either carrier present without the
+/// complete globals is drift: the carriers prove this login
+/// is meant to carry RSA ciphertexts, so treating missing
+/// globals as a plain form would silently downgrade the
+/// password to plaintext. A page that mentions any of the
+/// globals but does not carry exactly that shape is likewise
+/// drift — submitting credentials into a half-understood
+/// encryption scheme, or falling back to plaintext, is never
+/// an option. Values are validated
+/// (modulus decodes to 256 bytes, exponent to a small odd
+/// integer > 1, nonce is 32 uppercase hex chars) and never
+/// appear in errors or `Debug`.
+fn parse_rsa_login_params(
+    html: &str,
+    hidden_fields: &[(String, String)],
+) -> Result<Option<RsaLoginParams>, ErpError> {
+    const MOD: &str = "window.RSA_MOD_B64='";
+    const EXP: &str = "';window.RSA_EXP_B64='";
+    const NONCE: &str = "';window.RSA_NONCE='";
+    const USERNAME_CARRIER: &str = "hdnusername";
+    const PASSWORD_CARRIER: &str = "hdnpassword";
+    const CARRIERS: [&str; 2] = [USERNAME_CARRIER, PASSWORD_CARRIER];
+    if !html.contains("RSA_MOD_B64") && !html.contains("RSA_EXP_B64") && !html.contains("RSA_NONCE")
+    {
+        // No globals at all. That is a generic plain form only
+        // when the page also carries no RSA ciphertext field.
+        // A carrier without its globals means the encryption
+        // half of the login is missing (stripped script, ERP
+        // change): drift, never `None`, because `None` is what
+        // the send path reads as "post the password as typed".
+        if hidden_fields
+            .iter()
+            .any(|(name, _)| CARRIERS.contains(&name.as_str()))
+        {
+            return Err(ErpError::layout(
+                "login",
+                "RSA ciphertext fields present but RSA login parameters are missing; \
+                 refusing to submit plaintext credentials",
+            ));
+        }
+        return Ok(None);
+    }
+    let invalid = || {
+        ErpError::layout(
+            "login",
+            "RSA login parameters on the page are not in the recognised shape",
+        )
+    };
+    // Each assignment exactly once.
+    for needle in [MOD, "window.RSA_EXP_B64='", "window.RSA_NONCE='"] {
+        if html.matches(needle).count() != 1 {
+            return Err(invalid());
+        }
+    }
+    let start = html.find(MOD).ok_or_else(invalid)? + MOD.len();
+    let rest = html.get(start..).ok_or_else(invalid)?;
+    let (modulus_b64, rest) = rest.split_once(EXP).ok_or_else(invalid)?;
+    let (exponent_b64, rest) = rest.split_once(NONCE).ok_or_else(invalid)?;
+    let (nonce, _) = rest.split_once("';").ok_or_else(invalid)?;
+
+    if modulus_b64.len() != 344 || !modulus_b64.ends_with("==") {
+        return Err(invalid());
+    }
+    let modulus = decode_base64_capped(modulus_b64, 256).ok_or_else(invalid)?;
+    if modulus.len() != 256
+        || modulus.first() == Some(&0)
+        || modulus.last().is_none_or(|last| last % 2 == 0)
+    {
+        return Err(invalid());
+    }
+    if exponent_b64.len() != 4 && exponent_b64.len() != 8 {
+        return Err(invalid());
+    }
+    let exponent = decode_base64_capped(exponent_b64, 4).ok_or_else(invalid)?;
+    if exponent.is_empty()
+        || exponent.first() == Some(&0)
+        || exponent.last().is_none_or(|last| last % 2 == 0)
+        || (exponent.len() == 1 && exponent.first().is_some_and(|byte| *byte < 3))
+    {
+        return Err(invalid());
+    }
+    if nonce.len() != 32
+        || !nonce
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+    {
+        return Err(invalid());
+    }
+    // The ciphertext carriers must each exist exactly once:
+    // the send path substitutes their served values in place.
+    for carrier in CARRIERS {
+        if hidden_fields
+            .iter()
+            .filter(|(name, _)| name == carrier)
+            .count()
+            != 1
+        {
+            return Err(ErpError::layout(
+                "login",
+                "RSA login page does not carry exactly one ciphertext field per credential",
+            ));
+        }
+    }
+    Ok(Some(RsaLoginParams {
+        modulus_b64: modulus_b64.to_string(),
+        exponent_b64: exponent_b64.to_string(),
+        nonce: nonce.to_string(),
+        username_ciphertext_field: USERNAME_CARRIER.to_string(),
+        password_ciphertext_field: PASSWORD_CARRIER.to_string(),
+    }))
+}
+
+/// Parse a `GetLoginCaptcha` PageMethod response: exactly
+/// `{"d":"<data URI>"}` (whitespace tolerated, standard JSON
+/// string escapes decoded), and validate the data URI through
+/// the same strict inline-captcha rules as page discovery.
+/// Anything else — extra members, a non-string `d`, a URL
+/// instead of a data URI, an SVG — is drift. The caller does
+/// not keep the previous captcha image on such a failure:
+/// the refresh was sent and may have rotated the server-side
+/// captcha, so it clears the pending challenge and forces a
+/// fresh fetch. The previous challenge is restored only when
+/// the refresh provably never sent.
+pub fn parse_captcha_refresh_response(body: &[u8]) -> Result<CaptchaImageSource, ErpError> {
+    let invalid = || {
+        ErpError::layout(
+            "login",
+            "captcha refresh response is not in the recognised shape",
+        )
+    };
+    let text = std::str::from_utf8(body).map_err(|_| invalid())?;
+    let rest = text.trim().strip_prefix('{').ok_or_else(invalid)?;
+    let (key, rest) = parse_json_string(rest.trim_start()).ok_or_else(invalid)?;
+    if key != "d" {
+        return Err(invalid());
+    }
+    let rest = rest.trim_start().strip_prefix(':').ok_or_else(invalid)?;
+    let (data_uri, rest) = parse_json_string(rest.trim_start()).ok_or_else(invalid)?;
+    if rest.trim() != "}" {
+        return Err(invalid());
+    }
+    if !is_data_uri(&data_uri) {
+        return Err(invalid());
+    }
+    decode_inline_captcha(&data_uri)
+}
+
+/// One JSON string literal at the start of `input`, with
+/// standard escapes decoded. Returns the value and the
+/// remainder. Control characters must be escaped, as JSON
+/// requires; `\u` escapes decode BMP code points and
+/// surrogate pairs.
+fn parse_json_string(input: &str) -> Option<(String, &str)> {
+    let mut chars = input.char_indices();
+    if chars.next()?.1 != '"' {
+        return None;
+    }
+    let mut out = String::new();
+    let mut pending_high_surrogate: Option<u32> = None;
+    while let Some((idx, c)) = chars.next() {
+        if let Some(high) = pending_high_surrogate.take() {
+            // Only a `\uDC00`–`\uDFFF` escape may follow.
+            if c != '\\' {
+                return None;
+            }
+            let (next_idx, next) = chars.next()?;
+            if next != 'u' {
+                return None;
+            }
+            let hex_start = next_idx + 1;
+            let hex = input.get(hex_start..hex_start + 4)?;
+            let low = u32::from_str_radix(hex, 16).ok()?;
+            if !(0xDC00..0xE000).contains(&low) {
+                return None;
+            }
+            let code = 0x1_0000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+            out.push(char::from_u32(code)?);
+            // Skip the four hex digits.
+            for _ in 0..4 {
+                chars.next()?;
+            }
+            continue;
+        }
+        match c {
+            '"' => return Some((out, input.get(idx + 1..)?)),
+            '\\' => {
+                let (_, escaped) = chars.next()?;
+                match escaped {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'b' => out.push('\u{0008}'),
+                    'f' => out.push('\u{000C}'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'u' => {
+                        let hex_start = idx + 2;
+                        let hex = input.get(hex_start..hex_start + 4)?;
+                        let code = u32::from_str_radix(hex, 16).ok()?;
+                        for _ in 0..4 {
+                            chars.next()?;
+                        }
+                        if (0xD800..0xDC00).contains(&code) {
+                            pending_high_surrogate = Some(code);
+                        } else {
+                            out.push(char::from_u32(code)?);
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            c if (c as u32) < 0x20 => return None,
+            c => out.push(c),
+        }
+    }
+    None
 }
 
 /// What a login POST's final page means.
@@ -662,9 +1432,14 @@ mod tests {
             vec![("_token".to_string(), "tok123".to_string())]
         );
         assert_eq!(
-            form.captcha_image_url.as_deref(),
-            Some("https://mitaoe.mastersofterp.in/captcha/refresh")
+            form.captcha_image,
+            Some(CaptchaImageSource::Url(
+                "https://mitaoe.mastersofterp.in/captcha/refresh".to_string()
+            ))
         );
+        assert_eq!(form.event_target, None);
+        assert_eq!(form.rsa, None);
+        assert!(!form.captcha_uppercase);
         let shown = format!("{form:?}");
         assert!(!shown.contains("tok123"), "{shown}");
         assert!(!shown.contains("enc/auth"), "{shown}");
@@ -759,5 +1534,521 @@ mod tests {
             classify_login_response(503, "", PAGE, &origin),
             LoginOutcome::Rejected(ErpError::ErpServerError(_))
         ));
+    }
+
+    /// 1×1 transparent PNG, base64 (67 bytes decoded).
+    const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==";
+    /// Invented 256-byte modulus, standard base64 (344 chars).
+    const INVENTED_MOD_B64: &str = "wwswVXqfxOkOM1h9osfsETZbgKXK7xQ5XoOozfIXPGGGq9D1Gj9kia7T+B1CZ4yx1vsgRWqPtNn+I0htkrfcASZLcJW63wQpTnOYveIHLFF2m8DlCi9UeZ7D6A0yV3yhxusQNVp/pMnuEzhdgqfM8RY7YIWqz/QZPmOIrdL3HEFmi7DV+h9EaY6z2P0iR2yRttsAJUpvlLneAyhNcpe84QYrUHWav+QJLlN4ncLnDDFWe6DF6g80WX6jyO0SN1yBpsvwFTpfhKnO8xg9Yoes0fYbQGWKr9T5HkNojbLX/CFGa5C12v8kSW6TuN0CJ0xxlrvgBSpPdJm+4wgtUnecjw==";
+    const INVENTED_NONCE: &str = "0123456789ABCDEF0123456789ABCDEF";
+
+    /// Sanitized real-structure page (captured 23 Dec 2026):
+    /// WebForms Form1, inline data-URI captcha, Sign In
+    /// postback anchor, forgot modal with its own captcha
+    /// image and Reset/Cancel submits, RSA globals. Every
+    /// value is invented.
+    fn real_structure_page() -> String {
+        format!(
+            r#"<!DOCTYPE html><html><body>
+            <form id="Form1" method="post" action="/enc-invented-123/default.aspx">
+              <input type="hidden" name="__EVENTTARGET" value="">
+              <input type="hidden" name="__EVENTARGUMENT" value="">
+              <input type="hidden" name="__VIEWSTATE" value="invented-viewstate">
+              <input type="hidden" name="hdnusername" value="">
+              <input type="hidden" name="hdnpassword" value="">
+              <input type="hidden" name="hdnSystemCaptcha" value="1">
+              <input type="text" name="txt_username" id="txt_username">
+              <input type="password" name="txt_password" id="txt_password">
+              <img id="imgCaptcha" alt="captcha image" src="data:image/png;base64,{TINY_PNG_B64}">
+              <input type="text" name="txtcaptcha" id="txtcaptcha" maxlength="4"
+                     onkeyup="this.value=this.value.toUpperCase()">
+              <label><input type="checkbox" name="chkRemember"> Remember Me</label>
+              <a id="btnLogin" href="javascript:__doPostBack('btnLogin','')"
+                 onclick="encryptData();">Sign In</a>
+              <div id="forgotModal">
+                <img id="imgForgotCaptcha" src="CaptchaImage.axd?guid=invented" alt="Captcha">
+                <input type="submit" name="btn_Reset" value="Reset">
+                <input type="submit" name="btnCancel" value="Cancel">
+              </div>
+              <script>window.RSA_MOD_B64='{INVENTED_MOD_B64}';window.RSA_EXP_B64='AQAB';window.RSA_NONCE='{INVENTED_NONCE}';</script>
+            </form>
+            </body></html>"#
+        )
+    }
+
+    #[test]
+    fn real_structure_inline_captcha_postback_and_rsa() {
+        let page = "https://mitaoe.mastersofterp.in/enc-invented-123/default.aspx";
+        let form = discover_login_form(&real_structure_page(), page, &Origin::erp())
+            .expect("real-structure form discovers");
+        assert_eq!(form.action, page);
+        assert_eq!(form.identifier_field, "txt_username");
+        assert_eq!(form.password_field, "txt_password");
+        assert_eq!(form.captcha_field.as_deref(), Some("txtcaptcha"));
+        assert!(form.captcha_uppercase, "onkeyup uppercase handler captured");
+        assert_eq!(form.remember_field.as_deref(), Some("chkRemember"));
+        // Sign In is the postback anchor; the modal's
+        // Reset/Cancel submits are never the login action.
+        assert_eq!(form.submit_field, None);
+        assert_eq!(form.event_target.as_deref(), Some("btnLogin"));
+        // Inline captcha decoded, not the modal's axd image.
+        match &form.captcha_image {
+            Some(CaptchaImageSource::Inline {
+                bytes,
+                content_type,
+            }) => {
+                assert_eq!(*content_type, "image/png");
+                assert_eq!(bytes.len(), 67);
+                assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+            }
+            other => panic!("expected inline captcha, got {other:?}"),
+        }
+        // Hidden fields verbatim, hdnSystemCaptcha included.
+        assert!(
+            form.hidden_fields
+                .contains(&("hdnSystemCaptcha".to_string(), "1".to_string()))
+        );
+        assert!(
+            form.hidden_fields
+                .contains(&("__EVENTTARGET".to_string(), String::new()))
+        );
+        // RSA globals extracted exactly.
+        let rsa = form.rsa.as_ref().expect("rsa params");
+        assert_eq!(rsa.modulus_b64, INVENTED_MOD_B64);
+        assert_eq!(rsa.exponent_b64, "AQAB");
+        assert_eq!(rsa.nonce, INVENTED_NONCE);
+        assert_eq!(rsa.username_ciphertext_field, "hdnusername");
+        assert_eq!(rsa.password_ciphertext_field, "hdnpassword");
+        // Nothing secret in Debug: no key, nonce, tokens, image.
+        let shown = format!("{form:?}");
+        for secret in [
+            INVENTED_MOD_B64,
+            INVENTED_NONCE,
+            "invented-viewstate",
+            TINY_PNG_B64,
+            "enc-invented-123",
+        ] {
+            assert!(!shown.contains(secret), "{secret} leaked in {shown}");
+        }
+    }
+
+    #[test]
+    fn modal_captcha_never_wins_and_invalid_inline_never_falls_back() {
+        // Modal image first in the DOM, carrying its own
+        // captcha id (`imgForgotCaptcha`, as in the captured
+        // fixture): the exact-id login captcha still wins and
+        // the pair is not ambiguous.
+        let html = format!(
+            r#"<form method="post" action="/login">
+              <img id="imgForgotCaptcha" src="CaptchaImage.axd?guid=invented" alt="Captcha">
+              <input name="txt_username"><input type="password" name="txt_password">
+              <img id="imgCaptcha" alt="captcha image" src="data:image/png;base64,{TINY_PNG_B64}">
+              <input name="txtcaptcha">
+            </form>"#
+        );
+        let form = discover_login_form(&html, PAGE, &Origin::erp()).expect("form");
+        assert!(matches!(
+            form.captcha_image,
+            Some(CaptchaImageSource::Inline { .. })
+        ));
+        // An invalid inline captcha is drift, not a silent
+        // switch to the modal's captcha.
+        let broken = html.replace("image/png", "image/svg+xml");
+        assert!(discover_login_form(&broken, PAGE, &Origin::erp()).is_err());
+    }
+
+    #[test]
+    fn inline_captcha_validation_is_strict() {
+        let page_with_src = |src: &str| {
+            format!(
+                r#"<form method="post" action="/login">
+                  <input name="u"><input type="password" name="p">
+                  <img id="imgCaptcha" alt="captcha image" src="{src}">
+                  <input name="txtcaptcha">
+                </form>"#
+            )
+        };
+        // Accepted raster types with matching magic.
+        for (src, content_type) in [
+            (
+                "data:image/jpeg;base64,/9j/4EpGSUYAAAAAAAAAAAAAAP/Z".to_string(),
+                "image/jpeg",
+            ),
+            (
+                "data:image/gif;base64,R0lGODlhAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(),
+                "image/gif",
+            ),
+            (
+                "data:image/webp;base64,UklGRhAAAABXRUJQAAAAAAAAAAA=".to_string(),
+                "image/webp",
+            ),
+        ] {
+            let form = discover_login_form(&page_with_src(&src), PAGE, &Origin::erp())
+                .expect("valid inline captcha");
+            assert!(matches!(
+                &form.captcha_image,
+                Some(CaptchaImageSource::Inline { content_type: found, .. })
+                    if *found == content_type
+            ));
+        }
+        // Refused: SVG, percent-encoded, extra parameter,
+        // bad base64, mime/magic mismatch, off-pin URL.
+        for src in [
+            "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=".to_string(),
+            format!("data:image/png,{TINY_PNG_B64}"),
+            format!("data:image/png;charset=utf-8;base64,{TINY_PNG_B64}"),
+            "data:image/png;base64,not!base64!".to_string(),
+            "data:image/png;base64,/9j/4EpGSUYAAAAAAAAAAAAAAP/Z".to_string(),
+            "https://evil.example/captcha.png".to_string(),
+        ] {
+            assert!(
+                discover_login_form(&page_with_src(&src), PAGE, &Origin::erp()).is_err(),
+                "{src} must be refused"
+            );
+        }
+        // Oversized payload refused before decoding past the cap.
+        let oversized = format!(
+            "data:image/png;base64,{}",
+            "A".repeat(MAX_CAPTCHA_IMAGE_BYTES / 3 * 4 + 8)
+        );
+        assert!(discover_login_form(&page_with_src(&oversized), PAGE, &Origin::erp()).is_err());
+    }
+
+    #[test]
+    fn exactly_one_captcha_candidate() {
+        // Fixture shape: exact login id plus the forgot
+        // modal's captcha id. The exact id wins; the modal
+        // image does not make the page ambiguous. The exact
+        // match is case-insensitive.
+        for login_id in ["imgCaptcha", "IMGCAPTCHA", "ImgCaptcha"] {
+            let fixture_shape = format!(
+                r#"<form method="post" action="/login">
+                  <input name="u"><input type="password" name="p">
+                  <img id="{login_id}" src="data:image/png;base64,{TINY_PNG_B64}" alt="Captcha">
+                  <input name="txtcaptcha">
+                  <div id="forgotPasswordModal">
+                    <img id="imgForgotCaptcha" src="CaptchaImage.axd?guid=invented" alt="Captcha">
+                    <input name="txt_captcha">
+                  </div>
+                </form>"#
+            );
+            let form = discover_login_form(&fixture_shape, PAGE, &Origin::erp())
+                .expect("exact imgCaptcha wins over imgForgotCaptcha");
+            assert!(
+                matches!(form.captcha_image, Some(CaptchaImageSource::Inline { .. })),
+                "{login_id}: inline login captcha selected, not the modal axd image"
+            );
+        }
+        // Exact id also outranks any other captcha-id image.
+        let exact_plus_other = format!(
+            r#"<form method="post" action="/login">
+              <input name="u"><input type="password" name="p">
+              <img id="imgCaptcha2" src="CaptchaImage.axd?a=2">
+              <img id="imgCaptcha" src="data:image/png;base64,{TINY_PNG_B64}">
+              <input name="txtcaptcha">
+            </form>"#
+        );
+        let form = discover_login_form(&exact_plus_other, PAGE, &Origin::erp())
+            .expect("exact imgCaptcha wins over imgCaptcha2");
+        assert!(matches!(
+            form.captcha_image,
+            Some(CaptchaImageSource::Inline { .. })
+        ));
+        // No exact id and two captcha-id candidates:
+        // ambiguous, still drift.
+        let two_ids_no_exact = format!(
+            r#"<form method="post" action="/login">
+              <input name="u"><input type="password" name="p">
+              <img id="imgForgotCaptcha" src="CaptchaImage.axd?a=1">
+              <img id="imgCaptcha2" src="data:image/png;base64,{TINY_PNG_B64}">
+              <input name="txtcaptcha">
+            </form>"#
+        );
+        assert!(discover_login_form(&two_ids_no_exact, PAGE, &Origin::erp()).is_err());
+        // Two exact-id images: ambiguous within the winning
+        // tier, still drift.
+        let two_exact = format!(
+            r#"<form method="post" action="/login">
+              <input name="u"><input type="password" name="p">
+              <img id="imgCaptcha" src="data:image/png;base64,{TINY_PNG_B64}">
+              <img id="IMGCAPTCHA" src="CaptchaImage.axd?a=2">
+              <input name="txtcaptcha">
+            </form>"#
+        );
+        assert!(discover_login_form(&two_exact, PAGE, &Origin::erp()).is_err());
+        // No id match and two captcha-hinted images:
+        // ambiguous, still drift.
+        let two_hinted = r#"<form method="post" action="/login">
+              <input name="u"><input type="password" name="p">
+              <img src="CaptchaImage.axd?a=1">
+              <img src="CaptchaImage.axd?a=2">
+              <input name="txtcaptcha">
+            </form>"#;
+        assert!(discover_login_form(two_hinted, PAGE, &Origin::erp()).is_err());
+    }
+
+    #[test]
+    fn submit_selection_never_sends_modal_buttons() {
+        let page_with = |inner: &str| {
+            format!(
+                r#"<form method="post" action="/login">
+                  <input name="u"><input type="password" name="p">{inner}
+                </form>"#
+            )
+        };
+        // Only Reset/Cancel submits, no anchor: no submit pair.
+        let form = discover_login_form(
+            &page_with(
+                r#"<input type="submit" name="btn_Reset" value="Reset">
+                   <input type="submit" name="btnCancel" value="Cancel">"#,
+            ),
+            PAGE,
+            &Origin::erp(),
+        )
+        .expect("form");
+        assert_eq!(form.submit_field, None);
+        assert_eq!(form.event_target, None);
+        // A login-hinted submit outranks the anchor.
+        let form = discover_login_form(
+            &page_with(
+                r#"<input type="hidden" name="__EVENTTARGET" value="">
+                   <input type="submit" name="btnLogin" value="Login">
+                   <a href="javascript:__doPostBack('btnOther','')">Sign In</a>"#,
+            ),
+            PAGE,
+            &Origin::erp(),
+        )
+        .expect("form");
+        assert_eq!(
+            form.submit_field,
+            Some(("btnLogin".to_string(), "Login".to_string()))
+        );
+        assert_eq!(form.event_target, None);
+        // An unhinted submit loses to the sign-in anchor.
+        let form = discover_login_form(
+            &page_with(
+                r#"<input type="hidden" name="__EVENTTARGET" value="">
+                   <input type="submit" name="btnSearch" value="Search">
+                   <a href="javascript:__doPostBack('btnLogin','')">Sign In</a>"#,
+            ),
+            PAGE,
+            &Origin::erp(),
+        )
+        .expect("form");
+        assert_eq!(form.submit_field, None);
+        assert_eq!(form.event_target.as_deref(), Some("btnLogin"));
+        // A forgot-password postback anchor is not sign-in.
+        let form = discover_login_form(
+            &page_with(
+                r#"<input type="hidden" name="__EVENTTARGET" value="">
+                   <a href="javascript:__doPostBack('btnForgot','')">Forgot Password</a>
+                   <input type="submit" name="btnGo" value="Go">"#,
+            ),
+            PAGE,
+            &Origin::erp(),
+        )
+        .expect("form");
+        assert_eq!(form.event_target, None);
+        assert_eq!(
+            form.submit_field,
+            Some(("btnGo".to_string(), "Go".to_string()))
+        );
+        // No __EVENTTARGET field: never invented; the plain
+        // submit fallback applies.
+        let form = discover_login_form(
+            &page_with(
+                r#"<a href="javascript:__doPostBack('btnLogin','')">Sign In</a>
+                   <input type="submit" name="btnGo" value="Go">"#,
+            ),
+            PAGE,
+            &Origin::erp(),
+        )
+        .expect("form");
+        assert_eq!(form.event_target, None);
+        assert_eq!(
+            form.submit_field,
+            Some(("btnGo".to_string(), "Go".to_string()))
+        );
+        // Duplicate __EVENTTARGET with a sign-in anchor: drift.
+        let duplicate = page_with(
+            r#"<input type="hidden" name="__EVENTTARGET" value="">
+               <input type="hidden" name="__EVENTTARGET" value="">
+               <a href="javascript:__doPostBack('btnLogin','')">Sign In</a>"#,
+        );
+        assert!(discover_login_form(&duplicate, PAGE, &Origin::erp()).is_err());
+        // Two distinct sign-in targets: drift. Same target
+        // repeated: one target.
+        let ambiguous = page_with(
+            r#"<input type="hidden" name="__EVENTTARGET" value="">
+               <a href="javascript:__doPostBack('btnLogin','')">Sign In</a>
+               <a href="javascript:__doPostBack('btnLoginMobile','')">Login</a>"#,
+        );
+        assert!(discover_login_form(&ambiguous, PAGE, &Origin::erp()).is_err());
+        let repeated = page_with(
+            r#"<input type="hidden" name="__EVENTTARGET" value="">
+               <a href="javascript:__doPostBack('btnLogin','')">Sign In</a>
+               <a href="javascript:__doPostBack(&quot;btnLogin&quot;,&quot;&quot;)">Login</a>"#,
+        );
+        let form = discover_login_form(&repeated, PAGE, &Origin::erp()).expect("form");
+        assert_eq!(form.event_target.as_deref(), Some("btnLogin"));
+        // Non-empty event argument is not modelled.
+        let with_argument = page_with(
+            r#"<input type="hidden" name="__EVENTTARGET" value="">
+               <a href="javascript:__doPostBack('btnLogin','extra')">Sign In</a>"#,
+        );
+        let form = discover_login_form(&with_argument, PAGE, &Origin::erp()).expect("form");
+        assert_eq!(form.event_target, None);
+    }
+
+    #[test]
+    fn rsa_globals_must_match_captured_shape_exactly() {
+        let good = real_structure_page();
+        // Lowercase nonce, short modulus, partial set,
+        // duplicated assignment, missing carrier: all drift.
+        for broken in [
+            good.replace(INVENTED_NONCE, "0123456789abcdef0123456789abcdef"),
+            good.replace(INVENTED_MOD_B64, "AQAB"),
+            good.replace(&format!("window.RSA_NONCE='{INVENTED_NONCE}';"), ""),
+            format!("{good}<script>window.RSA_NONCE='{INVENTED_NONCE}';</script>"),
+            good.replace(r#"name="hdnpassword""#, r#"name="hdnpassword2""#),
+            good.replace("window.RSA_EXP_B64='AQAB'", "window.RSA_EXP_B64 = 'AQAB'"),
+        ] {
+            assert!(
+                discover_login_form(&broken, PAGE, &Origin::erp()).is_err(),
+                "broken RSA shape must be drift"
+            );
+        }
+        // No RSA names at all: plain form, no RSA params.
+        let plain = r#"<form method="post" action="/login">
+            <input name="u"><input type="password" name="p"></form>"#;
+        let form = discover_login_form(plain, PAGE, &Origin::erp()).expect("form");
+        assert_eq!(form.rsa, None);
+    }
+
+    #[test]
+    fn rsa_carriers_without_complete_globals_are_drift_never_plaintext() {
+        let page_with = |hidden: &str, script: &str| {
+            format!(
+                r#"<form method="post" action="/login">{hidden}
+                  <input name="txt_username">
+                  <input type="password" name="txt_password">
+                  <input type="submit" name="btnLogin" value="Login">
+                  {script}
+                </form>"#
+            )
+        };
+        let both_carriers = r#"<input type="hidden" name="hdnusername" value="">
+            <input type="hidden" name="hdnpassword" value="">"#;
+        let assert_drift = |html: &str, case: &str| {
+            assert!(
+                matches!(
+                    discover_login_form(html, PAGE, &Origin::erp()),
+                    Err(ErpError::UnrecognisedLayout { .. })
+                ),
+                "{case}: carriers without complete RSA globals must be drift, \
+                 never a plaintext (rsa: None) form"
+            );
+        };
+
+        // No globals at all: both carriers, either carrier
+        // alone, and a duplicated carrier are all drift. A
+        // single carrier still proves the RSA scheme was
+        // meant to carry that credential.
+        for (hidden, case) in [
+            (both_carriers, "both carriers, no globals"),
+            (
+                r#"<input type="hidden" name="hdnusername" value="">"#,
+                "hdnusername only, no globals",
+            ),
+            (
+                r#"<input type="hidden" name="hdnpassword" value="">"#,
+                "hdnpassword only, no globals",
+            ),
+            (
+                r#"<input type="hidden" name="hdnpassword" value="">
+                   <input type="hidden" name="hdnpassword" value="">"#,
+                "duplicated hdnpassword, no globals",
+            ),
+        ] {
+            assert_drift(&page_with(hidden, ""), case);
+        }
+
+        // Partial globals with both carriers: every proper
+        // subset of the three assignments is drift.
+        for script in [
+            format!("<script>window.RSA_MOD_B64='{INVENTED_MOD_B64}';</script>"),
+            "<script>window.RSA_EXP_B64='AQAB';</script>".to_string(),
+            format!("<script>window.RSA_NONCE='{INVENTED_NONCE}';</script>"),
+            format!(
+                "<script>window.RSA_MOD_B64='{INVENTED_MOD_B64}';\
+                 window.RSA_EXP_B64='AQAB';</script>"
+            ),
+            format!(
+                "<script>window.RSA_MOD_B64='{INVENTED_MOD_B64}';\
+                 window.RSA_NONCE='{INVENTED_NONCE}';</script>"
+            ),
+            format!(
+                "<script>window.RSA_EXP_B64='AQAB';\
+                 window.RSA_NONCE='{INVENTED_NONCE}';</script>"
+            ),
+        ] {
+            assert_drift(&page_with(both_carriers, &script), "partial RSA globals");
+        }
+
+        // The real-structure page with its RSA script stripped
+        // (carriers, captcha and postback anchor intact) is
+        // the downgrade this guards: drift, not plaintext.
+        let stripped = real_structure_page().replace(
+            &format!(
+                "<script>window.RSA_MOD_B64='{INVENTED_MOD_B64}';\
+                 window.RSA_EXP_B64='AQAB';\
+                 window.RSA_NONCE='{INVENTED_NONCE}';</script>"
+            ),
+            "",
+        );
+        assert!(
+            !stripped.contains("RSA_"),
+            "script strip must actually remove the globals"
+        );
+        assert_drift(&stripped, "real structure, RSA script stripped");
+
+        // Generic form: neither carriers nor globals (an
+        // unrelated hidden token does not count) stays a plain
+        // form with `rsa: None`.
+        let generic = page_with(r#"<input type="hidden" name="_token" value="tok123">"#, "");
+        let form = discover_login_form(&generic, PAGE, &Origin::erp()).expect("generic form");
+        assert_eq!(form.rsa, None);
+        assert_eq!(
+            form.hidden_fields,
+            vec![("_token".to_string(), "tok123".to_string())]
+        );
+    }
+
+    #[test]
+    fn captcha_refresh_response_parses_strictly() {
+        let ok = format!(r#"{{"d":"data:image/png;base64,{TINY_PNG_B64}"}}"#);
+        assert!(matches!(
+            parse_captcha_refresh_response(ok.as_bytes()),
+            Ok(CaptchaImageSource::Inline {
+                content_type: "image/png",
+                ..
+            })
+        ));
+        // JSON-escaped slashes in the payload decode first.
+        let escaped = ok.replace('/', "\\/");
+        assert!(parse_captcha_refresh_response(escaped.as_bytes()).is_ok());
+        for broken in [
+            format!(r#"{{"d":"data:image/png;base64,{TINY_PNG_B64}","x":1}}"#),
+            r#"{"d":"https://mitaoe.mastersofterp.in/captcha.png"}"#.to_string(),
+            r#"{"d":"data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="}"#.to_string(),
+            r#"{"d":123}"#.to_string(),
+            r#"{"e":"data:image/png;base64,AAAA"}"#.to_string(),
+            "not json".to_string(),
+        ] {
+            assert!(
+                parse_captcha_refresh_response(broken.as_bytes()).is_err(),
+                "{broken} must be refused"
+            );
+        }
     }
 }

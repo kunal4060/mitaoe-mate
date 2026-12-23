@@ -10,7 +10,7 @@ dependencies:
   - //design
 
 dependencies@android:
-  # Already the app's: the back callback (web history first) and the file chooser.
+  # Already the app's: the back callback (web history first).
   - androidx.activity:activity-compose:1.13.0
   # The origin-restricted JS bridge (WebViewCompat.addWebMessageListener); the plain
   # addJavascriptInterface object reaches every frame of every origin.

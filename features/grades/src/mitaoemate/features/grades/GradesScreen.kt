@@ -21,10 +21,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import com.composables.icons.lucide.GraduationCap
 import com.composables.icons.lucide.Lucide
 import mitaoemate.observability.StateRegistry
+import mitaoemate.ui.AppTheme
 import mitaoemate.ui.EmptyView
 import mitaoemate.ui.LocalContentPadding
 import mitaoemate.ui.ScrollToTopOnReselect
@@ -32,6 +34,7 @@ import mitaoemate.ui.SectionCard
 import mitaoemate.ui.Space
 import mitaoemate.ui.UpdatedFooter
 import mitaoemate.ui.nums
+import mitaoemate.ui.occurrenceKeys
 
 /**
  * Results, the bridge record rendered as printed (`ErpResults`
@@ -95,6 +98,8 @@ internal fun GradesScreen(data: GradesRecord, isDemo: Boolean) {
                         // Printed order is all the record guarantees;
                         // no semester number is inferred from position.
                         subtitle = "As printed by ERP, in printed order",
+                        // Vitap card radius (DESIGN-AUDIT 2.4/4.1): 28dp.
+                        shape = AppTheme.shapes.extraLargeIncreased,
                     ) {
                         val titles = summaryTitles(data.summaries)
                         data.summaries.forEachIndexed { i, summary ->
@@ -114,17 +119,15 @@ internal fun GradesScreen(data: GradesRecord, isDemo: Boolean) {
                     Text(
                         "Courses",
                         Modifier.padding(start = Space.xs, top = Space.xs).animateItem(),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleMediumEmphasized,
                     )
                 }
-                // Occurrence-suffixed keys: one course code can be
-                // listed twice, and duplicate LazyColumn keys crash.
-                val seen = mutableMapOf<String, Int>()
-                val keys = data.courses.map { course ->
-                    val occurrence = seen[course.courseCode] ?: 0
-                    seen[course.courseCode] = occurrence + 1
-                    if (occurrence == 0) course.courseCode else "${course.courseCode}#$occurrence"
-                }
+                // Occurrence keys: one course code can be listed
+                // twice, and duplicate LazyColumn keys crash. The
+                // shared helper suffixes the first occurrence too,
+                // so a code literally ending in #1 cannot forge a
+                // repeat's key (A, A, A#1).
+                val keys = data.courses.occurrenceKeys { it.courseCode }
                 itemsIndexed(data.courses, key = { i, _ -> "grades.course.${keys[i]}" }) { _, course ->
                     CourseCard(course, Modifier.animateItem())
                 }
@@ -154,12 +157,17 @@ internal fun GradesScreen(data: GradesRecord, isDemo: Boolean) {
 @Composable
 private fun HeadlineCard(data: GradesRecord, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
-    SectionCard(modifier.fillMaxWidth().testTag("grades.headline")) {
+    // CGPA hero radius (DESIGN-AUDIT 4.4): extraLarge 24dp.
+    SectionCard(
+        modifier.fillMaxWidth().testTag("grades.headline"),
+        shape = AppTheme.shapes.extraLarge,
+    ) {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
                 Text(
                     data.headlineTerm() ?: "Results",
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -175,11 +183,12 @@ private fun HeadlineCard(data: GradesRecord, modifier: Modifier = Modifier) {
                 )
             }
             data.cgpa?.takeIf { it.isFinite() }?.let { cgpa ->
+                Spacer(Modifier.width(Space.md))
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
                         cgpa.gpaLabel(),
                         Modifier.testTag("grades.cgpa"),
-                        style = MaterialTheme.typography.headlineMedium.nums(),
+                        style = MaterialTheme.typography.headlineMediumEmphasized.nums(),
                     )
                     Text(
                         "CGPA",
@@ -221,7 +230,7 @@ private fun SummaryRow(summary: GradesSummaryRecord, title: String, index: Int) 
             Column(Modifier.weight(1f)) {
                 Text(
                     title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleSmallEmphasized,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -251,7 +260,7 @@ private fun SummaryRow(summary: GradesSummaryRecord, title: String, index: Int) 
                     figures.forEach { (label, value) ->
                         Text(
                             "$label ${value.gpaLabel()}",
-                            style = MaterialTheme.typography.titleSmall.nums(),
+                            style = MaterialTheme.typography.titleSmallEmphasized.nums(),
                         )
                     }
                 }
@@ -278,12 +287,16 @@ private fun CourseCard(course: GradesCourseRecord, modifier: Modifier = Modifier
     val scheme = MaterialTheme.colorScheme
     val name = course.courseName?.takeIf { it.isNotBlank() }
         ?: course.courseCode.ifBlank { "Course" }
-    SectionCard(modifier.fillMaxWidth().testTag("grades.course.${course.courseCode}")) {
+    SectionCard(
+        modifier.fillMaxWidth().testTag("grades.course.${course.courseCode}"),
+        shape = AppTheme.shapes.extraLargeIncreased,
+    ) {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
                 Text(
                     name,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -319,7 +332,7 @@ private fun CourseCard(course: GradesCourseRecord, modifier: Modifier = Modifier
                 Text(
                     grade,
                     Modifier.testTag("grades.course.${course.courseCode}.grade"),
-                    style = MaterialTheme.typography.headlineSmall.nums(),
+                    style = MaterialTheme.typography.headlineSmallEmphasized.nums(),
                 )
             }
         }

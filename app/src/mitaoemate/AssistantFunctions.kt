@@ -31,7 +31,9 @@ import mitaoemate.ui.rememberHaptics
  * exams, marks, grades and academic calendar the app has saved, read only and
  * never from the network, as JSON built by Rust (`rust/mmate-core/src/assistant.rs`). Dates are
  * YYYY-MM-DD and times HH:MM (24-hour), India time (IST). Off until the student turns on
- * Settings → Assistant. The compiler generates `MitaoemateFunctions` (the service in the manifest)
+ * Settings → Assistant. On the demo account (or its preview) every function instead returns
+ * `{"demo":true,"data":null,"note":...}`: the bundle's fictional figures are never relayed as
+ * the student's real ones. The compiler generates `MitaoemateFunctions` (the service in the manifest)
  * and `assets/mitaoemate_functions.xml`. Flows `assistant.*`.
  */
 @RequiresApi(36)

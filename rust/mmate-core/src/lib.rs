@@ -127,7 +127,7 @@ use mmate_domain::policy::source_plan::SecondaryPolicy;
 use page_client::inputs::{Password, Username};
 use page_client::spec::{self, PageSpec, Query};
 use page_client::sync::RwLock;
-use page_client::types::{PersistedErpSession, SemesterData};
+use page_client::types::{PersistedErpSession, SemesterData, SemesterInfo};
 use page_client::{ErpError, PageClient};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -178,6 +178,30 @@ pub(crate) fn plain_semester_id(name: &str) -> bool {
         && !name
             .chars()
             .any(|ch| ch.is_control() || matches!(ch, '/' | '\\'))
+}
+
+/// The semester-list id of a discovered current term: both ERP
+/// labels escaped into one plain segment ([`plain_semester_id`]),
+/// so a rollover to the same semester label in a new session is a
+/// new id, never the old term's cache folder. Labels near the
+/// [`erp_proto::term::TermKey`] length cap escape past 128 bytes;
+/// those keep a readable prefix plus a hash of the whole pair, so
+/// the id stays plain and distinct instead of failing the pick.
+fn term_semester_id(term: &erp_proto::term::TermKey) -> String {
+    let id = format!(
+        "{}-{}",
+        erp_proto::term::escape_cache_segment(term.session()),
+        erp_proto::term::escape_cache_segment(term.semester())
+    );
+    if plain_semester_id(&id) {
+        return id;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    term.session().hash(&mut hasher);
+    term.semester().hash(&mut hasher);
+    let prefix: String = id.chars().take(96).collect();
+    format!("{prefix}-{:016x}", hasher.finish())
 }
 /// The signed-in student's own files, forgotten (with every cached page) on sign-out and when
 /// another account signs in over the saved one.
@@ -937,14 +961,125 @@ impl Core {
         .flatten()
     }
 
-    /// Fetches the semester list from ERP (newest first) and caches it.
+    /// Fetches the semester list and caches it.
+    ///
+    /// A real account never goes through the legacy page client here:
+    /// its origin is not MasterSoft's, so the picker dead-ended after
+    /// a real sign-in. MasterSoft names no semester list to pick
+    /// from — only the student's current term, on the pages
+    /// [`Core::discover_current_term`] reads — so the list is that
+    /// one term, picked: the gate the shell waits on is "ERP has
+    /// named the current term", not a choice the student makes.
+    /// Discovery runs on every refresh (a term rollover is picked up
+    /// here); labels absent everywhere falls back to the stored
+    /// term, and an auth failure propagates (manual sign-in, never
+    /// a credential replay) — unless the frozen Backup backup is
+    /// linked and active, whose semester list then answers instead,
+    /// as it does for every other page it supports. The demo bundle
+    /// keeps its own list.
     pub async fn fetch_semesters(&self, flow: String) -> Result<Semesters, CoreError> {
         traced("fetch_semesters", &flow, async {
-            let list: SemesterData = self.page(&spec::SEMESTERS, None, &[]).await?;
-            if list.semesters.is_empty() {
-                return Err(ErpError::ParseError("ERP lists no semesters".into()).into());
+            if self.is_demo() || self.is_demo_preview() {
+                let list: SemesterData = self.page(&spec::SEMESTERS, None, &[]).await?;
+                if list.semesters.is_empty() {
+                    return Err(ErpError::ParseError("ERP lists no semesters".into()).into());
+                }
+                self.write(SEMESTERS, &list);
+                info!(semesters = list.semesters.len(), "semesters");
+                return Ok(self.semesters(list));
             }
+            if self.student().is_none() {
+                return Err(CoreError::NotSignedIn);
+            }
+            self.require_scope(&page_scope(spec::SEMESTERS.name))?;
+            // `current` first: a Locked→In restore (Keystore opened
+            // on this try) bumps the account epoch, so capturing it
+            // before the restore made the post-discovery epoch check
+            // refuse the first fetch after every unlock.
+            let slot = self.current()?;
+            let epoch = self
+                .erp_gate_epoch(erp_bridge::cache_io::CacheNamespace::Real)
+                .map_err(|_| CoreError::NotSignedIn)?;
+            let now = u64::try_from(self.shared.unix_now()).unwrap_or(0);
+            // The session write lock is let go before any Backup
+            // fallback: that path takes the slot itself.
+            let discovered = {
+                let mut session = slot.write().await;
+                if demo::is(&session.account) {
+                    return Err(CoreError::NotSignedIn);
+                }
+                match self.discover_current_term(&mut session, epoch, now).await {
+                    Ok(Some(term)) => Ok(Some(term)),
+                    Ok(None) => Ok(self.erp_current_term()),
+                    Err(error) => Err(error),
+                }
+            };
+            let term = match discovered {
+                Ok(Some(term)) => term,
+                Ok(None) | Err(_) => {
+                    // ERP named no term (or its session is dead):
+                    // a linked, active Backup backup answers with
+                    // its merged semester list, pick preserved, so
+                    // an expired ERP session needs no sign-in for
+                    // the picker either. Local-only builds have no
+                    // backup (`backup_only` is `None` there) and
+                    // the discovery outcome stands.
+                    let query = Query {
+                        semester: None,
+                        args: &[],
+                    };
+                    if let Some(list) = self
+                        .backup_only::<SemesterData>(&spec::SEMESTERS, &query, Some(SEMESTERS))
+                        .await?
+                        .filter(|list| !list.semesters.is_empty())
+                    {
+                        if !self.is_current(&slot)
+                            || self
+                                .erp_epoch_still(erp_bridge::cache_io::CacheNamespace::Real, epoch)
+                                .is_err()
+                        {
+                            return Err(CoreError::NotSignedIn);
+                        }
+                        self.write(SEMESTERS, &list);
+                        info!(semesters = list.semesters.len(), "semesters");
+                        return Ok(self.semesters(list));
+                    }
+                    match discovered {
+                        Err(error) => return Err(error),
+                        _ => {
+                            return Err(CoreError::Other {
+                                reason:
+                                    "ERP didn't name your current semester. Try again in a moment."
+                                        .into(),
+                            });
+                        }
+                    }
+                }
+            };
+            // The identity may have moved while ERP answered: filing
+            // this term's list/pick under the next student (or
+            // resurrecting it after sign-out) is the one outcome the
+            // epoch + current checks exist to refuse.
+            if !self.is_current(&slot)
+                || self
+                    .erp_epoch_still(erp_bridge::cache_io::CacheNamespace::Real, epoch)
+                    .is_err()
+            {
+                return Err(CoreError::NotSignedIn);
+            }
+            let id = term_semester_id(&term);
+            let list = SemesterData {
+                semesters: vec![SemesterInfo {
+                    id: id.clone(),
+                    name: format!("{} ({})", term.semester(), term.session()),
+                }],
+                update_time: now,
+            };
             self.write(SEMESTERS, &list);
+            // The one entry is the pick: with no list to choose
+            // from, leaving the pick unset strands the shell on
+            // the picker over a term ERP already named.
+            self.write(SELECTED, &id);
             info!(semesters = list.semesters.len(), "semesters");
             Ok(self.semesters(list))
         })
@@ -1115,11 +1250,11 @@ impl Core {
             // Not installed yet, so the slot is uncontended and the
             // restored session is reachable for the post-activation
             // resume.
-            let session = match &signed {
-                Signed::In { slot, .. } => slot.try_read(),
+            let mut session = match &signed {
+                Signed::In { slot, .. } => slot.try_write(),
                 Signed::Locked { .. } | Signed::Out => None,
             };
-            self.finish_restore_cookies(pending, session.as_deref());
+            self.finish_restore_cookies(pending, session.as_deref_mut());
         }
         Ok(signed)
     }
@@ -1369,7 +1504,7 @@ impl Core {
             Signed::In { slot, .. } => Some(slot.clone()),
             Signed::Locked { .. } | Signed::Out => None,
         };
-        let hold = new_slot.as_ref().and_then(|slot| slot.try_write());
+        let mut hold = new_slot.as_ref().and_then(|slot| slot.try_write());
         let (current, installed_epoch, changed) = {
             let mut signed = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
             let still_locked = matches!(
@@ -1419,7 +1554,7 @@ impl Core {
             // `hold` is the new slot's write lock, taken before it was
             // published: the restored session, for the
             // post-activation resume.
-            self.finish_restore_cookies_if(pending, epoch, hold.as_deref());
+            self.finish_restore_cookies_if(pending, epoch, hold.as_deref_mut());
         }
         drop(hold);
         // Outside the slot's lock: the status reads it.

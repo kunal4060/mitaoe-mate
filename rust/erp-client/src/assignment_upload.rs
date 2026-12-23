@@ -113,6 +113,9 @@ pub enum AssignmentUploadError {
     /// Demo accounts never submit.
     #[error("assignment upload is disabled on the demo account")]
     DemoDisabled,
+    /// Submit is turned off app-wide (`WRITE_SUBMIT_ENABLED`).
+    #[error("submitting is turned off in MITAOE Mate for now; nothing was submitted")]
+    SubmitDisabled,
     /// This session already confirmed (or cancelled): a second
     /// submission from the same preparation is impossible.
     #[error("this assignment upload was already confirmed; prepare it again to submit")]
@@ -1628,6 +1631,10 @@ impl AssignmentUploadSession {
         jar: &mut CookieJar,
         now_unix: u64,
     ) -> Result<AssignmentUploadOutcome, AssignmentUploadError> {
+        // The central switch first, before the preparation is consumed.
+        if !crate::write_submit_allowed() {
+            return Err(AssignmentUploadError::SubmitDisabled);
+        }
         let prepared = self
             .prepared
             .take()

@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ChevronDown
@@ -72,7 +73,7 @@ internal fun MarksCard(
     val chevron by animateFloatAsState(if (expanded) 180f else 0f, motion.defaultSpatialSpec())
     SectionCard(
         modifier.fillMaxWidth()
-            .flashOnChange(total to percent, AppTheme.shapes.large, course.displayBand.tone().base)
+            .flashOnChange(total to percent, AppTheme.shapes.extraLargeIncreased, course.displayBand.tone().base)
             .tappable(onToggle, name, Role.Button, pressedScale = 0.99f)
             .testTag("marks.course.${course.courseCode}")
             .semantics {
@@ -96,12 +97,16 @@ internal fun MarksCard(
                     },
                 ).joinToString(", ")
             },
+        // Vitap course-card radius (DESIGN-AUDIT 4.1): 28dp, not
+        // SectionCard's 16dp default.
+        shape = AppTheme.shapes.extraLargeIncreased,
     ) {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
                 Text(
                     name,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -148,7 +153,7 @@ internal fun MarksCard(
             Icon(
                 Lucide.ChevronDown,
                 null,
-                Modifier.size(16.dp).rotate(chevron),
+                Modifier.size(20.dp).rotate(chevron),
                 tint = scheme.onSurfaceVariant,
             )
         }

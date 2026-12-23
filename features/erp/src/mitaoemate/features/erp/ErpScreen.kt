@@ -401,10 +401,15 @@ internal fun ErpScreen() {
     if (searching) {
         ErpSearch(sidebar, recent, onSelect = { page ->
             searching = false
-            // Search never lists a payment page; this refuses one again if it is ever
-            // picked, with the notice rather than a silent sheet dismissal.
+            // Search never lists a payment or write page; this refuses one again
+            // if it is ever picked, with the notice rather than a silent sheet
+            // dismissal. Payment first: a page that is both keeps its notice.
             if (isBlockedErpPage(page)) {
-                showToast("Payment stopped", ERP_PAYMENT_NOTICE)
+                if (isBlockedErpTitle(page.title) || isPaymentLikeErpMenuUrl(page.url)) {
+                    showToast("Payment stopped", ERP_PAYMENT_NOTICE)
+                } else {
+                    showToast("Submitting is off", ERP_WRITE_NOTICE)
+                }
                 return@ErpSearch
             }
             // Nor a menu item that is not a menu page at all, if one is ever picked.
@@ -421,7 +426,11 @@ internal fun ErpScreen() {
             // segment itself is never logged or stored from here.
             val target = sidebar?.let { resolveErpMenuPage(page, it) } ?: page
             if (isBlockedErpPage(target)) {
-                showToast("Payment stopped", ERP_PAYMENT_NOTICE)
+                if (isBlockedErpTitle(target.title) || isPaymentLikeErpMenuUrl(target.url)) {
+                    showToast("Payment stopped", ERP_PAYMENT_NOTICE)
+                } else {
+                    showToast("Submitting is off", ERP_WRITE_NOTICE)
+                }
                 return@ErpSearch
             }
             scope.launch {

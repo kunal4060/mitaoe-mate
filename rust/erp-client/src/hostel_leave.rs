@@ -613,6 +613,8 @@ pub enum HostelLeaveError {
     SessionExpired,
     #[error("demo mode cannot submit a hostel leave application")]
     DemoDisabled,
+    #[error("submitting is turned off in MITAOE Mate for now; nothing was submitted")]
+    SubmitDisabled,
     #[error("'{name}' is not a field on the served leave form")]
     UnknownInputField { name: String },
     #[error("'{name}' is printed by the ERP and cannot be changed in the app")]
@@ -2303,6 +2305,10 @@ pub async fn submit<T: Transport>(
     permit: ConfirmationPermit,
     now_unix: u64,
 ) -> Result<SubmitOutcome, HostelLeaveError> {
+    // The central switch first, before the permit is consumed.
+    if !crate::write_submit_allowed() {
+        return Err(HostelLeaveError::SubmitDisabled);
+    }
     if flow.mode == HostelLeaveMode::Demo {
         flow.permit_minted.set(false);
         return Err(HostelLeaveError::DemoDisabled);

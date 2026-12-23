@@ -107,6 +107,20 @@ internal sealed interface LoginPhase {
  * returning is precisely to change the account. */
 private enum class LoginFocusTarget { Username, Password, Captcha }
 
+/**
+ * Whether a gateway-success challenge cannot be shown: the form carries
+ * a captcha but its image is missing/undecodable (null). Such a
+ * challenge has already replaced the core's pending challenge, so any
+ * previously shown image and typed answer no longer belong to it and
+ * must never be submitted against it. Callers check this before
+ * adopting the challenge's `hasCaptcha`/`hasRememberMe`: on an
+ * unusable challenge the student stays on (fetch) or returns to
+ * (refresh) the credentials step with the old image and answer
+ * cleared, exactly as for any other gateway failure.
+ */
+internal fun isUnusableCaptchaChallenge(challenge: CaptchaChallengeUi): Boolean =
+    challenge.hasCaptcha && challenge.image == null
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun LoginScreen(
@@ -204,7 +218,8 @@ fun LoginScreen(
     }
 
     // Back to the credentials step (a failed submit consumed the
-    // pending challenge, or the student wants to change the username):
+    // pending challenge, a refreshed challenge arrived unusable, or
+    // the student wants to change the username):
     // the shown image and typed answer are dead, the password field is
     // already empty (the core held the only copy), and the username
     // stays so only the password is re-typed for a fresh fetch. The
@@ -255,17 +270,19 @@ fun LoginScreen(
                 when (result) {
                     is LoginFetchResult.Challenge -> {
                         val challenge = result.challenge
-                        hasCaptcha = challenge.hasCaptcha
-                        hasRememberMe = challenge.hasRememberMe
-                        if (challenge.hasCaptcha && challenge.image == null) {
+                        if (isUnusableCaptchaChallenge(challenge)) {
                             // No image to type from: a gateway failure, not
                             // a manual challenge over a placeholder. Stay
                             // on the credentials step; a fresh Continue
-                            // tap fetches a fresh challenge.
+                            // tap fetches a fresh challenge. The unusable
+                            // challenge's hasCaptcha/hasRememberMe are not
+                            // adopted.
                             captchaImage = null
                             captchaState = captchaController.onGatewayFailed()
                             showRealLoginError(LoginFailureKind.Other)
                         } else {
+                            hasCaptcha = challenge.hasCaptcha
+                            hasRememberMe = challenge.hasRememberMe
                             // The core pending session holds the
                             // credentials now; this screen's password
                             // copy is cleared before the captcha step.
@@ -328,8 +345,12 @@ fun LoginScreen(
     // the image for the core's pending challenge. A refresh failure
     // generally leaves the pending challenge live in the core (its
     // form is restored), so the shown image and typed answer stay
-    // usable; only a no-pending-challenge refusal means the shown
-    // image is dead and the student goes back to the credentials step.
+    // usable; a no-pending-challenge refusal means the shown image is
+    // dead and the student goes back to the credentials step. So does
+    // a refresh that succeeds in the gateway but whose new image is
+    // missing/undecodable: the core's pending challenge is the new
+    // one, so keeping the old image/answer would submit them against
+    // a challenge they do not belong to.
     fun refreshRealChallenge() {
         val gateway = loginFlow ?: return
         if (!realLoginEnabled || !awaitingCaptcha || captchaLoading || submitting) return
@@ -342,12 +363,25 @@ fun LoginScreen(
                 when (result) {
                     is LoginFetchResult.Challenge -> {
                         val challenge = result.challenge
-                        hasCaptcha = challenge.hasCaptcha
-                        hasRememberMe = challenge.hasRememberMe
-                        if (challenge.hasCaptcha && challenge.image == null) {
-                            captchaState = captchaController.onCheckAborted()
+                        if (isUnusableCaptchaChallenge(challenge)) {
+                            // Gateway success, unusable image: the new
+                            // challenge is pending in the core, so the
+                            // shown image and typed answer are dead —
+                            // unlike a refresh failure, where the old
+                            // pending form is restored and both stay
+                            // usable (onCheckAborted below). Back to the
+                            // credentials step, which clears the image
+                            // and, via onGatewayFailed, the answer and
+                            // challenge id, and takes submit away with
+                            // the captcha step; the password is re-typed
+                            // for a fresh fetch. The unusable
+                            // challenge's hasCaptcha/hasRememberMe are
+                            // not adopted.
+                            backToCredentials()
                             showRealLoginError(LoginFailureKind.Other)
                         } else {
+                            hasCaptcha = challenge.hasCaptcha
+                            hasRememberMe = challenge.hasRememberMe
                             captchaImage = challenge.image
                             captchaState = captchaController.onChallenge(challenge.challengeId, challenge.outcome)
                             realLoginError = null

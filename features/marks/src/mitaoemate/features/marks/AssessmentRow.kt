@@ -60,7 +60,7 @@ internal fun AssessmentRow(component: MarksComponentRecord, insights: Boolean = 
             Text(
                 title,
                 Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleSmallEmphasized,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )

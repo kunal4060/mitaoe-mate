@@ -381,8 +381,16 @@ class ErpPaymentGuardTest {
     fun erpPagesLoadInTheWebViewWhateverTheMethod() {
         val erp = "https://mitaoe.mastersofterp.in/erp/content"
         assertEquals(ErpNavigation.LoadInWebView, erpNavigation(erp, isMainFrame = true, hasGesture = true, isRedirect = false, method = "GET"))
-        // Login and ERP's own forms POST same-origin; that is not a gateway.
-        assertEquals(ErpNavigation.LoadInWebView, erpNavigation(erp, isMainFrame = true, hasGesture = true, isRedirect = false, method = "POST"))
+        // A form POST to ERP is a submit, stopped while submit is disabled
+        // (ErpWriteGuardTest); the login form's POST still loads.
+        assertEquals(ErpNavigation.BlockWrite, erpNavigation(erp, isMainFrame = true, hasGesture = true, isRedirect = false, method = "POST"))
+        assertEquals(
+            ErpNavigation.LoadInWebView,
+            erpNavigation(
+                "https://mitaoe.mastersofterp.in/erp/login",
+                isMainFrame = true, hasGesture = true, isRedirect = false, method = "POST",
+            ),
+        )
         assertEquals(ErpNavigation.LoadInWebView, erpNavigation(erp, isMainFrame = false, hasGesture = false, isRedirect = true, method = "GET"))
         assertFalse(erpPageStartedBlocked(erp))
     }

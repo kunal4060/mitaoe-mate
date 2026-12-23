@@ -68,6 +68,15 @@ fn secret_names_are_caught_and_plain_ones_kept() {
         "passWord",
         "passport_number",
         "cvv",
+        // Crypto material: bare, underscored and camelCase spellings.
+        "nonce",
+        "nonce_value",
+        "modulus",
+        "rsa_modulus",
+        "rsaModulus",
+        "exponent",
+        "rsa_exponent",
+        "rsa",
         // Percent-encoded spellings of the same names.
         "pass%77ord",
         "api%5fkey",

@@ -1,7 +1,10 @@
 //! Answers for Android's assistant (app functions): the saved timetable, attendance, exams,
 //! marks, grades and academic calendar as JSON, read only and never from the
 //! network. Kotlin's `AssistantFunctions` checks the setting and the arguments and hands the JSON
-//! on; the field names are its schema, described in its KDoc.
+//! on; the field names are its schema, described in its KDoc. The demo
+//! account (and its RAM-only preview) is refused with a labelled payload:
+//! its fictional sample data must never reach the assistant as the
+//! student's real classes, attendance, marks or grades.
 
 use page_client::dates::iso_date;
 use serde_json::{Value, json};
@@ -13,8 +16,24 @@ use mmate_domain::now::AssistantAsk;
 use mmate_domain::now::ClassUp;
 
 impl Core {
-    /// `ask`'s answer as JSON; `null` when nothing is saved for it.
+    /// `ask`'s answer as JSON; `null` when nothing is saved for it. In the
+    /// demo account or its preview every ask gets the labelled refusal
+    /// below instead of the bundle's fictional figures: the assistant
+    /// relays what it is handed as the student's own, with no demo label
+    /// of its own, and an empty answer would read as "no classes / no
+    /// marks" — also false. Checked here, where the signed-in identity
+    /// is known, not in Kotlin, whose account view can still be the
+    /// cold-start placeholder when the assistant service wakes the app.
     pub fn assistant(&self, flow: String, ask: AssistantAsk) -> String {
+        if self.is_demo() || self.is_demo_preview() {
+            return json!({
+                "demo": true,
+                "data": Value::Null,
+                "note": "MITAOE Mate is showing its demo account's fictional sample data, \
+                         not the student's real data. Nothing real is available to relay.",
+            })
+            .to_string();
+        }
         let (today, minute) = self.ist_now();
         let insights = self.settings().calculated_insights;
         let answer = match ask {

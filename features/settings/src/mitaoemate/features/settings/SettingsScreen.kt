@@ -66,7 +66,7 @@ import mitaoemate.ui.Route
 import mitaoemate.ui.SETTINGS
 import mitaoemate.ui.SettingsGroup
 import mitaoemate.ui.autoMirrored
-import mitaoemate.ui.groupKey
+import mitaoemate.ui.keyedGroups
 import mitaoemate.ui.groups
 import mitaoemate.ui.rememberOnResume
 import mitaoemate.ui.shortSemesterName
@@ -158,22 +158,6 @@ fun SettingsScreen() {
         }
     }
 
-}
-
-/**
- * Groups paired with their LazyColumn key. groupKey() alone can repeat if
- * Rust ever emits two sections with the same head and first row, and a
- * duplicate LazyColumn key crashes composition; later duplicates get an
- * occurrence suffix instead.
- */
-private fun List<List<SettingRow>>.keyedGroups(): List<Pair<String, List<SettingRow>>> {
-    val seen = mutableMapOf<String, Int>()
-    return map { group ->
-        val base = group.groupKey()
-        val occurrence = seen.getOrDefault(base, 0)
-        seen[base] = occurrence + 1
-        (if (occurrence == 0) base else "$base#$occurrence") to group
-    }
 }
 
 @Composable

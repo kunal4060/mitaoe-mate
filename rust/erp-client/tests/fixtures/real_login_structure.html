@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<!--
+  SANITIZED STRUCTURE FIXTURE - NOT A REAL ERP PAGE.
+  Reconstructed from the live login-page capture of 23 Dec 2026
+  (field names / form shape only). Every value is dummy: no real
+  enc segment, __VIEWSTATE / __EVENTVALIDATION token, captcha
+  image or text, username, or password appears in this file.
+  See README.md in this directory before using or updating it.
+-->
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <title>Login</title>
+</head>
+<body>
+  <!-- Single ASP.NET form for the whole page, login + forgot-password
+       modal included. The real action is ./<enc>?%2f where <enc> is a
+       per-session encrypted segment; DUMMY_ENC_SEGMENT stands in. -->
+  <form method="post" action="./DUMMY_ENC_SEGMENT?%2f" id="Form1">
+
+    <!-- Hidden fields, in the order recorded in the capture (28 total).
+         Token-bearing values are dummy; the rest are empty / zero,
+         as served on a fresh login page. -->
+    <div class="aspNetHidden">
+      <input type="hidden" name="Script_water_HiddenField" id="Script_water_HiddenField" value="" />
+      <input type="hidden" name="__EVENTTARGET" id="__EVENTTARGET" value="" />
+      <input type="hidden" name="__EVENTARGUMENT" id="__EVENTARGUMENT" value="" />
+      <input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="DUMMY_VIEWSTATE" />
+      <input type="hidden" name="__VIEWSTATEGENERATOR" id="__VIEWSTATEGENERATOR" value="DUMMY_VIEWSTATEGENERATOR" />
+      <input type="hidden" name="__VIEWSTATEENCRYPTED" id="__VIEWSTATEENCRYPTED" value="" />
+      <input type="hidden" name="__EVENTVALIDATION" id="__EVENTVALIDATION" value="DUMMY_EVENTVALIDATION" />
+      <input type="hidden" name="hdnFontColor" id="hdnFontColor" value="" />
+      <!-- TextBoxWatermarkExtender client states (x3). The capture
+           recorded three watermark client-state fields; the exact
+           extender ids were not in the summary, so these ids follow
+           the standard <extender>_ClientState pattern. -->
+      <input type="hidden" name="txt_username_TextBoxWatermarkExtender_ClientState" id="txt_username_TextBoxWatermarkExtender_ClientState" value="" />
+      <input type="hidden" name="txt_password_TextBoxWatermarkExtender_ClientState" id="txt_password_TextBoxWatermarkExtender_ClientState" value="" />
+      <input type="hidden" name="txtcaptcha_TextBoxWatermarkExtender_ClientState" id="txtcaptcha_TextBoxWatermarkExtender_ClientState" value="" />
+      <input type="hidden" name="hdnSystemCaptcha" id="hdnSystemCaptcha" value="" />
+      <input type="hidden" name="hdfuserno" id="hdfuserno" value="" />
+      <input type="hidden" name="hdffirstlog" id="hdffirstlog" value="" />
+      <input type="hidden" name="hdflastlogout" id="hdflastlogout" value="" />
+      <input type="hidden" name="hdfAllowpopup" id="hdfAllowpopup" value="" />
+      <input type="hidden" name="hdnusername" id="hdnusername" value="" />
+      <input type="hidden" name="hdnpassword" id="hdnpassword" value="" />
+      <input type="hidden" name="hdnverifyotpmins" id="hdnverifyotpmins" value="0" />
+      <input type="hidden" name="hdnsendotpmin" id="hdnsendotpmin" value="0" />
+      <input type="hidden" name="hdnstoreverifymin" id="hdnstoreverifymin" value="0" />
+      <input type="hidden" name="hdnemailotp" id="hdnemailotp" value="" />
+      <input type="hidden" name="hdnmobotp" id="hdnmobotp" value="" />
+      <input type="hidden" name="hdnotpattemps" id="hdnotpattemps" value="0" />
+      <input type="hidden" name="hdnotpmins" id="hdnotpmins" value="0" />
+      <input type="hidden" name="hdnstoredattemps" id="hdnstoredattemps" value="0" />
+      <input type="hidden" name="hdnemailattempts" id="hdnemailattempts" value="0" />
+      <input type="hidden" name="hdnmobileattempts" id="hdnmobileattempts" value="0" />
+    </div>
+
+    <!-- Page chrome images (logo / background / QR). Exact src paths
+         were not in the capture summary; these are dummy stand-ins.
+         None of them is the captcha. -->
+    <img id="imgLogo" src="Images/logo.png" alt="Logo" />
+    <img id="imgBackground" src="Images/background.png" alt="" />
+    <img id="imgQRCode" src="Images/qr.png" alt="QR Code" />
+
+    <!-- Login block -->
+    <div id="loginPanel">
+      <input name="txt_username" type="text" id="txt_username" placeholder="Username" />
+      <input name="txt_password" type="password" id="txt_password" placeholder="Password" />
+
+      <!-- The login captcha is inlined as a data: URI (the capture
+           had a real PNG here; this is a 1x1 transparent PNG).
+           It is NOT a fetchable URL. -->
+      <img id="imgCaptcha" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=" alt="Captcha" />
+      <input name="txtcaptcha" type="text" maxlength="4" id="txtcaptcha" placeholder="Enter Captcha" />
+
+      <label>
+        <input id="chkRemember" type="checkbox" name="chkRemember" />
+        Remember Me
+      </label>
+
+      <!-- btnLogin is an anchor, not a submit input: clicking it runs
+           __doPostBack('btnLogin',''), which sets __EVENTTARGET and
+           submits Form1. There is no name=value submit pair for it
+           in the POST body beyond __EVENTTARGET=btnLogin. -->
+      <a id="btnLogin" href="javascript:__doPostBack('btnLogin','')">Login</a>
+
+      <a href="#" data-toggle="modal" data-target="#forgotPasswordModal">Forgot Password</a>
+    </div>
+
+    <!-- Forgot-password modal, inside the same Form1. Its fields are
+         submitted with every postback, and btn_Reset / btnCancel are
+         the only real submit inputs on the page. -->
+    <div id="forgotPasswordModal" class="modal">
+      <input name="txtName" type="text" id="txtName" placeholder="Name" />
+      <input name="txt_emailid" type="text" id="txt_emailid" placeholder="Email ID" />
+
+      <!-- The modal captcha is a separate CaptchaImage.axd image,
+           unlike the inlined login captcha above. -->
+      <img id="imgForgotCaptcha" src="CaptchaImage.axd?guid=DUMMY_GUID" alt="Captcha" />
+      <input name="txt_captcha" type="text" id="txt_captcha" placeholder="Enter Captcha" />
+
+      <input type="submit" name="btn_Reset" value="Reset" id="btn_Reset" />
+      <input type="submit" name="btnCancel" value="Cancel" id="btnCancel" />
+    </div>
+
+  </form>
+
+  <script type="text/javascript">
+    // Standard ASP.NET postback stub (shape only).
+    function __doPostBack(eventTarget, eventArgument) {
+      var form = document.getElementById('Form1');
+      form.__EVENTTARGET.value = eventTarget;
+      form.__EVENTARGUMENT.value = eventArgument;
+      form.submit();
+    }
+  </script>
+</body>
+</html>

@@ -71,7 +71,7 @@ fun FeesScreen(data: FeesData = demoFees) {
     if (data.rows.isEmpty() && data.instalments.isEmpty()) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (data.isDemo) {
-                DemoDataLabel(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp))
+                DemoDataLabel(Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.xs))
             }
             EmptyView(
                 Lucide.Wallet,
@@ -93,7 +93,7 @@ fun FeesScreen(data: FeesData = demoFees) {
         // visible however far the fictional figures are scrolled
         // (docs/SCREENS-DATA-AUDIT.md L5).
         if (data.isDemo) {
-            DemoDataLabel(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp))
+            DemoDataLabel(Modifier.padding(start = Space.lg, end = Space.lg, top = Space.xs, bottom = Space.xs))
         }
         LazyColumn(
             Modifier.fillMaxSize().testTag("fees.list"),
@@ -101,9 +101,9 @@ fun FeesScreen(data: FeesData = demoFees) {
         ) {
             if (data.rows.isNotEmpty()) item("fees.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm)
                         .testTag("fees.hero"),
-                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = when {
                         cleared -> tones.success.subtle
                         overdue -> tones.danger.subtle
@@ -113,7 +113,7 @@ fun FeesScreen(data: FeesData = demoFees) {
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heroCookie(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Space.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ThemeBadge(
@@ -144,7 +144,7 @@ fun FeesScreen(data: FeesData = demoFees) {
                             )
                             Text(
                                 "${data.kind.collapseWhitespace().ifBlank { "Fees" }} ledger · as printed in ERP",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = tones.accentTone.onSubtle,
                             )
                             if (data.excessPaiseTotal > 0L) {
@@ -237,6 +237,7 @@ fun FeesScreen(data: FeesData = demoFees) {
                                 // Index keeps tags unique when ERP prints
                                 // the same category twice in one group.
                                 "fees.row.$groupIndex.$index.${row.category}",
+                                Lucide.Wallet,
                                 supporting = "Applied ${rupeesPaise(row.appliedPaise)} · " +
                                     "Paid ${rupeesPaise(row.paidPaise)} · " +
                                     "Excess ${rupeesPaise(row.excessPaise)} · " +
@@ -341,7 +342,7 @@ fun FeesScreen(data: FeesData = demoFees) {
                             trailing = {
                                 Column(
                                     horizontalAlignment = Alignment.End,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(Space.xs),
                                 ) {
                                     instalment.payablePaise?.let { TrailingValue(rupeesPaise(it)) }
                                     StatusChip(

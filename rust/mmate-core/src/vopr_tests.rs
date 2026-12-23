@@ -72,6 +72,11 @@ const CALENDAR_MONTHS_HTML: &str =
 const CALENDAR_MONTH_HTML: &str =
     include_str!("../../page-proto/tests/fixtures/calendar_month.html");
 const EXAMS_HTML: &str = include_str!("../../page-proto/tests/fixtures/exam_schedule.html");
+/// The real Course Registered tab fixture: current-term discovery
+/// (`fetch_semesters` on a real account) reads its session/semester
+/// labels, so the sim must serve it like MasterSoft does.
+const COURSE_REGISTERED_HTML: &str =
+    include_str!("../../erp-proto/fixtures/course_registered.html");
 const CAPTCHA_JPG: &[u8] = include_bytes!("../../page-proto/tests/captchas/1.jpg");
 
 pub(crate) fn captcha_prelogin_html() -> &'static str {
@@ -474,6 +479,25 @@ impl NetPort for SimNetPort {
         }];
         let response_url = request.url.clone();
         let (status, body): (u16, Vec<u8>) = match path {
+            // A live session cookie lands on the dashboard, as on
+            // MasterSoft after a restart (menu rebuild validates the
+            // adopted jar here); `present_captcha` models ERP
+            // demanding a fresh manual login instead.
+            "/" | "" if via_mastersoft && cookie_has_jsid && !st.present_captcha => {
+                let user = st.active_user.clone();
+                (
+                    200,
+                    format!(
+                        r#"<!DOCTYPE html><html><body>
+<input type="hidden" name="authorizedIDX" value="{user}">
+<div>Academic</div>
+<a href="/enc-session-1/student-complete-detail">Student Complete Detail</a>
+<a href="/enc-session-1/od-apply">OD Apply by Student</a>
+</body></html>"#
+                    )
+                    .into_bytes(),
+                )
+            }
             "/" | "" if via_mastersoft => {
                 let captcha = if st.present_captcha {
                     r#"<img src="/enc-session-1/captcha.png"><input type="text" name="txtCaptcha">"#
@@ -537,6 +561,26 @@ impl NetPort for SimNetPort {
                     )
                     .into_bytes(),
                 )
+            }
+            // Student Complete Detail parent page: the tab anchors a
+            // tab fetch resolves by label (hrefs invented, in-memory
+            // only), then the Course Registered tab itself.
+            "/enc-session-1/student-complete-detail" if via_mastersoft => (
+                200,
+                br#"<!DOCTYPE html><html><body>
+<div>Academic</div><div>Student Related</div>
+<a href="/enc-session-1/student-complete-detail">Student Complete Detail</a>
+<a href="/enc-session-1/tab/personal">Personal Details</a>
+<a href="/enc-session-1/tab/fees">Fees Details</a>
+<a href="/enc-session-1/tab/course-registered">Course Registered</a>
+<a href="/enc-session-1/tab/attendance">Attendance Details</a>
+<a href="/enc-session-1/tab/internal-marks">Internal Marks</a>
+<a href="/enc-session-1/tab/results">Result Details</a>
+</body></html>"#
+                    .to_vec(),
+            ),
+            "/enc-session-1/tab/course-registered" if via_mastersoft => {
+                (200, COURSE_REGISTERED_HTML.as_bytes().to_vec())
             }
             "/erp/open/page" => {
                 st.session_seq = st.session_seq.saturating_add(1);
@@ -1268,8 +1312,34 @@ impl VoprSim {
             },
             40,
         );
-        if matches!(outcome, Some(Ok(_))) && !self.enospc_active {
-            self.expected_account_persisted = self.fs.read_raw(self.dir.join(ACCOUNT)).is_some();
+        if matches!(outcome, Some(Ok(_))) {
+            // The sim student already shared their regno (seeded
+            // sharing file + device refresh), so ERP has named it
+            // before: record it on the account as a previous
+            // session's `keep_regno` would have. A MasterSoft
+            // sign-in alone does not teach it (no legacy page fetch
+            // runs any more), and without it every server-identity
+            // path fails closed with `RegnoNotShared`.
+            let core_regno = self.core.clone();
+            let _ = self.drive(
+                "regno",
+                async move {
+                    if let Ok(slot) = core_regno.current() {
+                        {
+                            let mut session = slot.write().await;
+                            if session.account.username == SIM_USER {
+                                session.account.registration_number = Some(SIM_USER.to_owned());
+                            }
+                        }
+                        core_regno.keep_regno(&slot).await;
+                    }
+                },
+                10,
+            );
+            if !self.enospc_active {
+                self.expected_account_persisted =
+                    self.fs.read_raw(self.dir.join(ACCOUNT)).is_some();
+            }
         }
         let flow_sem = self.next_flow("semesters");
         let core_sem = self.core.clone();
@@ -2429,13 +2499,14 @@ fn vopr_proxy_failover_and_clock_jump_recovery() {
     sim.core.set_route("rt.proxy".to_owned(), Route::Proxy).ok();
     sim.net.set_proxy_fault(ProxyFault::Http502Json);
 
-    // The semester list drives the routed transport: bridge pages
-    // (attendance included) make no HTTP request until the Phase F
-    // session transport lands, so they cannot exercise failover.
+    // A legacy page fetch drives the routed transport: the real
+    // MasterSoft transport is host-pinned direct and never proxied
+    // (fetch_semesters' term discovery included), so only the
+    // frozen legacy hops exercise proxy failover.
     let core = sim.core.clone();
     let res = sim.drive(
         "sem",
-        async move { core.fetch_semesters("f.sem".to_owned()).await },
+        async move { core.fetch(&crate::spec::TIMETABLE, None, &[]).await },
         30,
     );
     assert!(
@@ -2461,7 +2532,7 @@ fn vopr_proxy_failover_and_clock_jump_recovery() {
     let core2 = sim.core.clone();
     let _ = sim.drive(
         "sem2",
-        async move { core2.fetch_semesters("f.sem2".to_owned()).await },
+        async move { core2.fetch(&crate::spec::TIMETABLE, None, &[]).await },
         30,
     );
     assert!(
@@ -2489,7 +2560,7 @@ fn vopr_proxy_failover_and_clock_jump_recovery() {
     let core3 = sim.core.clone();
     let ok = sim.drive(
         "sem3",
-        async move { core3.fetch_semesters("f.sem3".to_owned()).await },
+        async move { core3.fetch(&crate::spec::TIMETABLE, None, &[]).await },
         30,
     );
     assert!(matches!(ok, Some(Ok(_))));
@@ -2628,10 +2699,9 @@ fn vopr_handover_consent_never_leaks_cookies_without_approval() {
 fn vopr_concurrent_sign_out_mid_http_hop_leaves_zero_student_files() {
     crate::obs::with_seeded_flow_ids(0x101, || {
         let sim = VoprSim::new(0x101);
-        // Prime the student's files first: the semester list (the
-        // remaining legacy ERP fetch; bridge pages make no HTTP
-        // request until Phase F) plus a seeded bridge attendance
-        // envelope, so both caches hold this student's data.
+        // Prime the student's files first: the semester list (term
+        // discovery over the real ERP session) plus a seeded bridge
+        // attendance envelope, so both caches hold this student's data.
         let c1 = sim.core.clone();
         assert!(matches!(
             sim.drive(
@@ -3004,8 +3074,8 @@ fn vopr_secret_port_fail_open_locks_and_reopens_cleanly() {
             "locked Keystore must keep saved account"
         );
         // The semester list is the fetch that reaches the saved
-        // password: bridge pages refuse before any unlock until the
-        // Phase F transport lands.
+        // account: term discovery needs the restored session, which
+        // a locked Keystore cannot open.
         let c_locked = sim.core.clone();
         let locked_res = sim.drive(
             "fetch_locked",
@@ -3037,9 +3107,9 @@ fn vopr_secret_port_fail_open_locks_and_reopens_cleanly() {
 fn vopr_clean_inbox_records_and_survives_cache_eviction_on_in_memory_fs() {
     crate::obs::with_seeded_flow_ids(0x107, || {
         let sim = VoprSim::new(0x107);
-        // A legacy page fetch records nothing in the clean inbox:
-        // only the sync sweep's diffs do. The semester list is the
-        // remaining legacy fetch; bridge pages fetch nothing yet.
+        // Term discovery records nothing in the clean inbox: only
+        // the sync sweep's attendance/notices diffs do, and the
+        // Course Registered payload discovery files is neither.
         let c1 = sim.core.clone();
         assert!(matches!(
             sim.drive(

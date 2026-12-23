@@ -47,7 +47,6 @@ import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Pin
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.Feature
-import mitaoemate.ui.Surface
 import mitaoemate.ui.ThemeBadge
 import mitaoemate.ui.heroCookie
 import mitaoemate.ui.system.BadgeRole
@@ -94,13 +93,18 @@ fun MoreScreen() {
             item("wrapped") { WrappedCard() }
             if (unseen > 0) item("changes.new") {
                 val tones = AppTheme.tones
-                Surface(
+                // Hero card (DESIGN-AUDIT §4.4): extraLarge clip, not Surface's
+                // default large (16dp) card shape.
+                AppTheme.design.surface.Container(
+                    role = SurfaceRole.Card,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                         .tappable({ nav.push(Route.Screen(INBOX)) }, if (unseen == 1) strings.newChange else strings.format(strings.newChanges, unseen), Role.Button)
                         .testTag("more.changes_card"),
+                    shape = AppTheme.design.surface.containerShape(SurfaceRole.Card, MaterialTheme.shapes.extraLarge),
+                    fill = tones.accentTone.subtle,
+                    borderColor = null,
+                    onClick = null,
                     padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    color = tones.accentTone.subtle,
-                    role = SurfaceRole.Card,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heroCookie(),

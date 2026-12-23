@@ -767,7 +767,7 @@ object ExpressiveNavBarRenderer : NavBarRenderer {
         val barShape = LocalDesign.current.shapes.pill
 
         val barBg = scheme.surfaceContainerHigh.copy(alpha = if (dark) 0.96f else 0.97f)
-        val barRim = scheme.outlineVariant
+        val barRim = scheme.outlineVariant.copy(alpha = if (dark) 0.55f else 0.65f)
         val restPillFill = if (dark) scheme.onSurface.copy(alpha = 0.13f) else scheme.primaryContainer.copy(alpha = 0.72f)
         val restPillRim = if (dark) scheme.onSurface.copy(alpha = 0.10f) else scheme.primary.copy(alpha = 0.16f)
         val glassRim = if (dark) scheme.onSurface.copy(alpha = 0.42f) else scheme.primary.copy(alpha = 0.52f)

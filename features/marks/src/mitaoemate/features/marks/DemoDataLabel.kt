@@ -10,7 +10,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -32,15 +31,18 @@ import mitaoemate.ui.Space
 @Composable
 internal fun DemoDataLabel(modifier: Modifier = Modifier) {
     val tone = AppTheme.tones.warning
+    // Measurements mirror design Callout (Vitap): shapes.large, Space.md padding, 18dp icon.
     Row(
-        modifier.fillMaxWidth().background(tone.subtle, MaterialTheme.shapes.medium)
-            .padding(horizontal = Space.md, vertical = Space.sm).testTag("marks.demo_label"),
+        modifier.fillMaxWidth().background(tone.subtle, MaterialTheme.shapes.large)
+            .padding(Space.md).testTag("marks.demo_label"),
         horizontalArrangement = Arrangement.spacedBy(Space.sm),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Lucide.Info, null, Modifier.size(18.dp), tint = tone.onSubtle)
+        Icon(Lucide.Info, null, Modifier.padding(top = 1.dp).size(18.dp), tint = tone.base)
         Text(
             "Demo data — not your ERP data. These marks are fictional sample data.",
+            // Weighted so the label uniformly fills the width left
+            // by the icon, matching the other DemoDataLabel copies.
+            modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             color = tone.onSubtle,
         )

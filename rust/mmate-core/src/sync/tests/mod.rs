@@ -546,9 +546,13 @@ fn fetch_all_over_the_core_runs_on_one_lane() {
     let result = block_on(core.clone().sync("f".into(), SyncKind::FetchAll, None));
     assert_eq!(result.outcome, SyncOutcome::Done);
     let asked = erp.asked();
+    // The semester list is the ERP current term now, never a
+    // legacy page fetch: this harness has no ERP client, so that
+    // one scheduled fetch refuses honestly (manual sign-in)
+    // instead of asking the legacy origin.
     assert_eq!(
         asked.iter().filter(|a| *a == "semesters").count(),
-        1,
+        0,
         "{asked:?}"
     );
     // Attendance/marks/calendar/profile ride the bridge envelope
@@ -557,9 +561,7 @@ fn fetch_all_over_the_core_runs_on_one_lane() {
         assert!(!asked.contains(&page.to_owned()), "{page}: {asked:?}");
     }
     assert!(!asked.iter().any(|a| a.starts_with("full_attendance:")));
-    // Only the semester list is scheduled now (every page rides
-    // the bridge envelope); it arrived and nothing failed.
-    assert_eq!((result.fetched, result.failed), (1, 0), "{result:?}");
+    assert_eq!((result.fetched, result.failed), (0, 1), "{result:?}");
 }
 
 #[test]

@@ -1527,6 +1527,9 @@ impl Core {
             return Ok(None);
         }
         let now = u64::try_from(self.shared.unix_now()).unwrap_or(0);
+        // A restarted session has cookies but no menu map: rebuild
+        // it (validating the adopted jar) before any sweep fetch.
+        self.ensure_erp_menu(&mut session, now).await?;
         let term = match self.erp_current_term() {
             Some(term) => Some(term),
             None => self.discover_current_term(&mut session, epoch, now).await?,

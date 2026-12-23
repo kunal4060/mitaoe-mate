@@ -72,6 +72,12 @@ private val PAYMENT_URL_TOKENS = listOf(
     // "exam/feedback" as an exam fee.
     "examfee",
     "examfees",
+    // The forward long spelling of the same route ("examinationfee" does
+    // not contain "examfee", so the short needle never saw it):
+    // segment/compound-aware like the short ones, so
+    // "examination/feedback" still opens.
+    "examinationfee",
+    "examinationfees",
     // The reversed flat spellings of the same route ("feeexam",
     // "feesexamination"): segment/compound-aware like the forward ones, so
     // "fee/examfeedback" (fees beside exam feedback) still opens.
@@ -105,7 +111,8 @@ private val PAYMENT_URL_TOKENS = listOf(
  * instead of the squashed scan.
  */
 private val EXAM_FEE_TOKENS = setOf(
-    "examfee", "examfees", "feeexam", "feesexam", "feeexamination", "feesexamination",
+    "examfee", "examfees", "examinationfee", "examinationfees",
+    "feeexam", "feesexam", "feeexamination", "feesexamination",
 )
 
 /**
@@ -291,9 +298,10 @@ private fun isPayCompoundSegment(segment: String): Boolean =
 
 /**
  * True when [segments] name the ERP exam-fee route, segment- or compound-aware:
- * a segment carrying "examfee"/"examfees" ("applyforexamfees", "examfeeapply")
- * or the delimited pair beside each other ("exam-fees", "exam/feeapply",
- * "applyforexam/fees"). Not a squashed substring scan: "exam/feedback" and
+ * a segment carrying "examfee"/"examfees"/"examinationfee" ("applyforexamfees",
+ * "applyForExaminationFees", "examfeeapply") or the delimited pair beside each
+ * other ("exam-fees", "examination/fees", "exam/feeapply", "applyforexam/fees").
+ * Not a squashed substring scan: "exam/feedback", "examinationfeedback" and
  * "examfeedback" spell exam+feedback, not an exam fee, and a read-only
  * "fees/details" or "billing/details" display carries no exam segment at all.
  * Shared by the host+path and tail tests so neither spelling slips one route.
@@ -301,7 +309,8 @@ private fun isPayCompoundSegment(segment: String): Boolean =
 private fun isExamFeeSegments(segments: List<String>): Boolean =
     segments.any { isExamFeeSegment(it) } ||
         segments.windowed(2).any { (first, second) ->
-            (first.endsWith("exam") && isFeeSegment(second)) ||
+            ((first.endsWith("exam") || first.endsWith("examination")) &&
+                isFeeSegment(second)) ||
                 // The reversed pair ("fees/exam", "applyforfees/examination"),
                 // exact on the exam side so "fees/example" stays ordinary.
                 ((first == "fee" || first == "fees" ||
@@ -336,10 +345,16 @@ private val PAYABLE_ROUTE_SEGMENT = Regex(
 )
 
 private fun isExamFeeSegment(segment: String): Boolean {
-    var at = segment.indexOf("examfee")
-    while (at >= 0) {
-        if (!isBenignFeeContinuation(segment.substring(at + "examfee".length))) return true
-        at = segment.indexOf("examfee", at + 1)
+    // Forward flat spellings, short and long ("examfee",
+    // "applyforexaminationfees"): the needle ends in the fee word, so a
+    // benign continuation is feedback beside the exam word
+    // ("examinationfeedback"), not an exam fee.
+    for (needle in FORWARD_EXAM_FEE_NEEDLES) {
+        var at = segment.indexOf(needle)
+        while (at >= 0) {
+            if (!isBenignFeeContinuation(segment.substring(at + needle.length))) return true
+            at = segment.indexOf(needle, at + 1)
+        }
     }
     // The reversed flat spellings ("feeexam", "feesexamination"): the needle
     // ends in the exam word, so a following "feedback" is exam feedback
@@ -353,6 +368,8 @@ private fun isExamFeeSegment(segment: String): Boolean {
     }
     return false
 }
+
+private val FORWARD_EXAM_FEE_NEEDLES = listOf("examinationfee", "examfee")
 
 private val REVERSED_EXAM_FEE_NEEDLES =
     listOf("feeexamination", "feesexamination", "feeexam", "feesexam")

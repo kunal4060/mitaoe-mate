@@ -8,7 +8,9 @@
 //! TTL-due page through the signed-in session, term discovered
 //! from ERP labels when none is stored). It doesn't start on a slow link, waits while anything else talks to
 //! ERP plus [`QUIET_MS`], takes [`super::Flight`]'s lanes at the lowest priority and stops at the
-//! first failure, slow or dropped page so it never competes with the student.
+//! first slow or dropped page so it never competes with the student; a legacy
+//! candidate's fetch failure skips only the remaining legacy steps, never
+//! the ERP bridge sweep.
 //! Flow `sync.stale`, log src `sync.stale`.
 
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -65,10 +67,17 @@ impl SweepCandidate {
 // bridge page through the signed-in session.
 const SWEEP_CANDIDATES: [SweepCandidate; 1] = [SweepCandidate(None)];
 
-/// How far a sweep got: on to the next page, or stopped for a reason.
+/// How far a sweep got: on to the next page, stopped for a reason,
+/// or one step's fetch failed. `Failed` is kept apart from `Stop`:
+/// the legacy semester candidate failing must not gate the ERP
+/// bridge sweep behind it (its pages are the sweep's point, and
+/// they fetch through the ERP client, not the legacy path), while
+/// the scheduler protections — app left, paused, slow, dropped,
+/// cancelled — still stop everything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Step {
     Continue,
+    Failed(String),
     Stop(String),
 }
 
@@ -201,7 +210,7 @@ async fn run_sweep(fetcher: &Arc<dyn PageFetcher>, id: String) -> Step {
             "done",
             vec![("fetched", fetched.to_string())],
         ),
-        Step::Stop(reason) => log(
+        Step::Failed(reason) | Step::Stop(reason) => log(
             "info",
             "sync.stale",
             flow.id(),
@@ -336,7 +345,7 @@ async fn run_step(
         Err(FlightError::Cancelled) => return Step::Stop(format!("{id} cancelled")),
         Err(FlightError::Failed(error)) => {
             report_background_problem(fetcher.as_ref(), &error, flow);
-            return Step::Stop(format!("{id} failed: {}", error.kind()));
+            return Step::Failed(format!("{id} failed: {}", error.kind()));
         }
     }
     let ms = match elapsed.load(Ordering::SeqCst) {
@@ -377,6 +386,11 @@ async fn run_step(
 
 async fn sweep_pages(fetcher: &Arc<dyn PageFetcher>, flow: &str, fetched: &mut usize) -> Step {
     let semester = fetcher.selected_semester();
+    // A candidate fetch failure, remembered for the final verdict:
+    // it skips the remaining legacy steps (the calendar) but never
+    // the ERP bridge sweep below, which is independent of the
+    // legacy candidate and the reason this sweep exists.
+    let mut candidate_failed: Option<String> = None;
     for candidate in SWEEP_CANDIDATES {
         let cached_at = match &candidate.0 {
             Some(page) => fetcher.cached_at(page, "", flow),
@@ -414,8 +428,13 @@ async fn sweep_pages(fetcher: &Arc<dyn PageFetcher>, flow: &str, fetched: &mut u
             fetch,
         )
         .await;
-        if let Step::Stop(reason) = step {
-            return Step::Stop(reason);
+        match step {
+            Step::Continue => {}
+            Step::Failed(reason) => {
+                candidate_failed = Some(reason);
+                break;
+            }
+            Step::Stop(reason) => return Step::Stop(reason),
         }
     }
     // The calendar step bypasses Auto Refresh (`anyway`), so it re-checks the
@@ -423,7 +442,8 @@ async fn sweep_pages(fetcher: &Arc<dyn PageFetcher>, flow: &str, fetched: &mut u
     // been turned off, or the remote pause may have landed, while the
     // candidates above were fetching. (`anyway` is for a sweep that started
     // with Auto Refresh on, not a licence to fetch after it goes off.)
-    if let Some(semester) = semester
+    if candidate_failed.is_none()
+        && let Some(semester) = semester
         && fetcher.settings().auto_refresh
         && fetcher.on_screen()
         && !fetcher.background_sync_paused()
@@ -460,11 +480,17 @@ async fn sweep_pages(fetcher: &Arc<dyn PageFetcher>, flow: &str, fetched: &mut u
             move || fetcher_sweep.erp_sweep_background(flow_sweep),
         )
         .await;
-        if let Step::Stop(reason) = step {
-            return Step::Stop(reason);
+        match step {
+            Step::Continue => {}
+            // The ERP step is last: its failure is the sweep's end,
+            // reported as a stop like every other final verdict.
+            Step::Failed(reason) | Step::Stop(reason) => return Step::Stop(reason),
         }
     }
-    Step::Continue
+    match candidate_failed {
+        Some(reason) => Step::Stop(reason),
+        None => Step::Continue,
+    }
 }
 
 #[cfg(test)]

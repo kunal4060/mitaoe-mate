@@ -5,7 +5,6 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
-import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.ProtocolException
@@ -138,6 +137,16 @@ internal class WebSocket(
         return true
     }
 
+    /** Delivers one [events] callback; a handler throw never escapes into the socket's coroutines. */
+    private fun notify(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: Exception) {
+            // Logs nothing, as everywhere here: Rust logs the connection,
+            // and the handler's own failure is its owner's to surface.
+        }
+    }
+
     private suspend fun run() {
         var top = socket
         var refused: Refused? = null
@@ -170,7 +179,10 @@ internal class WebSocket(
                         output.write(frame)
                         output.flush()
                     }
-                } catch (_: IOException) {
+                } catch (_: Exception) {
+                    // Not IOException alone: any writer failure must shut
+                    // the socket so the reader reports the close, instead
+                    // of dying uncaught in the socket scope.
                     runCatching { socket.close() }
                 }
             }
@@ -179,7 +191,7 @@ internal class WebSocket(
                 runCatching { socket.close() }
                 throw SocketException("closed")
             }
-            events.opened()
+            notify { events.opened() }
             read(input)
         } catch (e: Refused) {
             refused = e
@@ -191,7 +203,9 @@ internal class WebSocket(
         outbox.close()
         runCatching { top.close() }
         runCatching { socket.close() }
-        events.closed(reason, refused)
+        // Outside the try above, a throwing closed handler escaped the
+        // launched coroutine uncaught and crashed the process.
+        notify { events.closed(reason, refused) }
     }
 
     private fun tls(host: String, port: Int): Socket = (tlsFactory.createSocket(socket, host, port, true) as SSLSocket).apply {
@@ -221,7 +235,16 @@ internal class WebSocket(
                     if (message.size() + frame.payload.size > maxMessage) throw ProtocolException("message too big")
                     message.write(frame.payload)
                     if (frame.fin) {
-                        if (type == OP_TEXT) events.text(decodeUtf8(message.toByteArray())) else events.binary(message.toByteArray())
+                        // A throwing handler must not kill the socket (or
+                        // be misreported as its failure): the frame is
+                        // dropped and reading continues.
+                        if (type == OP_TEXT) {
+                            val text = decodeUtf8(message.toByteArray())
+                            notify { events.text(text) }
+                        } else {
+                            val data = message.toByteArray()
+                            notify { events.binary(data) }
+                        }
                         message.reset()
                         type = null
                     }

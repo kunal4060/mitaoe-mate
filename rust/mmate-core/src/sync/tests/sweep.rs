@@ -28,6 +28,7 @@ struct FakeFetcher {
     clock: ManualClock,
     semester: Mutex<Option<String>>,
     calendar_calls: AtomicUsize,
+    erp_sweeps: AtomicUsize,
     page_fetches: Mutex<HashMap<PageId, usize>>,
 }
 
@@ -58,6 +59,7 @@ impl FakeFetcher {
             clock,
             semester: Mutex::new(Some("SEM1".into())),
             calendar_calls: AtomicUsize::new(0),
+            erp_sweeps: AtomicUsize::new(0),
             page_fetches: Mutex::default(),
         })
     }
@@ -102,6 +104,10 @@ impl FakeFetcher {
 
     fn calendar_calls(&self) -> usize {
         self.calendar_calls.load(Ordering::SeqCst)
+    }
+
+    fn erp_sweeps(&self) -> usize {
+        self.erp_sweeps.load(Ordering::SeqCst)
     }
 }
 
@@ -167,6 +173,17 @@ impl PageFetcher for FakeFetcher {
                 self.clock.advance(advance);
             }
             self.page_result.lock().unwrap().clone()
+        }
+        .boxed()
+    }
+
+    fn erp_sweep_background(
+        self: Arc<Self>,
+        _flow: String,
+    ) -> BoxFuture<'static, Result<(), CoreError>> {
+        async move {
+            self.erp_sweeps.fetch_add(1, Ordering::SeqCst);
+            Ok(())
         }
         .boxed()
     }
@@ -318,7 +335,9 @@ fn sweep_stops_when_app_leaves_while_activity_never_idles() {
 
 #[test]
 fn sweep_stops_at_first_failure_slow_or_dropped() {
-    // 1) Failure: stops immediately; calendar doesn't run; toasts only when enabled.
+    // 1) Failure: the legacy candidate's failure skips the calendar
+    // but must not stop the ERP bridge sweep behind it; the final
+    // verdict still reports the failure, and toasts only when enabled.
     {
         let lab = lab();
         lab.fake.set_page_result(Err(CoreError::Offline));
@@ -326,15 +345,18 @@ fn sweep_stops_at_first_failure_slow_or_dropped() {
             .set_setting(SettingChange::ShowBackgroundErrors { value: true });
         assert!(lab.fake.schedule.sweep.after_fetch(&lab.fetcher, 100));
         let done = lab.fake.schedule.sweep.wait_done();
-        lab.clock.wait_for_sleepers(1);
-        lab.clock.advance(QUIET_MS);
-        let end = block_on(done).unwrap();
+        let end = drain_sweep(&lab.clock, done);
         assert!(
             matches!(&end, Step::Stop(reason) if reason.contains("failed: Offline")),
             "{end:?}"
         );
         assert_eq!(lab.fake.fetched_ids(), vec!["semesters"]);
         assert_eq!(lab.fake.calendar_calls(), 0);
+        assert_eq!(
+            lab.fake.erp_sweeps(),
+            1,
+            "ERP sweep ran despite the legacy candidate failing"
+        );
         let problems = lab.fake.problems();
         assert_eq!(problems.len(), 1);
         assert!(!problems[0].user_initiated);
@@ -356,6 +378,11 @@ fn sweep_stops_at_first_failure_slow_or_dropped() {
         );
         assert_eq!(lab.fake.fetched_ids(), vec!["semesters"]);
         assert_eq!(lab.fake.calendar_calls(), 0);
+        assert_eq!(
+            lab.fake.erp_sweeps(),
+            0,
+            "slow link stops the ERP sweep too"
+        );
     }
 
     // 3) Dropped: lane held past QueueDrop for a cached page -> stops without background toast.

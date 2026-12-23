@@ -170,6 +170,19 @@ class Nav(keys: List<String>) {
     val top: Route get() = mutableStack.last()
     val root: Route get() = mutableStack.first()
 
+    /**
+     * The root a fresh cold start opened on, while the shell has yet to
+     * judge it against the loaded tabs; null once judged, and always null
+     * for a saver-restored stack. Settings load off the main thread after
+     * the first composition, so a fresh [Nav] is rooted on the default
+     * first tab before the configured tabs are known — without this, a
+     * student whose first tab is not the default landed on the default
+     * tab at every cold start. Set only by the shell's fresh-nav factory,
+     * never by the saver, so a restored stack is never yanked to the
+     * first tab.
+     */
+    var coldStartRoot: String? = null
+
     fun tabIn(tabs: List<String>): String? = (root as? Route.Screen)?.id?.takeIf { it in tabs }
 
     fun goTab(id: String) = Snapshot.withMutableSnapshot {

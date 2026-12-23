@@ -96,6 +96,7 @@ internal fun GrievanceScreen(data: GrievanceRecord, isDemo: Boolean) {
                             // same columns, and duplicate test tags
                             // make the rows indistinguishable.
                             "grievance.row.$index",
+                            Lucide.Flag,
                             supporting = row.displaySupporting(),
                             trailing = row.status?.takeIf { it.isNotBlank() }?.let { status ->
                                 {

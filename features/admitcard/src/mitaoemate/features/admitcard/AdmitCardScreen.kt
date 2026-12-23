@@ -103,14 +103,14 @@ internal fun AdmitCardScreen(data: AdmitCardRecord, isDemo: Boolean) {
         ) {
             item("admit-card.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("admit-card.hero"),
-                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm).testTag("admit-card.hero"),
+                    padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = tones.accentTone.subtle,
                     role = SurfaceRole.Card,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heroCookie(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Space.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(54.dp)) {
@@ -126,7 +126,7 @@ internal fun AdmitCardScreen(data: AdmitCardRecord, isDemo: Boolean) {
                             )
                             Text(
                                 admitHeroSupporting(rows.size, data.downloadAvailable, isDemo),
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = tones.accentTone.onSubtle,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -156,6 +156,7 @@ internal fun AdmitCardScreen(data: AdmitCardRecord, isDemo: Boolean) {
                         GroupItem(
                             "No rows printed yet",
                             "admit-card.rows.empty",
+                            Lucide.IdCard,
                             supporting = "ERP offers a hall-ticket download, but printed no rows",
                         )
                     }
@@ -166,6 +167,7 @@ internal fun AdmitCardScreen(data: AdmitCardRecord, isDemo: Boolean) {
                             // (regular + backlog semesters), and duplicate
                             // test tags make the rows indistinguishable.
                             "admit-card.row.$index",
+                            Lucide.IdCard,
                             supporting = row.displaySupporting(),
                         )
                     }

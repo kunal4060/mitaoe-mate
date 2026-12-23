@@ -273,12 +273,28 @@ pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
         "proceedtopay",
         "checkout",
         // "Apply for Exam Fees" (real menu) has no payment/pay
-        // word; the exam-fee phrase itself is the payment action.
+        // word; the exam-fee phrase itself is the payment action,
+        // forward short/long ("examinationfee" does not contain
+        // "examfee") and reversed, as the Kotlin guards hold it.
         // No navigable label contains it ("Fees Details" is the
         // read-only tab; "Apply for Bonafide Certificate" /
         // "Apply for Scholarship" / "Apply for Branch Change" /
         // "Hostel Leave Apply" stay navigable).
         "examfee",
+        "examinationfee",
+        "feeexam",
+        "feesexam",
+        "feeexamination",
+        "feesexamination",
+        // Fee-office names flat ("GenerateChallan", "FeeRemittance",
+        // "NetBanking"): the payment page under its office name, as
+        // the Kotlin label guard holds it. The bank-transfer
+        // acronyms are word-scanned below, never substring needles,
+        // so "Glimpses" stays navigable.
+        "challan",
+        "remit",
+        "netbanking",
+        "internetbanking",
     ];
     // Fold lookalike spellings to ASCII before any matching: an
     // excluded item printed fullwidth ("Ｐａｙｍｅｎｔ"), accented
@@ -360,19 +376,43 @@ pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
     // letter/digit transitions ("Pay123", "123Pay"). The scan is
     // allocation-free: a hostile menu label must not force a String
     // per word out of the exclusion check.
-    let standalone_pay = {
+    // The same scan also carries the fee-office words named on their
+    // own ("NEFT", "Generate Challan", "Remittance") and the exam-fee
+    // word pair with its words apart or reversed ("Fees for Exam",
+    // "Examination Fee"), which no flat needle sees. "Exam Feedback"
+    // carries only the exam side and "Fees Details" only the fee
+    // side, so both stay navigable.
+    let (standalone_pay, exam_fee_words) = {
         let bytes = folded.as_bytes();
-        let is_pay_word = |start: usize, end: usize| {
-            folded.get(start..end).is_some_and(|w| {
-                w.eq_ignore_ascii_case("pay") || w.eq_ignore_ascii_case("payments")
-            })
-        };
         let mut found = false;
+        let mut seen_exam_word = false;
+        let mut seen_fee_word = false;
+        let mut scan_word = |start: usize, end: usize| {
+            if let Some(word) = folded.get(start..end) {
+                found |= [
+                    "pay",
+                    "payments",
+                    "remit",
+                    "remittance",
+                    "challan",
+                    "echallan",
+                    "neft",
+                    "rtgs",
+                    "imps",
+                ]
+                .iter()
+                .any(|pay_word| word.eq_ignore_ascii_case(pay_word));
+                seen_exam_word |=
+                    word.eq_ignore_ascii_case("exam") || word.eq_ignore_ascii_case("examination");
+                seen_fee_word |=
+                    word.eq_ignore_ascii_case("fee") || word.eq_ignore_ascii_case("fees");
+            }
+        };
         let mut word_start: Option<usize> = None;
         for (index, &byte) in bytes.iter().enumerate() {
             if !byte.is_ascii_alphanumeric() {
                 if let Some(start) = word_start.take() {
-                    found |= is_pay_word(start, index);
+                    scan_word(start, index);
                 }
                 continue;
             }
@@ -389,16 +429,24 @@ pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
                 || (prev.is_ascii_alphabetic() && byte.is_ascii_digit())
                 || (prev.is_ascii_digit() && byte.is_ascii_alphabetic());
             if boundary {
-                found |= is_pay_word(start, index);
+                scan_word(start, index);
                 word_start = Some(index);
             }
         }
         if let Some(start) = word_start {
-            found |= is_pay_word(start, bytes.len());
+            scan_word(start, bytes.len());
         }
-        found
+        (found, seen_exam_word && seen_fee_word)
     };
     let label = norm(&folded);
+    // "Exam Feedback"/"Examination Feedback" squashes to a string
+    // carrying the "examfee"/"examinationfee" needle (exam + feedback,
+    // not an exam fee), so the feedback spelling is removed before
+    // the needle scan, as the Kotlin guard does; a label naming both
+    // ("Exam Feedback and Exam Fees") still carries the needle after.
+    let without_feedback = label
+        .replace("examinationfeedback", "")
+        .replace("examfeedback", "");
     !label.is_empty()
         && (label == "pay"
             // All-caps suffix forms have no word boundary for the
@@ -407,7 +455,10 @@ pub fn is_excluded_menu_label(section: &str, label: &str) -> bool {
             // ("Display"/"Company" do not).
             || (label.len() > 3 && label.ends_with("pay"))
             || standalone_pay
-            || PAYMENT_NEEDLES.iter().any(|needle| label.contains(needle))
+            || exam_fee_words
+            || PAYMENT_NEEDLES
+                .iter()
+                .any(|needle| without_feedback.contains(needle))
             || EXCLUDED_MENU_LABELS
                 .iter()
                 .any(|(_, _, excluded)| norm(excluded) == label))
@@ -1646,6 +1697,24 @@ mod tests {
             // Real-menu payment item with no payment/pay word.
             "Apply for Exam Fees",
             "Apply For Exam Fee",
+            // Forward long and reversed exam-fee spellings, and the
+            // word pair apart ("examinationfee" has no "examfee" in it).
+            "Apply for Examination Fees",
+            "Examination Fee",
+            "ExaminationFees",
+            "Fees for Exam",
+            "Fee for Examination",
+            "FeesExamination",
+            "FeeExam",
+            "Exam Feedback and Exam Fees",
+            // Fee-office names, flat and as words.
+            "Generate Challan",
+            "GenerateChallan",
+            "Fee Remittance",
+            "NEFT",
+            "NEFT Transfer",
+            "Net Banking",
+            "NetBanking",
             "Exam Fees Apply",
             "apply-for-exam-fees",
             "APPLY  FOR  EXAM  FEES.",
@@ -1708,6 +1777,13 @@ mod tests {
             "Assignment Marks",
             "Hostel Leave Apply",
             "Feedback Submission",
+            // Exam/examination feedback is not an exam fee, however
+            // squashed, and a word merely carrying "imps" is no transfer.
+            "Exam Feedback",
+            "Examination Feedback",
+            "ExamFeedback",
+            "Examination Time Table",
+            "Glimpses",
             "OD Apply by Student",
             "EXAM REGISTRATION",
             "ADMIT CARD",

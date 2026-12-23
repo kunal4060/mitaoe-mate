@@ -169,20 +169,39 @@ object Inspector {
             attached = attachedDir
         }
         val dir: String = attached ?: error("attachedDir wait loop exited without a directory")
-        LogView(dir, max.coerceAtLeast(1).toUInt()).use { view ->
+        // Opening the view is retried like a failed poll: construction sat
+        // outside the retry below, so one FFI failure there killed the flow
+        // — and with it the shared run StateFlows, whose producer has no
+        // handler and would take the process down instead of Activity
+        // simply staying on its last value.
+        var failures = 0
+        var view: LogView? = null
+        while (view == null) {
+            view = try {
+                LogView(dir, max.coerceAtLeast(1).toUInt())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (failures == 0) Log.warn("inspector", "tail open failed: ${e::class.simpleName}")
+                delay((500L shl failures.coerceAtMost(6)).coerceAtMost(30_000L))
+                failures++
+                null
+            }
+        }
+        val opened: LogView = view
+        try {
             var watched: Any? = null
             var dirty = true
-            var failures = 0
             while (true) {
                 // Computed apart from emit: a downstream throw is the collector's to
                 // see, not a read failure to retry into it. A one-item list, because
                 // null is a real value here (a flow the lines no longer hold).
                 val next: List<T> = try {
-                    val appended = view.poll()
+                    val appended = opened.poll()
                     val nowWatched = watch()
                     if (appended || dirty || nowWatched != watched) {
                         watched = nowWatched
-                        listOf(read(view))
+                        listOf(read(opened))
                     } else {
                         emptyList()
                     }
@@ -204,6 +223,10 @@ object Inspector {
                 }
                 delay(500.milliseconds)
             }
+        } finally {
+            // A close failure must not mask cancellation or the collector's
+            // own throw on the way out.
+            runCatching { opened.close() }
         }
     }.flowOn(Dispatchers.IO)
 

@@ -8,7 +8,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.SquareCheckBig
 import mitaoemate.ui.AppTheme
@@ -38,8 +37,8 @@ internal fun ExamRegistrationScreen(data: ExamRegistrationRecord, isDemo: Boolea
         if (isDemo) {
             DemoDataLabel(
                 Modifier.padding(
-                    start = Space.sm,
-                    end = Space.sm,
+                    start = Space.lg,
+                    end = Space.lg,
                     top = Space.xs,
                     bottom = Space.xs,
                 ),
@@ -74,6 +73,7 @@ internal fun ExamRegistrationScreen(data: ExamRegistrationRecord, isDemo: Boolea
                     GroupItem(
                         title = "Exam registration",
                         tag = "exam-registration.summary",
+                        icon = Lucide.SquareCheckBig,
                         supporting = parts.joinToString(" · "),
                     )
                 }
@@ -95,6 +95,7 @@ internal fun ExamRegistrationScreen(data: ExamRegistrationRecord, isDemo: Boolea
                             // and duplicate test tags make the rows
                             // indistinguishable.
                             tag = "exam-registration.row.$index",
+                            icon = Lucide.SquareCheckBig,
                             supporting = examRegistrationSupporting(row, data.semester),
                             trailing = {
                                 val status = row.status?.clean()?.takeIf { it.isNotEmpty() }
@@ -102,7 +103,7 @@ internal fun ExamRegistrationScreen(data: ExamRegistrationRecord, isDemo: Boolea
                                     StatusChip(
                                         label = status,
                                         tone = AppTheme.tones.accentTone,
-                                        modifier = Modifier.padding(start = 8.dp),
+                                        modifier = Modifier.padding(start = Space.sm),
                                     )
                                 }
                             },

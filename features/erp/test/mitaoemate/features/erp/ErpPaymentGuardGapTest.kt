@@ -8,7 +8,8 @@ import kotlin.test.assertTrue
  * Audit-gap pins for the payment guard: fee-office route names, the reversed
  * flat exam-fee spellings, benign payable headings, `<base href>` resolution
  * and present-but-empty formmethod/formaction. Payment stays permanently
- * out; read-only fees and benign OD-type submits stay allowed.
+ * out; read-only fees stay allowed, and OD-type routes are not payment —
+ * they are refused by the write guard instead, while submit is disabled.
  */
 class ErpPaymentGuardGapTest {
     @Test
@@ -44,8 +45,8 @@ class ErpPaymentGuardGapTest {
             assertTrue(isBlockedErpPage(ErpPage(url, "Fees Details", "Academic")), url)
         }
         assertTrue(erpPageStartedBlocked("https://mitaoe.mastersofterp.in/erp/generateChallan"))
-        // Read-only fees, exam feedback, ordinary company pages and benign
-        // OD-type routes stay listed and loadable.
+        // Read-only fees, exam feedback, ordinary company pages and the
+        // on-duty-leave read page stay listed and loadable.
         for (url in listOf(
             "student/feesDetails",
             "student/fees-details",
@@ -53,12 +54,22 @@ class ErpPaymentGuardGapTest {
             "student/company/university",
             "student/company",
             "student/glimpses",
-            "student/odApply",
-            "student/applyOd",
             "student/onDutyLeave",
         )) {
             assertFalse(isPaymentLikeErpMenuUrl(url), url)
             assertFalse(isBlockedErpPage(ErpPage(url, "Fees Details", "Academic")), url)
+        }
+        // OD application routes are not payment and must not be
+        // payment-blocked; they are write actions, so the write guard
+        // (folded into isBlockedErpPage) refuses them while submit is
+        // disabled — BlockWrite, never BlockPayment.
+        for (url in listOf(
+            "student/odApply",
+            "student/applyOd",
+        )) {
+            assertFalse(isPaymentLikeErpMenuUrl(url), url)
+            assertTrue(isWriteLikeErpMenuUrl(url), url)
+            assertTrue(isBlockedErpPage(ErpPage(url, "Fees Details", "Academic")), url)
         }
         assertFalse(erpPageStartedBlocked("https://mitaoe.mastersofterp.in/erp/feesDetails"))
     }

@@ -55,6 +55,11 @@ boltffi = "0.32.1"
 getrandom = "0.4"
 hex = "0.4"
 http-body-util = "0.1"
+# Login-value RSA (erp-client::login_crypto): the ERP page serves an
+# RSA-2048 public key and encryptData()s `nonce|value` under PKCS#1 v1.5.
+# Only that padding + OS randomness; no PEM/DER signing surface beyond
+# `encoding` (key construction from modulus/exponent bytes).
+rsa = { version = "0.10.0", default-features = false, features = ["encoding", "getrandom", "pkcs1v15"] }
 httpdate = "1"
 sha2 = "0.11"
 thiserror = "2"

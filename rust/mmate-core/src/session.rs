@@ -165,7 +165,9 @@ impl Core {
     ) -> Result<SignIn, CoreError> {
         let _turn = self.shared.session_turn.lock().await;
         let account = Account {
-            username: username.trim().to_uppercase(),
+            // Trim only, case preserved: ERP IDs are case-sensitive
+            // (`erp_proto::auth::normalise_identifier`).
+            username: username.trim().to_owned(),
             password: SecretString::from(password),
             registration_number: None,
         };
@@ -207,7 +209,9 @@ impl Core {
     ) -> Result<LoginChallengeFetch, CoreError> {
         let _turn = self.shared.session_turn.lock().await;
         let account = Account {
-            username: username.trim().to_uppercase(),
+            // Trim only, case preserved: ERP IDs are case-sensitive
+            // (`erp_proto::auth::normalise_identifier`).
+            username: username.trim().to_owned(),
             password: SecretString::from(password),
             registration_number: None,
         };
@@ -1371,6 +1375,11 @@ impl Core {
         PendingCookieRestore {
             cookies: session.cookies.clone(),
             carry,
+            // The file's own cookie header, when it carried one: the
+            // legacy restore above filed it under the legacy origin,
+            // so the ERP client cannot read it back from the jar —
+            // it is adopted from here after activation instead.
+            file_cookies: saved.as_ref().and_then(|saved| saved.cookies.clone()),
             // Without cookies in the file they are the shared store's,
             // which this session cannot read until activation: the
             // restore above judged `has_cookies` on its still-empty
@@ -1388,7 +1397,7 @@ impl Core {
     pub(crate) fn finish_restore_cookies(
         &self,
         pending: PendingCookieRestore,
-        session: Option<&Session>,
+        session: Option<&mut Session>,
     ) {
         pending
             .cookies
@@ -1400,20 +1409,63 @@ impl Core {
     /// store is this session's: only then can it see the store's
     /// cookies and judge itself authenticated (CSRF + regno + a cookie
     /// to send them with), instead of reporting the restored session
-    /// expired and signing in afresh on every launch. No saved session
-    /// (cookies were in the file, or none was saved), no reachable
+    /// expired and signing in afresh on every launch. The ERP client
+    /// adopts the same cookies here: without that it restarted
+    /// `SignedOut` however live the restored jar was, and every
+    /// bridge fetch/sweep answered manual-sign-in until something
+    /// (the WebView) happened to adopt them. Adopted is not
+    /// trusted — the client moves to `Unknown` and its first fetch
+    /// validates the cookies against ERP; a dead jar still ends in
+    /// a manual sign-in, never a credential replay. No reachable
     /// session, or a superseded activation: nothing to resume.
-    fn resume_after_activation(&self, pending: &PendingCookieRestore, session: Option<&Session>) {
-        let (Some(saved), Some(session)) = (&pending.saved, session) else {
+    fn resume_after_activation(
+        &self,
+        pending: &PendingCookieRestore,
+        session: Option<&mut Session>,
+    ) {
+        let Some(session) = session else {
             return;
         };
-        match session.client.restore_persisted_session(saved) {
-            Ok(()) => info!(
-                authenticated = session.client.is_authenticated(),
-                "session resumed on the shared store"
-            ),
-            Err(error) => warn!(%error, "saved session not resumed"),
+        if let Some(saved) = &pending.saved {
+            match session.client.restore_persisted_session(saved) {
+                Ok(()) => info!(
+                    authenticated = session.client.is_authenticated(),
+                    "session resumed on the shared store"
+                ),
+                Err(error) => warn!(%error, "saved session not resumed"),
+            }
         }
+        // The file's header when it carried one (filed under the
+        // legacy origin by the restore above, unreadable back at
+        // ERP's), else the shared store's at ERP's origin — read
+        // only now, after activation, so a superseded or another
+        // student's store was already cleared and lends nothing.
+        let header = pending.file_cookies.clone().or_else(|| {
+            page_client::session::CookieStore::header_for(
+                session.cookies.as_ref(),
+                &format!("{}/", crate::transport::ERP_ORIGIN),
+            )
+        });
+        let Some(header) = header else {
+            return;
+        };
+        let Some(erp) = session.erp.as_mut() else {
+            return;
+        };
+        if erp.state() != ErpSessionState::SignedOut {
+            return;
+        }
+        let lines: Vec<String> = header
+            .split(';')
+            .map(str::trim)
+            .filter(|pair| pair.contains('='))
+            .map(|pair| format!("{pair}; Path=/; Secure"))
+            .collect();
+        erp.adopt_host_cookies(&lines, self.unix_now_u64());
+        info!(
+            state = ?erp.state(),
+            "restored cookies adopted into the ERP client"
+        );
     }
 
     /// [`Self::finish_restore_cookies`] for the synchronous [`Core::current`]
@@ -1425,7 +1477,7 @@ impl Core {
         &self,
         pending: PendingCookieRestore,
         epoch: u64,
-        session: Option<&Session>,
+        session: Option<&mut Session>,
     ) {
         let shared = &self.shared;
         let activated = pending
@@ -1446,7 +1498,7 @@ impl Core {
     /// Restores `saved` into `session` (not installed yet) and makes it the shared store's
     /// session. Without cookies in `saved`, the store's are this session's and stay; no `saved`:
     /// the store starts empty.
-    pub(crate) fn restore(&self, session: &Session, saved: Option<PersistedErpSession>) {
+    pub(crate) fn restore(&self, session: &mut Session, saved: Option<PersistedErpSession>) {
         let pending = self.restore_client_only(session, saved);
         self.finish_restore_cookies(pending, Some(session));
     }
@@ -1456,6 +1508,10 @@ impl Core {
 pub(crate) struct PendingCookieRestore {
     cookies: Arc<SessionCookies>,
     carry: bool,
+    /// The saved session's own cookie header (`cookies: Some(..)`),
+    /// adopted into the ERP client after activation; `None` when
+    /// the cookies are the shared store's to read then.
+    file_cookies: Option<String>,
     /// The saved session when its cookies are the shared store's
     /// (`cookies: None`): resumed into the client after activation,
     /// the first moment it can see them.

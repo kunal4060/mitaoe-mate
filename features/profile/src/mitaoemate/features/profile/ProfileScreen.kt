@@ -136,7 +136,7 @@ private fun Hero(data: ProfileRecord, erpPhoto: String?) {
     val scheme = MaterialTheme.colorScheme
     val tones = AppTheme.tones
     Box(
-        Modifier.fillMaxWidth().clip(SegmentShape).background(tones.accentTone.subtle)
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge).background(tones.accentTone.subtle)
             .heroCookie().testTag("profile.hero"),
     ) {
         Column(Modifier.padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 22.dp)) {

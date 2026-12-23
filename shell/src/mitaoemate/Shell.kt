@@ -205,10 +205,28 @@ fun Shell(nav: Nav) {
     val rootId = (nav.root as? Route.Screen)?.id
     val stackSize = nav.stack.size
     LaunchedEffect(tabs, rootId, stackSize) {
+        // Cold start: a fresh nav was rooted on the default first tab
+        // before settings loaded (see Nav.coldStartRoot); land on the
+        // configured first tab instead. Judged once — the pending root
+        // is cleared whatever the outcome, so later tab edits never yank
+        // the student — and only while the stack is untouched.
+        val pendingRoot = nav.coldStartRoot
+        if (pendingRoot != null) {
+            nav.coldStartRoot = null
+            // Live stack, not this composition's capture: the open-request
+            // effect above runs first and may already have headed the
+            // student somewhere this must not yank them back from.
+            val liveRootId = (nav.root as? Route.Screen)?.id
+            coldStartFirstTab(pendingRoot, liveRootId, nav.stack.size, tabs)?.let { nav.goTab(it) }
+        }
         if (isOrphanTabRoot(rootId, stackSize, tabs)) nav.goTab(tabs.first())
     }
 
-    val activeTabIndex = tabs.indexOf(nav.tab).coerceAtLeast(0)
+    // While a cold-start root is still to be judged (effect above), the
+    // pager and bar already stand on the configured first tab it will
+    // move to, so landing there is not a visible glide from the default.
+    val pendingFirstTab = coldStartFirstTab(nav.coldStartRoot, rootId, stackSize, tabs)
+    val activeTabIndex = tabs.indexOf(pendingFirstTab ?: nav.tab).coerceAtLeast(0)
     val tabPager = rememberPagerState(initialPage = activeTabIndex) { tabs.size }
     var scrubbing by remember { mutableStateOf(false) }
     val scrubTarget = remember { MutableStateFlow<Float?>(null) }

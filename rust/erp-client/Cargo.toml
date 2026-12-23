@@ -20,6 +20,8 @@ test-util = []
 
 [dependencies]
 erp-proto = { path = "../erp-proto" }
+base64 = { workspace = true }
+rsa = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 httpdate = { workspace = true }
@@ -33,6 +35,8 @@ webpki-roots = { workspace = true, optional = true }
 erp-client = { path = ".", features = ["reqwest", "test-util"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 serde_json = { workspace = true }
+# Test keypair generation for login_crypto (SysRng as rsa's RNG).
+getrandom = { workspace = true }
 
 [lints]
 workspace = true
