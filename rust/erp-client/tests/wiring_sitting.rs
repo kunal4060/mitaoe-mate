@@ -69,6 +69,7 @@ const STUDENT_DETAIL_PAGE: &str = r#"<!DOCTYPE html><html><body>
 <a href="/enc-session-1/tab-fees">Fees Details</a>
 <a href="/enc-session-1/tab-attendance">Attendance Details</a>
 <a href="/enc-session-1/tab-marks">Internal Marks</a>
+<a href="/enc-session-1/tab-result">Result Details</a>
 <a href="/enc-session-1/online-payment">Online Payment</a>
 </body></html>"#;
 
@@ -521,5 +522,82 @@ async fn menu_page_get_fallback_and_disabled_spec_stay_sitting_safe() {
         before,
         "hostel_fees: nothing sent"
     );
+    assert_no_payment_requested(&transport);
+}
+
+/// Result Details tab before a Semester/Year radio is selected
+/// (browser-proven 23 Dec 2026: radios I | II only, table after
+/// selection; postback mechanics uncaptured). Invented markup in
+/// the generic radio+label shape.
+const RESULTS_PRE_SELECTION: &str = r#"<!DOCTYPE html><html><body>
+<h3>Result Details</h3>
+<input id="r1" type="radio" name="sem" value="1"><label for="r1">I</label>
+<input id="r2" type="radio" name="sem" value="2"><label for="r2">II</label>
+</body></html>"#;
+
+/// Result Details after the Sem II radio: checked radio beside
+/// the verified 10-column summary table. Figures invented; the
+/// printed CGPA is carried verbatim, never recomputed.
+const RESULTS_SEM_II: &str = r#"<!DOCTYPE html><html><body>
+<h3>Result Details</h3>
+<input id="r1" type="radio" name="sem" value="1"><label for="r1">I</label>
+<input id="r2" type="radio" name="sem" value="2" checked="checked"><label for="r2">II</label>
+<table>
+<tr><th>Show</th><th>Session</th><th>Section</th><th>Registered Courses</th>
+<th>Failed Courses</th><th>Registered Credits</th><th>Earned Credits</th>
+<th>SGPA</th><th>CGPA</th><th>Result Date</th></tr>
+<tr><td></td><td>SESSION-B</td><td>SEC-1</td><td>12</td><td>0</td>
+<td>22</td><td>22</td><td>7.58</td><td>7.51</td><td>01-Jun-2026</td></tr>
+</table>
+</body></html>"#;
+
+#[tokio::test]
+async fn results_tab_get_is_honest_until_radio_postback_captured() {
+    let (transport, mut client) = setup();
+    login(&transport, &mut client).await;
+
+    // FIX E: the generic bridge fetch works — menu → Student
+    // Complete Detail → Result Details tab anchor → plain GET
+    // built by the spec itself (no ReconPending fallback, no
+    // guessed radio POST). Landing on the pre-selection radio
+    // page is honestly unavailable: ReconPending, never an
+    // empty "not published" payload, and exactly one GET (the
+    // tab) after the parent page — no postback is attempted.
+    let posts_before = transport.count_method(Method::Post);
+    transport.push_html(STUDENT_DETAIL_PAGE);
+    transport.push_html(RESULTS_PRE_SELECTION);
+    let error = client
+        .fetch_page(&pagespec::RESULTS, &Query::NONE, NOW)
+        .await
+        .expect_err("pre-selection page is unavailable, not empty");
+    assert_eq!(
+        error,
+        ClientError::Erp(ErpError::ReconPending("results".to_string()))
+    );
+    assert_eq!(
+        transport.count_method(Method::Post),
+        posts_before,
+        "no guessed radio postback sent"
+    );
+    assert_eq!(
+        request_paths(&transport).last().map(String::as_str),
+        Some("/enc-session-1/tab-result")
+    );
+
+    // When the served tab page prints a checked radio beside
+    // the table, the same GET parses it: row labelled by the
+    // radio semester, printed SGPA/CGPA verbatim.
+    transport.push_html(STUDENT_DETAIL_PAGE);
+    transport.push_html(RESULTS_SEM_II);
+    let results = client
+        .fetch_page(&pagespec::RESULTS, &Query::NONE, NOW)
+        .await
+        .expect("selected results page parses");
+    assert_eq!(results.semester.as_deref(), Some("II"));
+    assert_eq!(results.summaries.len(), 1);
+    assert_eq!(results.summaries[0].sgpa, Some(7.58));
+    assert_eq!(results.summaries[0].cgpa, Some(7.51));
+    assert_eq!(results.cgpa, Some(7.51), "printed CGPA, never recomputed");
+    assert!(!pagespec::RESULTS.is_empty(&results));
     assert_no_payment_requested(&transport);
 }

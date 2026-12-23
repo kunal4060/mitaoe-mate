@@ -170,9 +170,12 @@ impl Core {
     }
 
     /// The semester list or pick changed: the picker or the shell follows.
+    /// Only an actual choice (demo/backup list, [`crate::semester_choice::pickable`])
+    /// can move the phase onto the picker; a real account's sole fixed term
+    /// coming or going leaves the shell up (degraded until discovery re-picks).
     pub(crate) fn pick_changed(&self, state: &SemesterState) {
-        let picked =
-            matches!(state, SemesterState::Ready { semesters, .. } if semesters.selected.is_some());
+        let picked = crate::semester_choice::picked(state);
+        let pickable = crate::semester_choice::pickable(state);
         // Setup is read under the phase lock, so the transition cannot act
         // on a value a concurrent `onboarding_done` has just replaced. In
         // the demo preview the pick is RAM-only: reading the real student's
@@ -189,7 +192,14 @@ impl Core {
         } else {
             self.setup()
         };
-        self.step_phase_locked(&mut phase, SessionEvent::PickChanged { picked, setup });
+        self.step_phase_locked(
+            &mut phase,
+            SessionEvent::PickChanged {
+                picked,
+                pickable,
+                setup,
+            },
+        );
     }
 
     /// How far this install got with the setup page.
@@ -246,9 +256,10 @@ impl Core {
             self.stop_access_watch();
             if matches!(phase, AppPhase::LoadingAccount { .. }) {
                 let semesters = self.semester_read_cache(mint_flow_id("semesters.check"));
-                let picked = matches!(&semesters, SemesterState::Ready { semesters, .. } if semesters.selected.is_some());
                 self.step_phase(SessionEvent::AccountRead {
-                    picked,
+                    picked: crate::semester_choice::picked(&semesters),
+                    // The demo bundle is a multi-option list: its picker stays.
+                    pickable: crate::semester_choice::pickable(&semesters),
                     setup: Setup::Done,
                 });
             }
@@ -293,7 +304,11 @@ impl Core {
 
     /// Finishes admitting a signed-in student past `LoadingAccount` / `InviteGate`: starts
     /// forwarding keep, optional background proof, and reads the saved semester pick to move
-    /// `AppPhase` to `PickingSemester` / `Onboarding` / `Ready`.
+    /// `AppPhase` on. A real account enters directly (`Onboarding` / `Ready`) — MasterSoft
+    /// fixes the current term, so there is no semester to choose; with no pick yet, term
+    /// discovery refreshes in the background and a failure leaves the degraded shell up
+    /// (the state carries the problem for Settings/pages), never a picker trap. Only a
+    /// demo/backup list with an actual choice and no pick lands on `PickingSemester`.
     pub(crate) fn admit_account(self: &Arc<Self>, run_background_proof: bool) {
         // While the session is likely live; the address may have moved, so the app reads it again.
         let core = self.clone();
@@ -321,11 +336,27 @@ impl Core {
                 .detach();
         }
         let semesters = self.semester_read_cache(mint_flow_id("semesters.check"));
-        let picked = matches!(&semesters, SemesterState::Ready { semesters, .. } if semesters.selected.is_some());
+        let picked = crate::semester_choice::picked(&semesters);
         self.step_phase(SessionEvent::AccountRead {
             picked,
+            pickable: crate::semester_choice::pickable(&semesters),
             setup: self.setup(),
         });
+        // No pick on a real account: discover the fixed current term behind
+        // entry (it auto-picks on success). Not the demo — its list is the
+        // bundle's, refreshed by its picker/settings — and not when a pick
+        // is already held. A failure lands in the semester state as
+        // `Failed`/stale for the shell to show; the phase does not move.
+        if !picked && !self.is_demo() && !self.is_demo_preview() {
+            let core = self.clone();
+            let discover = mint_flow_id("semesters.discover");
+            self.schedule
+                .runtime
+                .spawn(&discover.clone(), async move {
+                    core.semester_refresh(discover, "admit".into()).await;
+                })
+                .detach();
+        }
         // Warm sealed Backup state after `AppPhase` leaves `LoadingAccount` so Keystore decrypt
         // never blocks cold startup or the single async runtime worker ahead of the first frame.
         self.schedule_backup_warm();

@@ -152,6 +152,20 @@ demo-only build no real account can sign in anyway (`DemoGate.kt:22-27`).
   semester/session toggle, and there is no ERP semester-list shape in
   `erp-proto` to feed the picker. Adapter must synthesise stable ids from
   printed labels without inventing semesters.
+  **FIX H correction (23 Dec 2026, 12:44 IST, browser-proven;
+  [SEMESTER-SYSTEM-FIX-H-23DEC.md](SEMESTER-SYSTEM-FIX-H-23DEC.md)
+  governs):** that picker model is **retired for MITAOE** — MasterSoft
+  has **no global semester picker**, current **Sem III is fixed
+  text**, session **DECEMBER 2026** (MAY 2026 / DECEMBER 2025 also
+  offered), **attendance dropdown III** (I, II also offered),
+  **results radios I, II**, and **course/fees/marks/dashboard have no
+  picker**; **CGPA printed 8.17** in that check. So B3 is not "feed
+  the picker": it is **direct entry** — screens open on the ERP's
+  current data with no chosen/synthesised `semester_id` gate, identity
+  is taken from printed labels after fetch, and only the ERP's own
+  per-page controls (attendance dropdown, results radios, session
+  options) are mirrored, locally. No semester list is synthesised.
+  The payment page was not used in that check; fees stay read-only.
 - **B4 — Freshness fields don't line up.** ERP pages stamp
   `fetched_at_unix: u64` per page (e.g. `types.rs:566,670,731,840,980,1026`);
   legacy models carry `updated_at: i64` plus the page-watch `updatedAt`

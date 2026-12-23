@@ -12,25 +12,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Sparkles
 import kotlinx.coroutines.delay
 import mitaoemate.core.CustomRow
-import mitaoemate.data.SemesterChoice
 import mitaoemate.features.settings.BackgroundSyncSetting
 import mitaoemate.features.settings.InsightsSetting
 import mitaoemate.features.settings.LiveUpdatesSetting
 import mitaoemate.ui.LocalUser
 import mitaoemate.ui.Space
-import mitaoemate.ui.shortSemesterName
+import mitaoemate.ui.appStrings
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun Onboarding(onDone: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val host = LocalHostAppActions.current
-    val semester = SemesterChoice.semesters?.let { list -> list.items.firstOrNull { it.id == list.selected } }
+    val strings = appStrings
+    // Generic on purpose, term known or not: MITAOE has no semester to
+    // choose before entry (the ERP prints the current term and the
+    // first fetch reads it), so onboarding never claims a semester is
+    // ready and never waits on one being discovered.
     // Done fires a core call and the phase only flips when it lands; a second tap
     // in between must not fire it again. Keyed on the account: saveable state
     // outlives this screen, so the previous student's tap restored Done
@@ -48,7 +54,7 @@ fun Onboarding(onDone: () -> Unit) {
     Box(Modifier.fillMaxSize().background(scheme.background).systemBarsPadding().testTag("onboarding.screen"), Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxSize()) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                Box(Modifier.padding(start = Space.xl, top = Space.xxl).size(140.dp, 104.dp)) {
+                Box(Modifier.padding(start = Space.xl, top = Space.xxl).size(140.dp, 104.dp).clearAndSetSemantics {}) {
                     Box(Modifier.offset(56.dp, 46.dp).size(52.dp).background(scheme.tertiaryContainer, MaterialShapes.Circle.toShape()))
                     Box(Modifier.offset(88.dp, 0.dp).size(38.dp).rotate(18f).background(scheme.secondaryContainer, MaterialShapes.Square.toShape()))
                     Box(Modifier.size(88.dp).background(scheme.primaryContainer, MaterialShapes.Cookie9Sided.toShape()), Alignment.Center) {
@@ -56,15 +62,10 @@ fun Onboarding(onDone: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(Space.lg))
-                Text("Make it yours", Modifier.padding(horizontal = Space.xl), style = MaterialTheme.typography.displaySmallEmphasized)
+                Text(strings.onboardingTitle, Modifier.padding(horizontal = Space.xl).semantics { heading() }, style = MaterialTheme.typography.displaySmallEmphasized)
                 Spacer(Modifier.height(Space.sm))
                 Text(
-                    // No semester picked/loaded yet: don't claim one is ready.
-                    if (semester != null) {
-                        "${shortSemesterName(semester)} is ready. Turn on what you'd like — you can change any of these later in Settings."
-                    } else {
-                        "Turn on what you'd like — you can change any of these later in Settings."
-                    },
+                    strings.onboardingBody,
                     Modifier.padding(horizontal = Space.xl),
                     style = MaterialTheme.typography.bodyLarge,
                     color = scheme.onSurfaceVariant,
@@ -84,7 +85,7 @@ fun Onboarding(onDone: () -> Unit) {
                     .heightIn(min = ButtonDefaults.MediumContainerHeight).testTag("onboarding.done"),
                 shapes = ButtonDefaults.shapes(),
             ) {
-                Text("Done", style = MaterialTheme.typography.titleSmall)
+                Text(strings.done, style = MaterialTheme.typography.titleSmall)
             }
         }
     }

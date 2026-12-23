@@ -53,7 +53,7 @@ fun <T> rememberGuide(key: Any, cached: (Core) -> T?, fetch: suspend (Core, Stri
                     problem = when {
                         e is GuideError.NeedsUpdate -> Problem(ProblemKind.UNEXPECTED, "Update the app", "This page needs a newer version of the app.", f, retryable = false, userInitiated = true, scope = null)
                         e is GuideError -> Problem(ProblemKind.OFFLINE, "Couldn't load page", "Check your internet connection and try again.", f, retryable = true, userInitiated = true, scope = null)
-                        else -> Problem(ProblemKind.UNEXPECTED, "Couldn't load page", "Please try again. If this keeps happening, tap Details to report it.", f, retryable = true, userInitiated = true, scope = null)
+                        else -> Problem(ProblemKind.UNEXPECTED, "Couldn't load page", "Try again in a moment — if it keeps happening, update MITAOE Mate and try again.", f, retryable = true, userInitiated = true, scope = null)
                     }
                 }
         }

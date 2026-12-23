@@ -2,9 +2,22 @@
 //! 22 Dec 2026 (`docs/REAL-STRUCTURE-ANALYSIS-22DEC.md`).
 //!
 //! Real shape: the tab first prints Semester/Year radios `[I | II]`
-//! and the table appears only after a radio is selected — selecting
-//! it is the request builder's job; this parser reads the table
-//! only and never invents the semester from the radio. The table
+//! (browser-proven 23 Dec 2026: I and II only, no radio for the
+//! in-progress semester) and the table appears only after a radio
+//! is selected. The radio postback mechanics are uncaptured, so
+//! the generic tab GET (see `pagespec::RESULTS`) can land on the
+//! pre-selection page: that shape — Result Details plus roman
+//! radios, none checked, no table — is recognised and refused as
+//! [`ErpError::ReconPending`], the honest unavailable state. It is
+//! never a recognised empty (results may well be published behind
+//! the radios) and never layout drift. Capture still needed: the
+//! radio group's field name/values, postback event target/argument
+//! and viewstate handling, and whether one selection returns one
+//! row or every row. When the served page *does* print a checked
+//! roman radio beside the table, that printed selection labels
+//! the payload's `semester` (exactly one checked radio, roman
+//! label only — an absent/ambiguous selection stays `None`, never
+//! invented from row position). The table
 //! has the exact headers `[Show | Session | Section | Registered
 //! Courses | Failed Courses | Registered Credits | Earned Credits
 //! | SGPA | CGPA | Result Date]`, one row per semester, and the
@@ -31,13 +44,17 @@
 //! number is a loud layout error, never coerced. One drifted row
 //! fails the whole page rather than publishing a partial result.
 //! The top-level `session`/`sgpa`/`cgpa` mirror the last summary
-//! row for existing consumers; `semester` stays `None` on the real
-//! path (the table prints no semester column) and `courses` stays
-//! empty (the tab prints no per-course rows).
+//! row for existing consumers; `semester` is the checked radio's
+//! printed roman label when exactly one is checked (the table
+//! itself prints no semester column), else `None`; `courses`
+//! stays empty (the tab prints no per-course rows).
 //!
 //! Recognised empties: the anchored header with no data rows (or a
 //! merged no-records row), and a Result Details page printing only
-//! a no-records marker. The mock fixture format (`data-mock-row`,
+//! a no-records marker — but only once a selection is made (or no
+//! radios print): unchecked radios plus a no-records marker is
+//! still the pre-selection page, refused as above. The mock
+//! fixture format (`data-mock-row`,
 //! see `parsers::mod` docs) remains as a fallback for fixtures
 //! only, selected by its explicit marker.
 //!
@@ -146,16 +163,29 @@ fn is_results_header(cells: &[String]) -> bool {
 fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<ResultData> {
     let cleaned = strip_comments_and_raw_text(html);
     let rows = extract_rows(&cleaned)?;
+    // The printed Semester/Year selection, when the page carries
+    // one: exactly one checked roman radio labels the payload.
+    let radios = roman_radios(&cleaned);
+    let checked_semester = checked_radio_semester(&radios);
 
     let Some(header_index) = rows.iter().position(|row| is_results_header(&row.cells)) else {
-        // No anchored table. The one recognised shape left is the
-        // empty tab: a Result Details page whose only content is a
-        // no-records marker. Anything else (login bounce, another
-        // tab, the pre-radio-select page, drift) is loud, never
-        // "not published".
+        // No anchored table. First the pre-selection page (FIX E):
+        // Result Details with its roman radios printed and none
+        // checked — the generic tab GET landed before a selection
+        // the app cannot yet post (mechanics uncaptured). That is
+        // honestly unavailable, never "not published": it wins
+        // over the empty shape below even if the page also prints
+        // a no-records placeholder grid.
+        if is_pre_selection_page(&cleaned, &radios) {
+            return Err(ErpError::ReconPending(PAGE.to_string()));
+        }
+        // The one recognised shape left is the empty tab: a Result
+        // Details page whose only content is a no-records marker.
+        // Anything else (login bounce, another tab, drift) is
+        // loud, never "not published".
         if is_recognised_empty_page(&cleaned) {
             return Ok(ResultData {
-                semester: None,
+                semester: checked_semester,
                 session: None,
                 courses: Vec::new(),
                 sgpa: None,
@@ -237,9 +267,12 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<ResultData> {
     }
     // Mirror the last (latest printed) row into the legacy
     // top-level fields; per-semester figures stay in `summaries`.
+    // `semester` is the checked radio's printed label (the row's
+    // semester identity when one selection produced this page),
+    // never inferred from row position or count.
     let last = summaries.last();
     Ok(ResultData {
-        semester: None,
+        semester: checked_semester,
         session: last.and_then(|summary| summary.session.clone()),
         courses: Vec::new(),
         sgpa: last.and_then(|summary| summary.sgpa),
@@ -489,6 +522,145 @@ fn is_recognised_empty_page(cleaned: &str) -> bool {
             return true;
         }
         from = end + 1;
+    }
+    false
+}
+
+/// One printed Semester/Year radio: its roman label text and
+/// whether the served page marks it checked. Generic HTML only —
+/// the label is the visible text beside the input (ASP.NET
+/// RadioButtonList shape `<input type="radio" …><label>II</label>`
+/// or a wrapping `<label>`), never the input's `value` (uncaptured
+/// mechanics: a value could be an id, not the semester) and never
+/// a guessed field name.
+struct RomanRadio {
+    label: String,
+    checked: bool,
+}
+
+/// Roman semester labels the tab may print (I | II proven 23 Dec
+/// 2026; later semesters join as the ERP offers them — the app
+/// reflects printed options, it never synthesises one).
+fn is_roman_semester(token: &str) -> bool {
+    matches!(
+        token,
+        "I" | "II" | "III" | "IV" | "V" | "VI" | "VII" | "VIII" | "IX" | "X" | "XI" | "XII"
+    )
+}
+
+/// Every radio input whose printed label is a roman semester, in
+/// document order. A radio with no roman label beside it (the
+/// attendance Semester/Session radios, an unlabelled control) is
+/// not a semester option and is ignored, so neighbouring tabs
+/// never label a result.
+fn roman_radios(cleaned: &str) -> Vec<RomanRadio> {
+    let lower = cleaned.to_ascii_lowercase();
+    let mut radios = Vec::new();
+    let mut from = 0;
+    while radios.len() < 64 {
+        let Some(start) = find_tag(&lower, "input", from) else {
+            break;
+        };
+        let Some(tag_end) = tag_close(&lower, start) else {
+            break;
+        };
+        let tag = lower.get(start..=tag_end).unwrap_or_default();
+        if attr_value_in_tag(tag, "type") == Some("radio") {
+            // Label text: visible text after the input, cut at the
+            // next input so an unlabelled radio never steals the
+            // next option's label. Bounded; a label is one token.
+            let after = tag_end + 1;
+            let segment_end = lower
+                .get(after..)
+                .and_then(|tail| tail.find("<input"))
+                .map_or(cleaned.len(), |offset| after + offset)
+                .min(after + 512)
+                .min(cleaned.len());
+            let segment = cleaned.get(after..segment_end).unwrap_or_default();
+            let label = visible_text(segment)
+                .split_whitespace()
+                .next()
+                .map(|token| {
+                    token
+                        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                        .to_ascii_uppercase()
+                })
+                .filter(|token| is_roman_semester(token));
+            if let Some(label) = label {
+                radios.push(RomanRadio {
+                    label,
+                    checked: has_attr_in_tag(tag, "checked"),
+                });
+            }
+        }
+        from = tag_end + 1;
+    }
+    radios
+}
+
+/// The printed selection: exactly one checked roman radio labels
+/// the payload. None checked (pre-selection page) or several
+/// checked (ambiguous groups) stays `None` — the semester is
+/// never inferred from row position, count or session text.
+fn checked_radio_semester(radios: &[RomanRadio]) -> Option<String> {
+    let mut checked = radios.iter().filter(|radio| radio.checked);
+    match (checked.next(), checked.next()) {
+        (Some(only), None) => Some(only.label.clone()),
+        _ => None,
+    }
+}
+
+/// The pre-selection Result Details page: the page names itself,
+/// prints at least two distinct roman semester radios (I | II as
+/// proven), and none is checked — so no table can have been
+/// selected yet. Refused as `ReconPending` by the caller: the
+/// radio postback mechanics are uncaptured, and this shape must
+/// never collapse into a recognised empty ("not published") or
+/// layout drift. A single-radio page (a first-semester student)
+/// is not recognised here and stays loud layout drift until the
+/// capture confirms its shape.
+fn is_pre_selection_page(cleaned: &str, radios: &[RomanRadio]) -> bool {
+    if radios.iter().any(|radio| radio.checked) {
+        return false;
+    }
+    let mut labels: Vec<&str> = radios.iter().map(|radio| radio.label.as_str()).collect();
+    labels.sort_unstable();
+    labels.dedup();
+    labels.len() >= 2 && normalise_header(&visible_text(cleaned)).contains("result details")
+}
+
+/// Whether a lowercased tag carries attribute `wanted` at an
+/// attribute position, bare or valued (`checked`, `checked=""`,
+/// `checked="checked"` all count — presence is the HTML
+/// semantics). Quoted values are skipped whole, as in
+/// [`attr_value_in_tag`].
+fn has_attr_in_tag(tag: &str, wanted: &str) -> bool {
+    let bytes = tag.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if matches!(bytes.get(index), Some(b'"' | b'\'')) {
+            let quote = bytes.get(index).copied().unwrap_or(b'"');
+            index += 1;
+            while bytes.get(index).is_some_and(|byte| *byte != quote) {
+                index += 1;
+            }
+            index += 1;
+            continue;
+        }
+        let at_name = tag
+            .get(index..index + wanted.len())
+            .is_some_and(|word| word == wanted);
+        let before_ok = index == 0
+            || bytes
+                .get(index - 1)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/');
+        let after_ok = bytes
+            .get(index + wanted.len())
+            .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>'));
+        if at_name && before_ok && after_ok {
+            return true;
+        }
+        index += 1;
     }
     false
 }

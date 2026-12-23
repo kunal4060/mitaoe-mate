@@ -34,8 +34,16 @@
 //! computed figures live in `types` under their own names. ASP.NET
 //! control ids are matched by `_`-separated segment
 //! (`..._lvAttendanceDetails_...`, `..._lnkccode`), never by full
-//! generated id. Semester/session toggle markup ids are not verified,
-//! so both stay `None` on real pages — never invented. Summary
+//! generated id. Semester/session come from the selected option of
+//! the page's own semester/session combobox when printed (23 Dec
+//! 2026 browser check: Attendance Type [Semester checked |
+//! Session], semester dropdown selected `III` with `I`/`II` also
+//! offered — there is no global term picker); a combobox whose
+//! id/name names neither is read as the semester combobox only
+//! when its options are the consecutive roman sequence
+//! `I, II, III, …`. No explicit `selected` option, a blank/dash
+//! selection, or conflicting comboboxes leave the label `None` —
+//! never invented, never the first option. Summary
 //! geometry beyond label/value cells (Shape B's 5x2 block) is
 //! unverified for Shape A, so label/value pairs and a labels-row /
 //! values-row block are both read, anchored on the exact labels.
@@ -304,10 +312,41 @@ struct RealRow {
     has_code_link: bool,
 }
 
+/// One term label as the page's comboboxes print it: absent,
+/// one agreed selected value, or conflicting selections
+/// (ambiguous — reads as absent, never first-wins).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrintedLabel {
+    Absent,
+    Value(String),
+    Conflict,
+}
+
+impl PrintedLabel {
+    fn merge(&mut self, value: String) {
+        match self {
+            PrintedLabel::Absent => *self = PrintedLabel::Value(value),
+            PrintedLabel::Value(existing) if *existing == value => {}
+            PrintedLabel::Value(_) => *self = PrintedLabel::Conflict,
+            PrintedLabel::Conflict => {}
+        }
+    }
+
+    fn into_option(self) -> Option<String> {
+        match self {
+            PrintedLabel::Value(value) => Some(value),
+            PrintedLabel::Absent | PrintedLabel::Conflict => None,
+        }
+    }
+}
+
 struct RealScan {
     rows: Vec<RealRow>,
     has_list_view: bool,
     has_password_input: bool,
+    /// Selected semester/session combobox values (see module docs).
+    semester: PrintedLabel,
+    session: PrintedLabel,
 }
 
 fn parse_real_attendance(html: &str, fetched_at_unix: u64) -> ErpResult<AttendanceData> {
@@ -727,9 +766,10 @@ fn parse_real_attendance(html: &str, fetched_at_unix: u64) -> ErpResult<Attendan
     };
 
     Ok(AttendanceData {
-        // Real toggle markup ids unverified: absent, never invented.
-        semester: None,
-        session: None,
+        // Selected combobox options as printed (see module docs);
+        // absent/conflicting stays `None`, never invented.
+        semester: checked_term_label("semester combobox", scan.semester.into_option())?,
+        session: checked_term_label("session combobox", scan.session.into_option())?,
         summary,
         courses,
         fetched_at_unix,
@@ -1135,6 +1175,99 @@ fn is_hidden_attrs(attrs: &str) -> bool {
     })
 }
 
+/// One visible combobox's contribution to the page's term labels
+/// (see module docs). The combobox is the semester/session one
+/// when its `id`/`name` says so; a combobox naming neither counts
+/// as the semester one only when its options are the consecutive
+/// roman sequence from `I` (the real dropdown offers `I`/`II`
+/// beside the selected `III`). Only an explicit `selected`
+/// option counts — the browser's first-option default is not a
+/// print — and a blank/dash selection is absent.
+fn read_term_combobox(attrs: &str, inner: &str, scan: &mut RealScan) {
+    // Options: (display text, value attribute, explicitly selected).
+    let mut options: Vec<(String, Option<String>, bool)> = Vec::new();
+    let mut from = 0;
+    while options.len() < 128 {
+        let Some(open) = find_ascii_ci(inner, "<option", from) else {
+            break;
+        };
+        // `<optionx>` is not an option.
+        let after_name = open + "<option".len();
+        if inner
+            .as_bytes()
+            .get(after_name)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+        {
+            from = after_name;
+            continue;
+        }
+        let Some(close) = tag_close(inner, open) else {
+            break;
+        };
+        let option_attrs = inner.get(after_name..close).unwrap_or_default();
+        let text_start = close + 1;
+        let text_end = inner
+            .get(text_start..)
+            .and_then(|tail| tail.find('<'))
+            .map_or(inner.len(), |rel| text_start + rel);
+        let text = cell_text(inner.get(text_start..text_end).unwrap_or_default());
+        let value = attr_value(option_attrs, "value").map(cell_text);
+        let selected = attr_value(option_attrs, "selected").is_some();
+        options.push((text, value, selected));
+        from = text_end;
+    }
+    if options.is_empty() {
+        return;
+    }
+    let identity = format!(
+        "{} {}",
+        decode_cell_entities(attr_value(attrs, "id").unwrap_or_default()),
+        decode_cell_entities(attr_value(attrs, "name").unwrap_or_default())
+    )
+    .to_ascii_lowercase();
+    let names_semester = identity.contains("semester");
+    let names_session = identity.contains("session");
+    // Display text is what the student sees selected; the value
+    // attribute is the fallback when the text is blank.
+    let display = |option: &(String, Option<String>, bool)| -> String {
+        if option.0.is_empty() {
+            option.1.clone().unwrap_or_default()
+        } else {
+            option.0.clone()
+        }
+    };
+    let roman_sequence = options.len() >= 2
+        && options.iter().enumerate().all(|(index, option)| {
+            const ROMAN: [&str; 12] = [
+                "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII",
+            ];
+            ROMAN
+                .get(index)
+                .is_some_and(|want| display(option).eq_ignore_ascii_case(want))
+        });
+    let target = match (names_semester, names_session) {
+        (true, false) => &mut scan.semester,
+        (false, true) => &mut scan.session,
+        (false, false) if roman_sequence => &mut scan.semester,
+        // Names both (ambiguous control) or neither without the
+        // roman shape: not a term combobox this page verified.
+        _ => return,
+    };
+    for option in options.iter().filter(|option| option.2) {
+        let value = display(option);
+        let value = value.trim().to_string();
+        // Blank, dash and placeholder (`-- Select Semester --`)
+        // selections print no term label.
+        let placeholder = value
+            .to_ascii_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == "select");
+        if !value.is_empty() && !matches!(value.as_str(), "-" | "–" | "—") && !placeholder {
+            target.merge(value);
+        }
+    }
+}
+
 fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
     const RAW_TEXT: [&str; 11] = [
         "script", "style", "textarea", "title", "template", "noscript", "select", "xmp", "iframe",
@@ -1148,6 +1281,8 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
         rows: Vec::new(),
         has_list_view: false,
         has_password_input: false,
+        semester: PrintedLabel::Absent,
+        session: PrintedLabel::Absent,
     };
     // Open elements: (tag name, carries the lvAttendanceDetails
     // segment, hidden). Hidden content is not printed content.
@@ -1334,10 +1469,22 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
 
         if RAW_TEXT.contains(&name.as_str()) && !self_closing {
             // Raw-text content is text until its close tag: a fake
-            // table inside a script invents no courses.
+            // table inside a script invents no courses. A visible
+            // combobox is the one raw-text element read before it
+            // is skipped: its selected option is the page's printed
+            // semester/session (module docs). Hidden comboboxes
+            // never reach here — the hidden branch above skips
+            // them whole.
             let needle = format!("</{name}");
             match find_ascii_ci(html, &needle, index) {
                 Some(end) => {
+                    if name == "select" {
+                        read_term_combobox(
+                            attrs,
+                            html.get(index..end).unwrap_or_default(),
+                            &mut scan,
+                        );
+                    }
                     index = tag_close(html, end).map_or(bytes.len(), |close| close + 1);
                 }
                 None => break,

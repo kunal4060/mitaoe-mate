@@ -48,7 +48,7 @@
 //!    click deeper: the parent table's course-code row carries the popup
 //!    target, resolved the same way, keyed by the `course_code` argument.
 //!
-//! **Request builders are still stubs, popup GET excepted.**
+//! **Request builders are still stubs, popup/results GET excepted.**
 //! Structure and labels are recon-verified, but request mechanics
 //! (form fields, semester/session toggle posts) are not captured
 //! yet, so menu/tab/dashboard builders validate their arguments and
@@ -60,7 +60,18 @@
 //! that same plain GET, while a `javascript:__doPostBack` / `#`
 //! row link — the ASP.NET shape the real tables may serve — stays
 //! an honest `ReconPending` until its postback mechanics are
-//! captured at a sitting. No builder guesses a form field.
+//! captured at a sitting. `results` builds that plain GET of its
+//! discovered Result Details tab href explicitly (FIX E, 23 Dec
+//! 2026): the tab's Semester/Year radios (I | II, browser-proven
+//! 23 Dec) gate the summary table, and the radio *postback*
+//! mechanics are still uncaptured, so a GET that lands on the
+//! pre-selection radio page parses as `ReconPending` (see
+//! `parsers::results`) — never as "no results published" and never
+//! as a guessed form post. Capture still needed before results can
+//! fetch every semester: the radio group's field name/values, the
+//! postback event target/argument and viewstate handling, and
+//! whether one selection returns one row or every row. No builder
+//! guesses a form field.
 //!
 //! Write actions (OD Apply submit, course/elective/exam registration,
 //! feedback submit, grievance filing) are deliberately
@@ -740,9 +751,10 @@ pub struct PageSpec<T> {
     /// Validates arguments, then builds the request for the authenticated
     /// session on `Query::discovered_href`. Stub
     /// ([`ErpError::ReconPending`], session-layer GET fallback) until
-    /// request mechanics are captured — except popup pages, whose
-    /// builder GETs a discovered navigable row href and refuses
-    /// postback/fragment shapes honestly (see `popup_request`).
+    /// request mechanics are captured — except popup pages and
+    /// `results`, whose builders GET a discovered navigable href
+    /// and refuse postback/fragment shapes honestly (see
+    /// `popup_request` / `discovered_get_request`).
     pub build_request: fn(&Query) -> ErpResult<Request>,
     /// Parses a response body into typed data, stamped `fetched_at_unix`.
     pub parse: fn(&str, u64) -> ErpResult<T>,
@@ -925,6 +937,21 @@ fn recon_pending(page: &str) -> ErpResult<Request> {
 /// session-scoped: it is never echoed into an error.
 fn popup_request(page: &str, query: &Query) -> ErpResult<Request> {
     query.require_arg("course_code")?;
+    discovered_get_request(page, query)
+}
+
+/// Generic page fetch: a plain GET of the session-discovered href
+/// for the page's label — the read navigation the portal menu/tab
+/// itself performs, and the safest fetch that needs no captured
+/// form mechanics. Shared by the popup builders (row href) and
+/// `results` (Result Details tab href; its radio postback is
+/// uncaptured, so this GET is all that may be sent — see the
+/// module docs). Same refusal shapes as `popup_request` documents:
+/// no href, fragment or `javascript:` postback href is
+/// [`ErpError::ReconPending`]; a malformed href is
+/// `InvalidArgument` before any network use, and the href is never
+/// echoed into an error.
+fn discovered_get_request(page: &str, query: &Query) -> ErpResult<Request> {
     let Some(href) = query.discovered_href else {
         return recon_pending(page);
     };
@@ -1160,13 +1187,30 @@ pub const RESULTS: PageSpec<ResultData> = PageSpec {
     args: &[],
     // Result Details tab. Examination > Student Related > Download
     // Grade Card is a separate document route, not this tab.
+    // Browser-proven 23 Dec 2026: the tab offers Semester/Year
+    // radios I | II only (no current-semester radio — its result
+    // is not published yet) and the summary table, with the ERP's
+    // printed SGPA/CGPA, appears after a radio is selected. The
+    // generic tab GET below is wired honestly; the radio postback
+    // mechanics are uncaptured (module docs list the capture
+    // needed), so a pre-selection page is ReconPending from the
+    // parser, never an empty "not published" cache and never a
+    // guessed POST. When a selection *is* printed (checked radio
+    // beside the table) the parser labels the payload with that
+    // radio's semester; figures stay exactly as printed, CGPA is
+    // never recomputed and there is no planner.
     nav: NavSpec::tab("Result Details"),
     cache_file: "results.json",
     freshness_ttl_secs: DAY,
     schema_version: SCHEMA_VERSION,
+    // Term-scoped under the current term even though summaries
+    // span past semesters: each row carries its own printed
+    // session label, and archiving a duplicate on rollover is
+    // harmless while a global file could be overwritten by a
+    // partial (single-radio) fetch.
     term_scoped: true,
     empty_policy: EmptyPolicy::LegitimatelyEmpty,
-    build_request: |_| recon_pending(results::PAGE),
+    build_request: |q| discovered_get_request(results::PAGE, q),
     parse: results::parse_results,
     // A non-finite/negative figure (SGPA/CGPA, credits, grade
     // points, total marks; corrupt cache or drift) is not data:
@@ -1964,6 +2008,52 @@ mod tests {
                 Err(ErpError::InvalidArgument(_))
             ));
         }
+    }
+
+    #[test]
+    fn results_builder_gets_only_the_discovered_tab_href() {
+        use crate::http::Method;
+
+        // FIX E: the generic Result Details tab fetch is wired —
+        // a plain GET of the session-discovered tab href, no
+        // guessed radio postback fields, no body.
+        let request = (RESULTS.build_request)(&Query {
+            term: None,
+            args: &[],
+            discovered_href: Some("https://mitaoe.mastersofterp.in/enc-session/result-details"),
+        })
+        .expect("discovered tab href builds");
+        assert_eq!(request.method, Method::Get);
+        assert_eq!(
+            request.url,
+            "https://mitaoe.mastersofterp.in/enc-session/result-details"
+        );
+        assert!(request.body.is_empty());
+        // No href yet / postback / fragment tab shapes stay honest
+        // ReconPending; malformed hrefs refuse before network use.
+        for href in [
+            None,
+            Some("javascript:__doPostBack('ctl00$tabResult','')"),
+            Some("#result"),
+        ] {
+            assert_eq!(
+                (RESULTS.build_request)(&Query {
+                    term: None,
+                    args: &[],
+                    discovered_href: href,
+                }),
+                Err(ErpError::ReconPending("results".to_string())),
+                "{href:?} must refuse as ReconPending"
+            );
+        }
+        assert!(matches!(
+            (RESULTS.build_request)(&Query {
+                term: None,
+                args: &[],
+                discovered_href: Some("data:text/html,x"),
+            }),
+            Err(ErpError::InvalidArgument(_))
+        ));
     }
 
     #[test]

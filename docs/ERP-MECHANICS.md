@@ -31,6 +31,17 @@
 > `Path=/`, `Secure`, `HttpOnly`). The post-login dashboard's size,
 > redirect chain and `Set-Cookie` are still **uncaptured**, pending a
 > browser sitting where Kunal reads the captcha himself.
+> **Semester system — FIX H (23 Dec 2026, 12:44 IST, browser-proven;
+> [SEMESTER-SYSTEM-FIX-H-23DEC.md](SEMESTER-SYSTEM-FIX-H-23DEC.md)
+> governs):** MasterSoft has **no global semester picker**; current
+> **Sem III is fixed printed text**; session **DECEMBER 2026** with
+> **MAY 2026 / DECEMBER 2025** also offered; **attendance dropdown III**
+> (I, II also offered); **results radios I, II**; **course/fees/marks/
+> dashboard have no picker**; **CGPA printed 8.17** (that account, that
+> check — display verbatim, never hard-code). The Vitap Mate picker
+> model is **retired for MITAOE**; screens use **direct entry** and
+> mirror only the per-page controls the ERP itself offers. The
+> **payment page was not used** in that check.
 > **Payment is never in the app or MCP; fees are read-only display.**
 > Only uncaptured popup/postback mechanics remain `ReconPending` —
 > not every builder, as the head below states. Everything below this
@@ -124,7 +135,13 @@ verified.
   never a silent miss. No fuzzy matching that could fetch the wrong page.
 - [O] Whether labels vary by semester/role, whether tabs/popups are
   separate requests or in-page fragments, popup endpoints, and the
-  semester/session toggle request shape (attendance has such a toggle [V]).
+  semester/session control **request shape**. The controls themselves
+  are now browser-proven (FIX H, 23 Dec 2026 12:44 IST;
+  SEMESTER-SYSTEM-FIX-H-23DEC.md): no global picker, Sem III fixed
+  text, session DECEMBER 2026 (MAY 2026 / DECEMBER 2025 also offered),
+  attendance dropdown III (I, II also offered), results radios I/II,
+  course/fees/marks/dashboard no picker. Only the postback mechanics
+  of changing those per-page controls remain [O].
   Form actions for write pages are likewise assumed per-session [I] and
   must be extracted from the served form at submit time, never hard-coded.
 
@@ -161,7 +178,12 @@ form + history. [V] Timetable is **slot + course code only — no faculty,
 no room** anywhere. [V] **No attendance threshold exists in the ERP**; the
 app applies **75%** itself as config, labelled app-side, until sourced.
 [V] Result Details and Marks Details were **empty** that session, so the
-SGPA/grade/credit schema is **unverified** and `ResultData` is provisional.
+SGPA/grade/credit schema was then **unverified** and `ResultData` is
+provisional. **Superseded in part (FIX H, 23 Dec 2026 12:44 IST):**
+results now offer radios **I, II** and the ERP prints a **CGPA of
+8.17** for that account — printed CGPA exists and is displayed
+verbatim; a grade scale/formula is still not sourced by that alone
+(SEMESTER-SYSTEM-FIX-H-23DEC.md).
 [V] Assignments is a verified **count**; detail behind it is unverified.
 
 Mapping ([V] route/columns where noted; [I] type/TTL design; TTLs from

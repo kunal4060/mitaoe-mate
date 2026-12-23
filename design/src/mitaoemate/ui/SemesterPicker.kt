@@ -34,13 +34,23 @@ fun SemesterPicker(selected: String, feature: String, onSelect: (String) -> Unit
     // and say so. A blank id never matches: selected "" means none chosen,
     // not "the blank-id row".
     var open by remember { mutableStateOf(false) }
+    // One real option is fixed (the ERP has no global picker): label
+    // only below, and a list shrinking to one under the open sheet
+    // closes it instead of leaving a one-row picker up.
+    val options = semesterOptions(semesters)
+    val canChange = options.size > 1
+    LaunchedEffect(options.size) { if (options.size == 1) open = false }
     val haptics = rememberHaptics()
     val shown = semesters.firstOrNull { it.id.isNotBlank() && it.id == selected }
     val picked = semesters.firstOrNull { it.id.isNotBlank() && it.id == SemesterChoice.selected }
     val strings = appStrings
     if (shown == null && !open) return
     if (shown != null) {
-        val label = listOf(shortSemesterName(shown), shown.note.trim()).filter { it.isNotBlank() }.joinToString(" ")
+        val label = if (canChange) {
+            listOf(shortSemesterName(shown), shown.note.trim()).filter { it.isNotBlank() }.joinToString(" ")
+        } else {
+            fixedSemesterLabel(shown)
+        }
         // By id, not whole-row equality: a refresh that only rewords the note
         // must not paint the current semester as "another" one. No picked row
         // (none chosen, or it left the list) is not "another" either: there is
@@ -51,17 +61,25 @@ fun SemesterPicker(selected: String, feature: String, onSelect: (String) -> Unit
                 .minimumInteractiveComponentSize() // row was ~37dp tall (P1 #10)
                 .padding(horizontal = Space.sm)
                 .clip(MaterialTheme.shapes.small)
-                .clickable(onClickLabel = strings.showAnotherSemester, role = Role.Button) { haptics.tick(); open = true }
+                // Single fixed semester: no click, no chevron, no sheet.
+                .then(
+                    if (canChange) {
+                        Modifier.clickable(onClickLabel = strings.showAnotherSemester, role = Role.Button) { haptics.tick(); open = true }
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(horizontal = Space.sm, vertical = 6.dp)
                 .testTag("$feature.semester"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Space.xs),
         ) {
             Text(label, style = MaterialTheme.typography.titleMedium, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Icon(Lucide.ChevronDown, null, Modifier.size(18.dp), tint = color)
+            if (canChange) Icon(Lucide.ChevronDown, null, Modifier.size(18.dp), tint = color)
         }
     }
-    if (!open) return
+    // Zero options keeps the sheet (its empty message); exactly one closes it above.
+    if (!open || options.size == 1) return
     AppSheet({ open = false }, "$feature.semester.sheet", rememberAppSheetState(halfStop = true)) {
         Column(Modifier.padding(horizontal = 24.dp)) {
             Text(strings.showSemester, style = MaterialTheme.typography.titleLarge)

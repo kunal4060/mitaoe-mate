@@ -39,6 +39,32 @@ class StringsTest {
     }
 
     @Test
+    fun semesterCopyIsDirectEntryNotChooseSemester() {
+        // MITAOE has no app-wide semester pick (FIX H truth doc): the
+        // legacy-named fields must not tell the student to choose one
+        // or to change it in Settings, in any language's English loan
+        // words either.
+        val en = appStrings(AppLanguage.English)
+        for (copy in listOf(en.chooseSemester, en.chooseSemesterBody, en.noSemesters, en.noSemestersBody)) {
+            assertTrue("Choose your semester" !in copy && "Pick the semester" !in copy, copy)
+            assertTrue("change it later in Settings" !in copy, copy)
+        }
+        assertTrue("nothing to choose" in en.chooseSemesterBody)
+        // The degraded/onboarding strings are real translations, not
+        // English fallbacks.
+        val hi = appStrings(AppLanguage.Hindi)
+        val mr = appStrings(AppLanguage.Marathi)
+        for (pick in listOf<(AppStrings) -> String>(
+            { it.chooseSemester }, { it.noSemesters }, { it.currentTermLoading },
+            { it.onboardingTitle }, { it.onboardingBody },
+        )) {
+            assertNotEquals(pick(en), pick(hi))
+            assertNotEquals(pick(en), pick(mr))
+            assertTrue(pick(hi).isNotBlank() && pick(mr).isNotBlank())
+        }
+    }
+
+    @Test
     fun featureAndGroupLabels() {
         val hi = appStrings(AppLanguage.Hindi)
         assertEquals(hi.timetable, hi.featureLabel("timetable"))

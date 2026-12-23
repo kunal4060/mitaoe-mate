@@ -62,7 +62,7 @@ fun SemesterSheet(
     // A blank-id row is not pickable: selecting it stores "" — the same value
     // screens read as "no semester chosen" — so the pick silently vanished.
     // Filtered here too so an all-blank list still gets the empty message.
-    val visible = semesters.filter { it.id.isNotBlank() }
+    val visible = semesterOptions(semesters)
     AppSheet(onDismiss, "semester.sheet", rememberAppSheetState(halfStop = true)) {
         Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -112,7 +112,7 @@ fun SemesterList(
         // ERP rows can repeat an id; LazyColumn keys must be unique or composition crashes.
         // Trimmed: a whitespace year grouped apart from its own year and
         // headed the section with a blank heading.
-        semesters.filter { it.id.isNotBlank() }.distinctBy { it.id }.groupBy { it.year.trim().ifEmpty { "Other" } }.forEach { (year, items) ->
+        semesterOptions(semesters).groupBy { it.year.trim().ifEmpty { "Other" } }.forEach { (year, items) ->
             item(key = "year.$year") {
                 Text(
                     year,
@@ -209,4 +209,38 @@ fun shortSemesterName(semester: Semester): String = when {
     semester.season.isBlank() -> semester.name.trim().ifBlank { semester.id }
     semester.year.isBlank() -> semester.season.trim()
     else -> "${semester.season.trim()} ${semester.year.trim()}"
+}
+
+/**
+ * The real choices in [semesters]: blank ids are not pickable (selecting
+ * one stores "" — "no semester chosen") and a repeated id is one choice,
+ * however many rows ERP/backup data repeats it in.
+ */
+fun semesterOptions(semesters: List<Semester>): List<Semester> =
+    semesters.filter { it.id.isNotBlank() }.distinctBy { it.id }
+
+/**
+ * Whether a semester change can be offered at all. The real ERP has no
+ * global semester picker — the current semester (e.g. Semester III) is
+ * fixed — so a single real option is a label, never a sheet/chevron.
+ * Only a list with more than one distinct option (demo/backup data)
+ * keeps the picker.
+ */
+fun canChangeSemester(semesters: List<Semester>): Boolean = semesterOptions(semesters).size > 1
+
+/**
+ * The label for the one fixed semester, e.g. "Semester III (DECEMBER
+ * 2026)": ERP's full name as given (whitespace collapsed), falling back
+ * to the split season/year with the note in parentheses.
+ */
+fun fixedSemesterLabel(semester: Semester): String {
+    val name = semester.name.replace(Regex("\\s+"), " ").trim()
+    if (name.isNotEmpty()) return name
+    val base = shortSemesterName(semester).replace(Regex("\\s+"), " ").trim()
+    val note = semester.note.replace(Regex("\\s+"), " ").trim()
+    return when {
+        note.isEmpty() || base.contains(note, ignoreCase = true) -> base
+        base.isEmpty() -> note
+        else -> "$base ($note)"
+    }
 }

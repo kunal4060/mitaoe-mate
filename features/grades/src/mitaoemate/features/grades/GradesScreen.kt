@@ -158,7 +158,9 @@ internal fun GradesScreen(data: GradesRecord, isDemo: Boolean) {
                         )
                     }
                 }
-                val titles = summaryTitles(data.summaries)
+                // A lone row wears the checked radio's semester
+                // label; several rows keep printed-order titles.
+                val titles = summaryTitles(data.summaries, data.semester)
                 itemsIndexed(
                     data.summaries,
                     key = { i, _ -> "grades.summary.$i" },

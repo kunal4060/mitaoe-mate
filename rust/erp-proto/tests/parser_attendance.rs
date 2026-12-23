@@ -826,9 +826,10 @@ fn real_shape_a_fixture_parses_summary_faculty_and_no_subject_od() {
     let data = parse_attendance(fixtures_real_attendance::REAL_ATTENDANCE_SHAPE_A_HTML, NOW)
         .expect("Shape A attendance parses");
     assert_eq!(data.fetched_at_unix, NOW);
-    // Toggle/combobox markup ids unverified: absent, never invented,
-    // even though the fixture carries the verified controls.
-    assert_eq!(data.semester, None);
+    // The semester combobox's selected option is the printed
+    // semester (23 Dec 2026 check: dropdown selected III); no
+    // session combobox is printed, so session stays absent.
+    assert_eq!(data.semester.as_deref(), Some("III"));
     assert_eq!(data.session, None);
     // Summary verbatim as the ERP printed it (Semester III figures).
     assert_eq!(
@@ -1048,4 +1049,111 @@ fn real_shape_a_summary_geometries_and_exact_labels() {
          <table>{table}</table></body></html>"
     );
     assert_layout(parse_attendance(&synonyms, NOW));
+}
+
+#[test]
+fn real_semester_combobox_selected_iii_with_past_options() {
+    // 23 Dec 2026 browser check, real shape, no mock marker:
+    // Attendance Type [Semester checked | Session], semester
+    // dropdown selected III with I/II also offered. The selected
+    // option is the semester; session is not printed here.
+    let table = format!(
+        "{REAL_HEADER_A}{}",
+        real_row_a(
+            "2301286T",
+            "Sample Combobox",
+            "Sample Faculty",
+            "<td>20</td><td>18</td><td>2</td><td>90</td>"
+        )
+    );
+    let page = |controls: &str| {
+        format!(
+            "<html><body><form id=\"form1\">{controls}{}\
+             <table>{table}</table></form></body></html>",
+            fixtures_real_attendance::REAL_SUMMARY_SHAPE_A_HTML
+        )
+    };
+    let radios = "<span>Attendance Type</span>\
+        <input type=\"radio\" name=\"attendanceType\" value=\"Semester\" checked>Semester\
+        <input type=\"radio\" name=\"attendanceType\" value=\"Session\">Session\
+        <span>Semester</span>";
+    let data = parse_attendance(
+        &page(&format!(
+            "{radios}<select name=\"semester\">\
+             <option value=\"I\">I</option><option value=\"II\">II</option>\
+             <option value=\"III\" selected>III</option></select>"
+        )),
+        NOW,
+    )
+    .expect("semester combobox page parses");
+    assert_eq!(data.semester.as_deref(), Some("III"));
+    assert_eq!(data.session, None);
+    assert_eq!(data.courses.len(), 1);
+
+    // An ASP.NET-generated id naming the semester reads the same,
+    // and a generic id is read from the consecutive roman shape.
+    for select in [
+        "<select id=\"ctl00_ContentPlaceHolder1_ddlSemester\">\
+         <option>I</option><option>II</option>\
+         <option selected>III</option></select>",
+        "<select id=\"ctl00_ContentPlaceHolder1_ddlTerm\">\
+         <option>I</option><option>II</option>\
+         <option selected>III</option></select>",
+    ] {
+        let data = parse_attendance(&page(&format!("{radios}{select}")), NOW)
+            .expect("combobox variant parses");
+        assert_eq!(data.semester.as_deref(), Some("III"), "{select}");
+    }
+
+    // No explicit selected option: the first option (I, a past
+    // semester) is a browser default, not a print — absent.
+    let data = parse_attendance(
+        &page(&format!(
+            "{radios}<select name=\"semester\">\
+             <option value=\"I\">I</option><option value=\"II\">II</option>\
+             <option value=\"III\">III</option></select>"
+        )),
+        NOW,
+    )
+    .expect("unselected combobox parses");
+    assert_eq!(data.semester, None);
+
+    // Conflicting semester comboboxes, a hidden combobox, and a
+    // non-roman generic combobox all leave the label absent —
+    // never first-wins, never invented.
+    for controls in [
+        format!(
+            "{radios}<select name=\"semester\"><option selected>III</option></select>\
+             <select name=\"semester\"><option selected>II</option></select>"
+        ),
+        format!(
+            "{radios}<div style=\"display:none\">\
+             <select name=\"semester\"><option selected>III</option></select></div>"
+        ),
+        format!(
+            "{radios}<select id=\"ddlSection\">\
+             <option selected>A</option><option>B</option></select>"
+        ),
+        format!(
+            "{radios}<select name=\"semester\">\
+             <option selected>-- Select Semester --</option>\
+             <option>III</option></select>"
+        ),
+    ] {
+        let data = parse_attendance(&page(&controls), NOW).expect("variant parses");
+        assert_eq!(data.semester, None, "{controls}");
+    }
+
+    // A session combobox prints the session label the same way.
+    let data = parse_attendance(
+        &page(
+            "<select name=\"session\">\
+             <option>MAY 2026</option>\
+             <option selected>DECEMBER 2026</option></select>",
+        ),
+        NOW,
+    )
+    .expect("session combobox parses");
+    assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"));
+    assert_eq!(data.semester, None);
 }

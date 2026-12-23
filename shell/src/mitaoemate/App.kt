@@ -76,7 +76,9 @@ fun App() {
     // A sign-in the core has already installed (demo, real submit, or an
     // AlreadySignedIn challenge fetch): the signed-in screen itself comes
     // from the core phase transition below (SignedOut gives way to
-    // PickingSemester/Onboarding/Ready as Rust pushes), never from
+    // Onboarding/Ready as Rust pushes — a real MITAOE account enters
+    // directly, its current term fixed by ERP; PickingSemester is only
+    // the demo/backup multi-option list), never from
     // navigation here. This only resets the stack to the root tab, so a
     // FlowLog pushed over the login screen — or a restored deep stack —
     // does not resurface inside the new session.
@@ -241,7 +243,9 @@ fun App() {
                         action = { TextButton({ signOut() }) { Text(strings.signOut) } },
                     )
                     is AppPhase.PickingSemester -> {
-                        // Keyed on the account at the shell boundary too:
+                        // Demo/backup multi-option list only: a real account
+                        // never gates here (direct entry, background term
+                        // discovery). Keyed on the account at the shell boundary too:
                         // ChooseSemester keys its own choice/dismissal state,
                         // and this keeps every other remembered/saveable
                         // slot inside the gate (scroll, banner animation)

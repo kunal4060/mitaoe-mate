@@ -779,3 +779,57 @@ fn real_drift_is_loud_never_silent_empty_or_guessed() {
         "<tr><td><a href=\"#\"></a></td><td>DECEMBER 2026</td><td>Mock One</td><td>12</td></tr>",
     ));
 }
+
+#[test]
+fn real_heading_parenthetical_prints_the_session() {
+    // 23 Dec 2026 browser check, real shape, no mock marker:
+    // heading `Internal Marks (Session DECEMBER 2026)`, rows
+    // printing the same session, no semester anywhere on the tab
+    // (discovery composes semester from another page).
+    let page = |heading: &str, rows: &str| {
+        format!(
+            "<html><body><a href=\"#tab\">Internal Marks</a>{heading}\
+             <table class=\"grid\">\
+             <tr><th>Show</th><th>SESSION NAME</th><th>COURSE NAME</th>\
+             <th>Internal Mark</th></tr>{rows}</table></body></html>"
+        )
+    };
+    let rows = shape_a_row("2310901T", "DECEMBER 2026", "Mock One", "12");
+    let data = parse(&page(
+        "<h2>Internal Marks (Session DECEMBER 2026)</h2>",
+        &rows,
+    ))
+    .expect("heading page parses");
+    assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"));
+    assert_eq!(data.semester, None, "not printed: never invented");
+    assert_eq!(data.courses.len(), 1);
+
+    // Anchored but empty: the heading alone still names the
+    // session, so discovery can compose it with another page's
+    // semester before any mark is posted.
+    let data = parse(&page(
+        "<h2>Internal Marks (Session DECEMBER 2026)</h2>",
+        "<tr><td colspan=\"4\">No records found</td></tr>",
+    ))
+    .expect("empty heading page parses");
+    assert!(data.courses.is_empty());
+    assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"));
+
+    // Heading vs rows disagreeing is unknown, never either side
+    // winning; courses still parse.
+    let data = parse(&page("<h2>Internal Marks (Session MAY 2026)</h2>", &rows))
+        .expect("disagreeing heading parses courses");
+    assert_eq!(data.session, None);
+    assert_eq!(data.courses.len(), 1);
+
+    // A qualifier parenthetical and a script-spelled heading
+    // supply nothing; the rows' agreed session stands alone.
+    for heading in [
+        "<h2>Internal Marks (Regular)</h2>",
+        "<script>var h = 'Internal Marks (Session MAY 2026)';</script>\
+         <h2>Internal Marks</h2>",
+    ] {
+        let data = parse(&page(heading, &rows)).expect("variant parses");
+        assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"), "{heading}");
+    }
+}

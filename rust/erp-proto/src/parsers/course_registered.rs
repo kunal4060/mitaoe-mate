@@ -20,8 +20,13 @@
 //! verbatim (whitespace removed) as the join identity. Credits are
 //! required and strict plain decimals; no total/footer value is
 //! stored or invented. Page session/semester come from the page's
-//! own selected dropdown / `Session :` label when printed, else
-//! from the rows when they unanimously agree — never invented.
+//! own selected dropdown / `Session :` label / heading
+//! parenthetical (`Course Registered (DECEMBER 2026)`, the shape
+//! the 23 Dec 2026 browser check printed — no `Session :` label
+//! and no picker on the real page) when printed, else from the
+//! rows when they unanimously agree — never invented. Printed
+//! sources that disagree leave the label unknown, never
+//! first-wins.
 //! Bodies carrying the mock marker still parse through the mock
 //! fixture format (fallback for the fixture suite); a body with
 //! neither the marker nor the exact header is layout drift, never
@@ -236,9 +241,25 @@ fn parse_real_course_registered(
         ));
     }
     let visible = visible_html(html);
+    // Session sources, in print order of authority: the page's own
+    // dropdown/`Session :` label and the heading parenthetical.
+    // Both printed and disagreeing (or two headings disagreeing)
+    // is ambiguous — unknown, and the rows do not resurrect a
+    // guess over a printed conflict. Neither printed falls back
+    // to unanimous rows (the real grid prints no session column,
+    // so that is `None` there — term discovery then composes the
+    // session from another page's label).
     let session = checked_term_label(
         "session",
-        page_term(&visible, "session").or_else(|| unanimous(courses.iter().map(|c| &c.session))),
+        match (page_term(&visible, "session"), heading_session(&visible)) {
+            (Some(printed), Some(Some(heading))) if printed != heading => None,
+            (Some(printed), None) | (Some(printed), Some(Some(_))) => Some(printed),
+            (None, Some(Some(heading))) => Some(heading),
+            (None, None) => unanimous(courses.iter().map(|c| &c.session)),
+            // Conflicting heading prints: one of them necessarily
+            // disagrees with any other source, so no source wins.
+            (_, Some(None)) => None,
+        },
     )?;
     let semester = checked_term_label(
         "semester",
@@ -395,11 +416,16 @@ fn labelled_term(visible: &str, key: &str) -> Option<String> {
                     text.truncate(pos);
                 }
             }
+            // Sentence/parenthetical punctuation closing the
+            // print (`(Session : DECEMBER 2026)`) is furniture,
+            // not part of the label identity.
             let text = text
                 .split_whitespace()
                 .take(3)
                 .collect::<Vec<_>>()
-                .join(" ");
+                .join(" ")
+                .trim_end_matches([')', ']', '.', ','])
+                .to_string();
             if text.chars().any(|c| c.is_ascii_digit()) {
                 match &found {
                     None => found = Some(text),
@@ -411,6 +437,88 @@ fn labelled_term(visible: &str, key: &str) -> Option<String> {
         i = after;
     }
     found
+}
+
+/// Session from the heading parenthetical the real tab prints:
+/// `Course Registered (DECEMBER 2026)` (23 Dec 2026 browser
+/// check; `Course Registered (Session DECEMBER 2026)` and
+/// `(Session : DECEMBER 2026)` spellings read the same). The
+/// parenthetical must immediately follow the heading phrase —
+/// the tab list's bare `Course Registered` link carries none and
+/// supplies nothing — and must carry a digit, so a parenthetical
+/// qualifier (`(Regular)`) is never read as a session. Outer
+/// `None` = no heading parenthetical printed; inner `None` =
+/// heading prints conflict (ambiguous, see the caller).
+fn heading_session(visible: &str) -> Option<Option<String>> {
+    // Printed text only, whitespace collapsed: a heading split by
+    // inline tags (`Course <span>Registered</span> (…)` ) or
+    // `&nbsp;` still reads as the one phrase, and attribute text
+    // (a session-encrypted href) can never supply the label.
+    let text = text_only(visible)
+        .replace('|', " ")
+        .replace("&nbsp;", " ")
+        .replace("&#160;", " ");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = text.to_ascii_lowercase();
+    const PHRASE: &str = "course registered";
+    let mut found: Option<String> = None;
+    let mut i = 0;
+    while let Some(rel) = lower.get(i..).unwrap_or_default().find(PHRASE) {
+        let start = i + rel;
+        let after = start + PHRASE.len();
+        i = after;
+        // Word boundaries: `Course Registeredness (…)` is not the
+        // heading, and neither is a longer word containing it.
+        let before_ok = start == 0
+            || lower
+                .get(..start)
+                .and_then(|head| head.chars().next_back())
+                .is_some_and(|c| !c.is_alphanumeric());
+        let after_ok = lower
+            .get(after..)
+            .and_then(|tail| tail.chars().next())
+            .is_none_or(|c| !c.is_alphanumeric());
+        if !before_ok || !after_ok {
+            continue;
+        }
+        let rest = text.get(after..).unwrap_or_default().trim_start();
+        let Some(inner) = rest.strip_prefix('(') else {
+            continue;
+        };
+        // A session label is a handful of characters; a long
+        // parenthetical is prose, not term identity.
+        let Some(close) = inner.find(')').filter(|close| *close <= 64) else {
+            continue;
+        };
+        let inner = cell_text(inner.get(..close).unwrap_or_default());
+        // Optional `Session` word and separator inside the parens.
+        let label = match inner
+            .get(.."session".len())
+            .filter(|head| head.eq_ignore_ascii_case("session"))
+            .and_then(|_| inner.get("session".len()..))
+            .filter(|tail| tail.chars().next().is_none_or(|c| !c.is_alphanumeric()))
+        {
+            Some(tail) => tail
+                .trim_start()
+                .trim_start_matches([':', '=', '-'])
+                .trim()
+                .to_string(),
+            None => inner,
+        };
+        if label.is_empty()
+            || is_dash(&label)
+            || label.split_whitespace().count() > 3
+            || !label.chars().any(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        match &found {
+            None => found = Some(label),
+            Some(existing) if *existing == label => {}
+            Some(_) => return Some(None),
+        }
+    }
+    found.map(Some)
 }
 
 /// The Registration Slip affordance as printed link/button text.

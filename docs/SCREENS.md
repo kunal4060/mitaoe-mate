@@ -136,8 +136,15 @@ All new/adapted screens compose existing primitives; no new visual system.
   `titleSmall` with 16 dp inset, optional footer. More's tile grid is the
   same idea in 3 columns with per-section badge shapes (`sectionShapes`).
 - **Connected choice** — `ConnectedChoice` sliding pill for in-screen
-  segmented switches (semester/view/kind pickers in marks, exams, grades,
-  profile, outing).
+  segmented switches (view/kind switches in marks, exams, grades,
+  profile, outing). **Not a semester picker:** MasterSoft has no
+  global semester picker and marks/course/fees/dashboard have no
+  picker at all (browser-proven 23 Dec 2026 12:44 IST, FIX H —
+  [SEMESTER-SYSTEM-FIX-H-23DEC.md](SEMESTER-SYSTEM-FIX-H-23DEC.md));
+  the Vitap Mate semester-picker model is retired for MITAOE.
+  Screens use direct entry (current Sem III fixed text, session
+  DECEMBER 2026); only attendance (dropdown III; I, II also offered)
+  and results (radios I, II) mirror a per-page ERP control.
 - **Chips & states** — `StatusChip` / `ToneBadge` for status, `EmptyView`
   (cookie-badged icon + title + optional action) for empty states,
   `SectionHeader` for list sections, skeleton lists while first-loading,
@@ -501,8 +508,8 @@ settings keys and saved routes migrate deliberately, not by find-replace.
 | Backup backup session | account, settings, onboarding, shell prompt | Drop (local-only build) |
 | Mentor + cabin + messages | profile mentor tab | Mentor-Mentee tab → Mentor screen #24, read as printed; no cabin/messages assumed |
 | Slot / section / venue | timetable, exams | Slot + CCode (timetable code-only, no faculty/room); Exam TT Slot/CCode/Course/Sem/Reg-Backlog |
-| Credits, GPA/CGPA | grades, planner | Credits from Course Registered; SGPA/scale UNVERIFIED (Result empty) |
-| Semester (season names) | semester picker, onboarding, wrapped | Semester N / academic year as ERP names it (**verify**) |
+| Credits, GPA/CGPA | grades, planner | Credits from Course Registered; **CGPA printed 8.17** in the 23 Dec 2026 12:44 IST browser check (FIX H) — display ERP-printed CGPA verbatim, never hard-code/recompute; grade scale/formula still unsourced |
+| Semester (season names) | onboarding, wrapped (~~semester picker~~ retired, FIX H) | No global picker; current **Sem III fixed text**, session **DECEMBER 2026** (MAY 2026 / DECEMBER 2025 also offered); attendance dropdown III (I, II also offered), results radios I/II, course/fees/marks/dashboard no picker — direct entry (SEMESTER-SYSTEM-FIX-H-23DEC.md) |
 | Course page | coursepage feature | **Subjects** |
 | Grades | grades feature | **Results** |
 | OTP login / Gmail forwarding | login, onboarding, settings | Presumed drop; keep only if MasterSoft login actually uses OTP (**verify**) |

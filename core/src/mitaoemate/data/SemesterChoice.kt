@@ -14,7 +14,9 @@ import mitaoemate.observability.flow
 /**
  * ERP's semesters and the one pages show, from Rust's shell ([AppStore]; Rust keeps the pick and
  * a cache per semester). Pages are keyed on [selected], so picking another semester reloads every
- * open page. While [selected] is null the app shows the semester picker.
+ * open page. A real account's current term is fixed by ERP and picked by background discovery —
+ * [selected] being null means discovery has not landed (or failed: see [problem]), not a picker
+ * gate; only a demo/backup list with more than one option gates on choosing.
  */
 object SemesterChoice {
     val state: SemesterState get() = AppStore.view.semesters

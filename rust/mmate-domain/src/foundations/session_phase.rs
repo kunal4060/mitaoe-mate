@@ -55,7 +55,11 @@ pub enum AppPhase {
         user: String,
         status: InviteStatus,
     },
-    /// No semester picked; `first_time`: the setup page (`Onboarding`) follows the pick.
+    /// A real semester choice is waiting (demo/backup lists with more than one
+    /// option and no pick); `first_time`: the setup page (`Onboarding`) follows
+    /// the pick. A real MITAOE account never lands here: MasterSoft fixes the
+    /// student's current term, so there is nothing to choose — entry is direct
+    /// (`Onboarding`/`Ready`) and term discovery runs in the background.
     PickingSemester {
         user: String,
         first_time: bool,
@@ -68,14 +72,14 @@ pub enum AppPhase {
     },
 }
 
-/// How far this install got with the setup page after the first semester pick.
+/// How far this install got with the setup page after first entry.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub enum Setup {
-    /// No semester was picked here yet: the setup page follows the first pick.
+    /// First entry has not finished here yet: the setup page comes first.
     #[default]
     NotYet,
-    /// Picked, and the setup page is not done (the app closed on it): it opens again.
+    /// Entered, and the setup page is not done (the app closed on it): it opens again.
     Pending,
     Done,
 }
@@ -95,14 +99,21 @@ pub enum SessionEvent {
     AccessGate {
         status: InviteStatus,
     },
-    /// The saved pick was read: `picked` a semester.
+    /// The saved pick was read: `picked` a semester, and whether a real
+    /// choice exists (`pickable`: more than one option, as in demo/backup
+    /// lists). Not picked and not pickable is the real MITAOE account —
+    /// current term fixed by ERP, discovery still to run — and enters
+    /// directly instead of gating on a picker with nothing to pick.
     AccountRead {
         picked: bool,
+        pickable: bool,
         setup: Setup,
     },
-    /// The semester pick came or went (picked in the sheet, or forgotten).
+    /// The semester pick came or went (picked in the sheet, or forgotten);
+    /// `pickable` as in [`SessionEvent::AccountRead`].
     PickChanged {
         picked: bool,
+        pickable: bool,
         setup: Setup,
     },
     OnboardingDone,
@@ -165,14 +176,23 @@ pub fn next(phase: AppPhase, event: SessionEvent) -> AppPhase {
             | AppPhase::Ready { user } => AppPhase::InviteGate { user, status },
             other => other,
         },
-        SessionEvent::AccountRead { picked, setup } => match phase {
+        SessionEvent::AccountRead {
+            picked,
+            pickable,
+            setup,
+        } => match phase {
             AppPhase::LoadingAccount { user } | AppPhase::InviteGate { user, .. } => {
-                if !picked {
+                if !picked && pickable {
+                    // Demo/backup list with an actual choice: ask.
                     AppPhase::PickingSemester {
                         user,
                         first_time: setup != Setup::Done,
                     }
-                } else if setup == Setup::Pending {
+                } else if setup == Setup::Pending || (!picked && setup == Setup::NotYet) {
+                    // Direct entry, first time (or setup left open): the
+                    // setup page, with term discovery behind it. A saved
+                    // pick with `NotYet` is a returning install from before
+                    // setup was tracked — straight to the shell, as before.
                     AppPhase::Onboarding { user }
                 } else {
                     AppPhase::Ready { user }
@@ -180,15 +200,25 @@ pub fn next(phase: AppPhase, event: SessionEvent) -> AppPhase {
             }
             other => other,
         },
-        SessionEvent::PickChanged { picked, setup } => match phase {
-            AppPhase::PickingSemester { user, first_time } if picked => {
+        SessionEvent::PickChanged {
+            picked,
+            pickable,
+            setup,
+        } => match phase {
+            // Picked, or the choice went away under the gate (the list
+            // shrank to the one fixed term / discovery failed): leave the
+            // picker either way — it must never trap.
+            AppPhase::PickingSemester { user, first_time } if picked || !pickable => {
                 if first_time {
                     AppPhase::Onboarding { user }
                 } else {
                     AppPhase::Ready { user }
                 }
             }
-            AppPhase::Ready { user } if !picked => AppPhase::PickingSemester {
+            // Forgotten pick with a real choice left: ask again. With no
+            // choice (sole fixed term forgotten, discovery failed) the
+            // shell stays up degraded until background discovery re-picks.
+            AppPhase::Ready { user } if !picked && pickable => AppPhase::PickingSemester {
                 user,
                 first_time: setup != Setup::Done,
             },
@@ -220,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn start_signed_out_then_sign_in_pick_and_onboard() {
+    fn start_signed_out_then_sign_in_with_a_choice_picks_and_onboards() {
         assert_eq!(AppPhase::SignedOut, run([out()]));
         assert_eq!(
             AppPhase::LoadingAccount {
@@ -233,6 +263,7 @@ mod tests {
             account("22BCE1"),
             SessionEvent::AccountRead {
                 picked: false,
+                pickable: true,
                 setup: Setup::NotYet,
             },
         ]);
@@ -247,6 +278,7 @@ mod tests {
             picking,
             SessionEvent::PickChanged {
                 picked: true,
+                pickable: false,
                 setup: Setup::NotYet,
             },
         );
@@ -265,6 +297,74 @@ mod tests {
     }
 
     #[test]
+    fn a_real_account_with_no_choice_enters_directly_never_the_picker() {
+        // MITAOE fixes the current term: no pick and nothing pickable is a
+        // first real sign-in (discovery runs behind entry), not a gate.
+        let read = |setup| SessionEvent::AccountRead {
+            picked: false,
+            pickable: false,
+            setup,
+        };
+        assert_eq!(
+            AppPhase::Onboarding {
+                user: "22BCE1".into()
+            },
+            run([out(), account("22BCE1"), read(Setup::NotYet)])
+        );
+        assert_eq!(
+            AppPhase::Onboarding {
+                user: "22BCE1".into()
+            },
+            run([account("22BCE1"), read(Setup::Pending)])
+        );
+        // Returning real account, discovery not landed yet: degraded shell.
+        let ready = run([account("22BCE1"), read(Setup::Done)]);
+        assert_eq!(
+            AppPhase::Ready {
+                user: "22BCE1".into()
+            },
+            ready
+        );
+        // Discovery failing / the sole term's pick forgotten does not trap
+        // the shell back on a picker with nothing to pick...
+        assert_eq!(
+            AppPhase::Ready {
+                user: "22BCE1".into()
+            },
+            next(
+                ready,
+                SessionEvent::PickChanged {
+                    picked: false,
+                    pickable: false,
+                    setup: Setup::Done,
+                },
+            )
+        );
+        // ...and a picker whose choice shrank away exits instead of trapping.
+        let picking = run([
+            account("22BCE1"),
+            SessionEvent::AccountRead {
+                picked: false,
+                pickable: true,
+                setup: Setup::Done,
+            },
+        ]);
+        assert_eq!(
+            AppPhase::Ready {
+                user: "22BCE1".into()
+            },
+            next(
+                picking,
+                SessionEvent::PickChanged {
+                    picked: false,
+                    pickable: false,
+                    setup: Setup::Done,
+                },
+            )
+        );
+    }
+
+    #[test]
     fn start_signed_in_with_a_pick_goes_straight_to_the_shell() {
         assert_eq!(
             AppPhase::Ready { user: "u".into() },
@@ -272,6 +372,7 @@ mod tests {
                 account("u"),
                 SessionEvent::AccountRead {
                     picked: true,
+                    pickable: false,
                     setup: Setup::NotYet,
                 },
             ])
@@ -281,6 +382,7 @@ mod tests {
             account("u"),
             SessionEvent::AccountRead {
                 picked: false,
+                pickable: true,
                 setup: Setup::Done,
             },
         ]);
@@ -290,6 +392,7 @@ mod tests {
                 picking,
                 SessionEvent::PickChanged {
                     picked: true,
+                    pickable: false,
                     setup: Setup::Done,
                 },
             )
@@ -304,6 +407,7 @@ mod tests {
                 account("u"),
                 SessionEvent::AccountRead {
                     picked: true,
+                    pickable: false,
                     setup: Setup::Pending,
                 },
             ])
@@ -317,6 +421,7 @@ mod tests {
                 account("u"),
                 SessionEvent::AccountRead {
                     picked: false,
+                    pickable: true,
                     setup: Setup::Pending,
                 },
             ])
@@ -324,11 +429,12 @@ mod tests {
     }
 
     #[test]
-    fn a_forgotten_pick_opens_the_picker_again_and_sign_out_ends_any_phase() {
+    fn a_forgotten_pick_with_a_choice_opens_the_picker_again_and_sign_out_ends_any_phase() {
         let ready = run([
             account("u"),
             SessionEvent::AccountRead {
                 picked: true,
+                pickable: false,
                 setup: Setup::Done,
             },
         ]);
@@ -341,6 +447,7 @@ mod tests {
                 ready.clone(),
                 SessionEvent::PickChanged {
                     picked: false,
+                    pickable: true,
                     setup: Setup::Done,
                 },
             )
@@ -364,6 +471,7 @@ mod tests {
             account("u"),
             SessionEvent::AccountRead {
                 picked: true,
+                pickable: false,
                 setup: Setup::Done,
             },
         ]);
@@ -395,6 +503,7 @@ mod tests {
                 out(),
                 SessionEvent::AccountRead {
                     picked: true,
+                    pickable: false,
                     setup: Setup::Done,
                 },
             ])
@@ -406,6 +515,7 @@ mod tests {
                 account("u"),
                 SessionEvent::PickChanged {
                     picked: true,
+                    pickable: false,
                     setup: Setup::Done,
                 },
             ])
@@ -416,6 +526,7 @@ mod tests {
                 account("u"),
                 SessionEvent::AccountRead {
                     picked: true,
+                    pickable: false,
                     setup: Setup::Done,
                 },
                 SessionEvent::BootError {
@@ -504,6 +615,7 @@ mod tests {
             not_invited.clone(),
             SessionEvent::AccountRead {
                 picked: true,
+                pickable: false,
                 setup: Setup::Done,
             },
         );

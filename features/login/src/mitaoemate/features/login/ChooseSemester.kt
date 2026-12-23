@@ -61,7 +61,11 @@ internal fun isDemoAccount(username: String?, standingDemo: Boolean, localUser: 
 }
 
 /**
- * The pick gate after sign-in. Every state has an exit (RED-TEAM-2 P0-5): an empty or
+ * The pick gate for a list with an actual choice — demo/backup multi-option
+ * semesters only. A real MITAOE account never lands here: MasterSoft fixes
+ * the current term, entry is direct (Onboarding/Ready) and Rust discovers
+ * and picks the term in the background; if discovery fails the shell stays
+ * up degraded instead of trapping here. Every state has an exit (RED-TEAM-2 P0-5): an empty or
  * failed list shows why with Refresh / Open ERP / Sign out instead of an endless spinner
  * or a banner over a disabled Continue, the banner's dismiss really dismisses, and a
  * failed pick is shown here rather than swallowed. The demo account is labelled, so its

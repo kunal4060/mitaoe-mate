@@ -39,6 +39,7 @@ import mitaoemate.ui.neutralTone
 import mitaoemate.ui.rememberHaptics
 import mitaoemate.ui.rememberNow
 import mitaoemate.ui.seasonIcon
+import mitaoemate.ui.semesterOptions
 import mitaoemate.ui.shortSemesterName
 
 /** "Refreshing attendance…" as "Attendance": the spinner next to it already says it is loading, and the bar is short. */
@@ -219,7 +220,13 @@ fun SemesterButton() {
     val user = LocalUser.current
     var open by rememberSaveable(user) { mutableStateOf(false) }
     val list = SemesterChoice.semesters
-    val other = list?.takeIf { it.selected != null && it.items.firstOrNull()?.id != it.selected }?.items?.firstOrNull { it.id == list.selected }
+    // The real ERP has no global semester picker: a single real option
+    // is fixed, so no pill and no sheet — Settings shows it as a label.
+    // Only more than one distinct option (demo/backup) can be "another"
+    // semester worth switching to from here.
+    val options = semesterOptions(list?.items.orEmpty())
+    val other = list?.takeIf { options.size > 1 && it.selected != null && options.firstOrNull()?.id != it.selected }
+        ?.let { options.firstOrNull { semester -> semester.id == it.selected } }
     // Keep the last shown semester for the exit animation: reading `other`
     // alone emptied the content the moment it flipped null, so the pill
     // vanished instead of scaling/fading out.
@@ -247,5 +254,5 @@ fun SemesterButton() {
             )
         }
     }
-    if (open) SemesterPickerSheet { open = false }
+    if (open && options.size != 1) SemesterPickerSheet { open = false }
 }

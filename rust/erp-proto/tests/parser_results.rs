@@ -456,7 +456,10 @@ fn real_semester_i_row_exact_headers_verbatim() {
     assert_eq!(data.session.as_deref(), Some("SESSION-A"));
     assert_eq!(data.sgpa, Some(7.42));
     assert_eq!(data.cgpa, Some(7.42));
-    assert_eq!(data.semester, None, "never invented from the radio");
+    assert_eq!(
+        data.semester, None,
+        "no checked radio printed, none invented"
+    );
     assert!(data.courses.is_empty());
     assert_eq!(data.fetched_at_unix, NOW);
     assert!(!pagespec::RESULTS.is_empty(&data));
@@ -629,16 +632,148 @@ fn real_recognised_empties_never_collapse_with_drift() {
         "no results table header",
     );
     // Heading without the marker, and marker without the heading,
-    // are each only half the empty shape. The pre-radio-select page
-    // (radios, no table) is not an empty result either.
+    // are each only half the empty shape.
     for html in [
         "<h3>Result Details</h3><div>Loading</div>",
         "<div>No records found</div>",
-        "<h3>Result Details</h3><label><input type=\"radio\">I</label>\
-         <label><input type=\"radio\">II</label>",
     ] {
         assert_layout(results::parse_results(html, NOW), "no results table header");
     }
+}
+
+#[test]
+fn real_pre_selection_radio_page_is_recon_pending_never_empty() {
+    // FIX E (browser-proven 23 Dec 2026): Result Details offers
+    // Semester/Year radios I | II only and the table appears
+    // after a selection. The generic tab GET lands here; the
+    // radio postback mechanics are uncaptured, so this is the
+    // honest unavailable state — ReconPending, never a recognised
+    // empty ("not published" would be false: results sit behind
+    // the radios) and never layout drift. Invented markup in the
+    // generic ASP.NET radio+label shape; no real figures.
+    for html in [
+        // Wrapping labels, nothing checked.
+        "<html><body><h3>Result Details</h3>\
+         <label><input type=\"radio\" name=\"sem\" value=\"1\">I</label>\
+         <label><input type=\"radio\" name=\"sem\" value=\"2\">II</label></body></html>",
+        // Sibling labels (RadioButtonList shape), plus a
+        // no-records placeholder grid: still pre-selection, the
+        // empty shape must not win.
+        "<html><body><div>Result Details</div>\
+         <input id=\"r1\" type=\"radio\" name=\"sem\" value=\"1\"><label for=\"r1\">I</label>\
+         <input id=\"r2\" type=\"radio\" name=\"sem\" value=\"2\"><label for=\"r2\">II</label>\
+         <table id=\"gvResult\"><tr><td>No records found</td></tr></table></body></html>",
+    ] {
+        assert_eq!(
+            results::parse_results(html, NOW),
+            Err(ErpError::ReconPending("results".to_string())),
+            "{html}"
+        );
+    }
+    // Not the pre-selection shape: a neighbouring tab's radios
+    // (Semester/Session, no roman labels) beside nav chrome, a
+    // single roman radio, and checked radios with no table and
+    // no empty marker all stay loud layout drift.
+    for html in [
+        "<a href=\"#\">Result Details</a>\
+         <label><input type=\"radio\" checked>Semester</label>\
+         <label><input type=\"radio\">Session</label>",
+        "<h3>Result Details</h3><label><input type=\"radio\">I</label>",
+        "<h3>Result Details</h3>\
+         <label><input type=\"radio\">I</label>\
+         <label><input type=\"radio\" checked=\"checked\">II</label><div>Loading</div>",
+    ] {
+        assert_layout(results::parse_results(html, NOW), "no results table header");
+    }
+    // A checked selection with a no-records marker is the honest
+    // empty for that semester, labelled by the printed radio.
+    let data = results::parse_results(
+        "<h3>Result Details</h3>\
+         <label><input type=\"radio\" name=\"sem\">I</label>\
+         <label><input type=\"radio\" name=\"sem\" checked>II</label>\
+         <div>No records found</div>",
+        NOW,
+    )
+    .expect("checked radio + no-records is a recognised empty");
+    assert!(data.summaries.is_empty());
+    assert_eq!(data.semester.as_deref(), Some("II"));
+    assert_eq!((data.sgpa, data.cgpa), (None, None));
+}
+
+#[test]
+fn real_checked_radio_labels_the_row_semester_figures_verbatim() {
+    // One selection, one printed row: the checked radio's roman
+    // label is the row's semester identity; SGPA/CGPA are the
+    // printed figures verbatim (invented here), CGPA never
+    // recomputed from SGPA or credits.
+    let html = format!(
+        "<html><body><h3>Result Details</h3>\
+         <input id=\"r1\" type=\"radio\" name=\"sem\" value=\"1\"><label for=\"r1\">I</label>\
+         <input id=\"r2\" type=\"radio\" name=\"sem\" value=\"2\" checked=\"checked\">\
+         <label for=\"r2\">II</label>\
+         <table class=\"grid\">{REAL_HEADER}{}</table></body></html>",
+        summary_row(
+            "SESSION-B",
+            "SEC-1",
+            "12",
+            "0",
+            "22",
+            "22",
+            "7.58",
+            "7.51",
+            "01-Jun-2026"
+        )
+    );
+    let data = results::parse_results(&html, NOW).expect("selected Sem II page parses");
+    assert_eq!(data.semester.as_deref(), Some("II"));
+    assert_eq!(data.summaries.len(), 1);
+    assert_eq!(data.summaries[0].sgpa, Some(7.58));
+    assert_eq!(data.summaries[0].cgpa, Some(7.51));
+    assert_eq!(data.cgpa, Some(7.51), "printed CGPA, never recomputed");
+
+    // No checked radio beside the table: semester stays unknown,
+    // never inferred from the single row's position.
+    let html = format!(
+        "<h3>Result Details</h3>\
+         <label><input type=\"radio\" name=\"sem\">I</label>\
+         <label><input type=\"radio\" name=\"sem\">II</label>\
+         <table class=\"grid\">{REAL_HEADER}{}</table>",
+        summary_row(
+            "SESSION-A",
+            "SEC-1",
+            "12",
+            "0",
+            "22",
+            "22",
+            "7.42",
+            "7.42",
+            "01-Jan-2026"
+        )
+    );
+    let data = results::parse_results(&html, NOW).expect("unchecked radios + table parses");
+    assert_eq!(data.semester, None);
+    assert_eq!(data.summaries.len(), 1);
+
+    // Two checked radios are ambiguous: no label is guessed.
+    let html = format!(
+        "<h3>Result Details</h3>\
+         <label><input type=\"radio\" name=\"a\" checked>I</label>\
+         <label><input type=\"radio\" name=\"b\" checked>II</label>\
+         <table class=\"grid\">{REAL_HEADER}{}</table>",
+        summary_row(
+            "SESSION-A",
+            "SEC-1",
+            "12",
+            "0",
+            "22",
+            "22",
+            "7.42",
+            "7.42",
+            "01-Jan-2026"
+        )
+    );
+    let data = results::parse_results(&html, NOW).expect("ambiguous radios + table parses");
+    assert_eq!(data.semester, None);
 }
 
 #[test]

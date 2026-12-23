@@ -1775,3 +1775,130 @@ fn per_page_store_primes_over_another_students_envelope() {
         "no diff against the previous student's envelope"
     );
 }
+
+#[test]
+fn term_evidence_composes_partial_labels_across_pages() {
+    // The 23 Dec 2026 split: Course Registered prints semester
+    // III (session heading missed/unprinted), Attendance
+    // corroborates III from its combobox, Internal Marks prints
+    // session DECEMBER 2026 and no semester. No page alone
+    // carries both labels; the composition does.
+    let mut evidence = TermEvidence::default();
+    assert_eq!(evidence.missing(), "session and semester");
+    evidence
+        .add("course_registered", None, Some("III".into()))
+        .unwrap();
+    assert_eq!(evidence.term(), None, "one label is not a term");
+    assert_eq!(evidence.missing(), "session");
+    evidence
+        .add("attendance", None, Some("III".into()))
+        .unwrap();
+    assert_eq!(evidence.term(), None, "corroboration is not completion");
+    evidence
+        .add("internal_marks", Some("DECEMBER 2026".into()), None)
+        .unwrap();
+    let term = evidence.term().expect("partial labels compose");
+    assert_eq!(term.session(), "DECEMBER 2026");
+    assert_eq!(term.semester(), "III");
+    assert_eq!(evidence.missing(), "none");
+
+    // One page printing both labels completes at once, and blank
+    // labels are absent, never values.
+    let mut evidence = TermEvidence::default();
+    evidence
+        .add(
+            "course_registered",
+            Some("DECEMBER 2026".into()),
+            Some("  ".into()),
+        )
+        .unwrap();
+    assert_eq!(evidence.missing(), "semester");
+    evidence
+        .add("attendance", None, Some(" III ".into()))
+        .unwrap();
+    assert_eq!(
+        evidence.term(),
+        Some(TermKey::new("DECEMBER 2026", "III").unwrap())
+    );
+}
+
+#[test]
+fn term_evidence_conflict_is_an_honest_error_never_first_wins() {
+    // Semester disagreement across pages: error naming the field
+    // and both page slugs, label values never echoed.
+    let mut evidence = TermEvidence::default();
+    evidence
+        .add("course_registered", None, Some("III".into()))
+        .unwrap();
+    let error = evidence
+        .add("attendance", None, Some("II".into()))
+        .expect_err("conflicting semester must not compose");
+    assert_eq!(
+        error,
+        TermEvidenceError::Conflict {
+            field: "semester",
+            first_page: "course_registered",
+            page: "attendance",
+        }
+    );
+    let CoreError::Other { reason } = error.into_core_error() else {
+        panic!("conflict must surface as an honest refusal");
+    };
+    assert!(reason.contains("semester"), "{reason}");
+    assert!(reason.contains("course_registered"), "{reason}");
+    assert!(reason.contains("attendance"), "{reason}");
+    assert!(!reason.contains("III"), "label value not echoed: {reason}");
+
+    // Session disagreement likewise, even after the semester
+    // already composed.
+    let mut evidence = TermEvidence::default();
+    evidence
+        .add(
+            "course_registered",
+            Some("DECEMBER 2026".into()),
+            Some("III".into()),
+        )
+        .unwrap();
+    let error = evidence
+        .add("internal_marks", Some("MAY 2026".into()), None)
+        .expect_err("conflicting session must not compose");
+    assert_eq!(error.field(), "session");
+    assert_eq!(error.first_page(), "course_registered");
+
+    // A label that can never form a TermKey is refused by slug,
+    // not filed under an unusable identity.
+    let mut evidence = TermEvidence::default();
+    let error = evidence
+        .add("timetable", Some("DEC\u{7}2026".into()), None)
+        .expect_err("control-carrying label must not compose");
+    assert_eq!(
+        error,
+        TermEvidenceError::Invalid {
+            field: "session",
+            page: "timetable",
+        }
+    );
+}
+
+#[test]
+fn discovery_failure_slugs_name_the_kind_never_the_detail() {
+    use erp_proto::error::ErpError;
+    let slug = |error: ErpError| discovery_failure_slug(&erp_client::ClientError::Erp(error));
+    assert_eq!(slug(ErpError::NetworkError), "network");
+    assert_eq!(slug(ErpError::SessionExpired), "session_expired");
+    assert_eq!(
+        slug(ErpError::UnrecognisedLayout {
+            page: "attendance".into(),
+            detail: "subject table is missing the % column".into(),
+        }),
+        "unrecognised_layout"
+    );
+    assert_eq!(
+        slug(ErpError::ReconPending("timetable".into())),
+        "recon_pending"
+    );
+    assert_eq!(
+        discovery_failure_slug(&erp_client::ClientError::OutcomeUnknown),
+        "outcome_unknown"
+    );
+}

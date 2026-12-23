@@ -31,7 +31,8 @@ sealed interface PageState<out T> {
 typealias Problem = mitaoemate.core.Problem
 
 /**
- * SEMESTER_NEEDED: no semester picked yet; the app shows the picker instead of a toast.
+ * SEMESTER_NEEDED: the current term was not found yet; semester screens degrade
+ * in place with a retry instead of a toast or a picker gate.
  */
 typealias ProblemKind = mitaoemate.core.ProblemKind
 
@@ -81,4 +82,7 @@ fun problemOf(e: Throwable, flow: String): Problem =
     (e as? CoreError)?.let { rustProblemOf(it, flow, false) }
         ?: Problem(ProblemKind.UNEXPECTED, "Something went wrong", UNEXPECTED, flow, retryable = true, userInitiated = true, scope = null)
 
-private const val UNEXPECTED = "Please try again. If this keeps happening, tap Details to report it."
+// No "tap Details": Details is the debug-only Inspector log (blocked in
+// release), so that sentence sent release students to a missing button.
+// Same next step as Rust's UNEXPECTED (problem.rs).
+private const val UNEXPECTED = "Try again in a moment — if it keeps happening, update MITAOE Mate and try again."

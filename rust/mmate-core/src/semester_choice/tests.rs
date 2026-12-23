@@ -214,6 +214,19 @@ fn work_from_before_a_clear_cannot_resurrect_the_list() {
 }
 
 #[test]
+fn log_triggers_are_sanitized_slugs() {
+    // Internal literals pass through; anything crossing the FFI that is
+    // not already a short slug logs as `other`, never verbatim.
+    assert_eq!(trigger_slug("choose"), "choose");
+    assert_eq!(trigger_slug(" Retry "), "retry");
+    assert_eq!(trigger_slug("settings"), "settings");
+    assert_eq!(trigger_slug(""), "other");
+    assert_eq!(trigger_slug("https://x/?cookie=secret"), "other");
+    assert_eq!(trigger_slug("a trigger with spaces"), "other");
+    assert_eq!(trigger_slug(&"x".repeat(64)), "other");
+}
+
+#[test]
 fn an_empty_cache_during_a_first_refresh_does_not_invalidate_it() {
     // No list shown yet: the picker reads an empty cache while the first
     // refresh is out. That clears nothing, so the refresh still lands.
@@ -223,4 +236,36 @@ fn an_empty_cache_during_a_first_refresh_does_not_invalidate_it() {
     assert_eq!(S::Loading, inner.state);
     inner.finished(seq, seq_gen, RefreshOutcome::Succeeded(list()));
     assert_eq!(ready(list(), PageActivity::Idle), inner.state);
+}
+
+#[test]
+fn pickable_means_an_actual_choice_not_the_fixed_current_term() {
+    let state = |ids: &[&str], selected: Option<&str>| {
+        ready(
+            Semesters {
+                items: ids
+                    .iter()
+                    .map(|id| Semester::new(id.to_string(), id.to_string()))
+                    .collect(),
+                selected: selected.map(str::to_owned),
+                updated_at: 10,
+            },
+            PageActivity::Idle,
+        )
+    };
+    // Real MITAOE: discovery pending, failed, or the one fixed term —
+    // never pickable, so entry/shell never gates on a picker.
+    assert!(!pickable(&S::None));
+    assert!(!pickable(&S::Loading));
+    assert!(!pickable(&S::Failed { problem: offline() }));
+    assert!(!pickable(&state(&[], None)));
+    assert!(!pickable(&state(&["SEM3"], None)));
+    assert!(!pickable(&state(&["SEM3"], Some("SEM3"))));
+    // Blank/duplicate rows are not options.
+    assert!(!pickable(&state(&["SEM3", "SEM3", "  "], None)));
+    // Demo/backup multi-option list: a real choice.
+    assert!(pickable(&state(&["SEM3", "SEM4"], None)));
+    assert!(picked(&state(&["SEM3"], Some("SEM3"))));
+    assert!(!picked(&state(&["SEM3"], None)));
+    assert!(!picked(&S::None));
 }

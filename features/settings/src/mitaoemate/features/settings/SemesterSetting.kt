@@ -17,6 +17,8 @@ import mitaoemate.ui.Chevron
 import mitaoemate.ui.GroupItem
 import mitaoemate.ui.LocalUser
 import mitaoemate.ui.SemesterSheet
+import mitaoemate.ui.fixedSemesterLabel
+import mitaoemate.ui.semesterOptions
 import mitaoemate.ui.shortSemesterName
 
 @Composable
@@ -52,21 +54,34 @@ fun SemesterSetting() {
     // passing `account` again only duplicated it and missed the shell
     // naming DEMO2026 (or the real student) first; any real identity wins.
     val demo = isDemoAccount(LocalUser.current)
+    // The real ERP has no global semester picker: with one real option
+    // the current semester is fixed, so the row is a label only — no
+    // click, no chevron, no sheet. More than one distinct option
+    // (demo/backup data) keeps the change sheet; none yet keeps the
+    // tap-to-load/retry sheet, which offers no change either.
+    val options = semesterOptions(list?.items.orEmpty())
+    val fixed = options.singleOrNull()
+    val interactive = fixed == null
     val hint = when {
+        fixed != null -> fixedSemesterLabel(fixed)
         list == null -> when {
             SemesterChoice.loading -> "Loading…"
             demo -> "Demo semester (sample data)"
             else -> "Tap to load from ERP"
         }
         // An empty/all-blank list is not "Not chosen": nothing was offered.
-        list.items.none { it.id.isNotBlank() } ->
+        options.isEmpty() ->
             if (demo) "No demo semesters available" else "No semesters available"
         else -> list.items.firstOrNull { it.id == list.selected }?.let(::shortSemesterName)
             // A stored pick the list no longer contains is stale, not unchosen.
             ?: if (list.selected.isNullOrBlank()) "Not chosen" else "Chosen semester unavailable"
     }
-    GroupItem("Semester", "settings.semester", Lucide.CalendarRange, hint, onClick = { open = true }, trailing = { Chevron() })
-    if (open) SemesterPickerSheet { open = false }
+    GroupItem(
+        "Semester", "settings.semester", Lucide.CalendarRange, hint,
+        onClick = if (interactive) ({ open = true }) else null,
+        trailing = if (interactive) ({ Chevron() }) else null,
+    )
+    if (open && interactive) SemesterPickerSheet { open = false }
 }
 
 @Composable
@@ -119,6 +134,16 @@ fun SemesterPickerSheet(onDismiss: () -> Unit) {
                 }
             }
         }
+    }
+    // One real option is fixed, not a choice: if the list shrank to a
+    // single semester under the open sheet (or a caller opened it
+    // anyway), close instead of offering a one-row picker. Not
+    // mid-pick: unmounting would cancel the pick on this scope; the
+    // sheet closes itself once that pick lands. Zero options stays:
+    // the sheet is the refresh/retry path there.
+    if (!picking && semesterOptions(list?.items.orEmpty()).size == 1) {
+        LaunchedEffect(account) { onDismiss() }
+        return
     }
     SemesterSheet(
         semesters = list?.items.orEmpty(),

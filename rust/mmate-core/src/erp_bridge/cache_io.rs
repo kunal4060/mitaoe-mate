@@ -1444,20 +1444,6 @@ impl Core {
         .await
     }
 
-    /// Discovers the current term from the ERP's own
-    /// session/semester labels through the signed-in session, in
-    /// the order the 22 Dec 2026 real check verified those labels
-    /// on screen: Course Registered (session heading + semester on
-    /// every row), Attendance Details (semester combobox),
-    /// Internal Marks (session heading), Class Time Table. The
-    /// first payload carrying both labels with real rows wins; its
-    /// envelope is filed under the discovered term and the term is
-    /// stored owner-stamped, so the next fetch needs no discovery.
-    /// No labels anywhere is `Ok(None)` — the caller refuses
-    /// honestly; an auth-class failure propagates at once (every
-    /// later page would fail the same way). Whether each parser
-    /// actually extracts both labels from the real HTML is
-    /// unverified until a live login exercises it.
     /// The session's ERP menu, rebuilt when it has none: a restart
     /// restores cookies (adopted into the client, state `Unknown`)
     /// but no menu map, and every menu/tab fetch then fails
@@ -1483,6 +1469,39 @@ impl Core {
         Ok(())
     }
 
+    /// Discovers the current term from the ERP's own
+    /// session/semester labels through the signed-in session,
+    /// composing partial labels across pages. There is no global
+    /// term picker (23 Dec 2026 browser check: Current Semester
+    /// `III` fixed, Session `DECEMBER 2026` printed, Results
+    /// radios only for past semesters `I`/`II`), and no single
+    /// page is guaranteed to print both labels: Course Registered
+    /// prints the session in its heading parenthetical and
+    /// semester `III` on every row, Attendance Details selects
+    /// `III` in its semester combobox, Internal Marks prints
+    /// session `DECEMBER 2026` (heading + every row) and no
+    /// semester. So each page contributes whichever label(s) it
+    /// prints — a label on a parser-anchored page is term
+    /// evidence whether or not the page has rows yet — and
+    /// discovery stops as soon as both labels are known and
+    /// agreeing. Pages fetched in the order the real checks
+    /// verified those labels on screen: Course Registered,
+    /// Attendance Details, Internal Marks, Class Time Table.
+    ///
+    /// Two pages printing different values for the same label is
+    /// an honest error naming the field and both page slugs —
+    /// never first-wins, never a guessed term, and nothing is
+    /// filed or stored. The payload that completes the
+    /// composition is filed under the composed term (a guard
+    /// refusal — drift/empty over good — does not undo the
+    /// discovery; earlier partial pages are refetched by the
+    /// caller/sweep under the stored term) and the term is
+    /// stored owner-stamped, so the next fetch needs no
+    /// discovery. Labels incomplete everywhere is `Ok(None)` —
+    /// the caller refuses honestly; an auth-class failure
+    /// propagates at once (every later page would fail the same
+    /// way). Page-class failures are logged by page slug +
+    /// failure slug and the next label source is tried.
     pub(crate) async fn discover_current_term(
         &self,
         session: &mut crate::Session,
@@ -1490,6 +1509,10 @@ impl Core {
         now: u64,
     ) -> Result<Option<TermKey>, CoreError> {
         self.ensure_erp_menu(session, now).await?;
+        let mut evidence = TermEvidence::default();
+        // (page slug, failure slug) for every page that failed
+        // page-class, for the incomplete-discovery log line.
+        let mut failed: Vec<(&'static str, &'static str)> = Vec::new();
         macro_rules! try_page {
             ($spec:expr, $labels:expr) => {{
                 let Some(erp) = session.erp.as_mut() else {
@@ -1500,16 +1523,27 @@ impl Core {
                 }
                 match erp.fetch_page(&$spec, &Query::NONE, now).await {
                     Ok(payload) => {
-                        let labels: (Option<String>, Option<String>, bool) = $labels(&payload);
-                        if let (Some(session_label), Some(semester_label), true) = labels
-                            && let Ok(term) = TermKey::new(session_label, semester_label)
+                        let labels: (Option<String>, Option<String>) = $labels(&payload);
+                        if let Err(error) =
+                            evidence.add($spec.name, labels.0, labels.1)
                         {
-                            // File the discovery payload under its
-                            // own term; a guard refusal (drift over
-                            // good) does not undo the discovery. A
-                            // stored attendance payload diffs into
-                            // the change inbox like any other store
-                            // (first fetch primes).
+                            warn!(
+                                page = $spec.name,
+                                field = error.field(),
+                                first_page = error.first_page(),
+                                "current-term discovery labels conflict; \
+                                 refusing to guess the term"
+                            );
+                            return Err(error.into_core_error());
+                        }
+                        if let Some(term) = evidence.term() {
+                            // File the completing payload under the
+                            // composed term; a guard refusal (drift
+                            // over good) does not undo the
+                            // discovery. A stored attendance
+                            // payload diffs into the change inbox
+                            // like any other store (first fetch
+                            // primes).
                             if let Ok(generation) =
                                 self.erp_cache_reserve_generation(CacheNamespace::Real)
                             {
@@ -1537,6 +1571,7 @@ impl Core {
                         }
                     }
                     Err(error) => {
+                        let failure = discovery_failure_slug(&error);
                         // Auth-class: every later page fails the
                         // same way against a dead/locked session.
                         let auth_class = matches!(
@@ -1550,12 +1585,17 @@ impl Core {
                                     | erp_proto::error::ErpError::PasswordExpired
                             )
                         );
+                        warn!(
+                            page = $spec.name,
+                            failure,
+                            "current-term discovery page failed"
+                        );
                         if auth_class {
                             return Err(self.erp_client_error(error));
                         }
                         // Page-class failure (drift, recon-pending,
                         // network): the next label source may work.
-                        warn!(page = $spec.name, "current-term discovery page failed");
+                        failed.push(($spec.name, failure));
                     }
                 }
             }};
@@ -1563,38 +1603,185 @@ impl Core {
         try_page!(
             COURSE_REGISTERED,
             |payload: &erp_proto::types::CourseRegisteredData| {
-                (
-                    payload.session.clone(),
-                    payload.semester.clone(),
-                    !payload.courses.is_empty(),
-                )
+                (payload.session.clone(), payload.semester.clone())
             }
         );
         try_page!(ATTENDANCE, |payload: &erp_proto::types::AttendanceData| {
-            (
-                payload.session.clone(),
-                payload.semester.clone(),
-                !payload.courses.is_empty(),
-            )
+            (payload.session.clone(), payload.semester.clone())
         });
         try_page!(
             INTERNAL_MARKS,
             |payload: &erp_proto::types::InternalMarksData| {
-                (
-                    payload.session.clone(),
-                    payload.semester.clone(),
-                    !payload.courses.is_empty(),
-                )
+                (payload.session.clone(), payload.semester.clone())
             }
         );
         try_page!(TIMETABLE, |payload: &erp_proto::types::TimetableData| {
-            (
-                payload.session.clone(),
-                payload.semester.clone(),
-                !payload.slots.is_empty(),
-            )
+            (payload.session.clone(), payload.semester.clone())
         });
+        warn!(
+            missing = evidence.missing(),
+            failed = ?failed,
+            "current-term discovery incomplete; no term guessed"
+        );
         Ok(None)
+    }
+}
+
+/// Partial current-term labels composed across discovery pages
+/// (see [`Core::discover_current_term`]): each label remembers
+/// the page slug that first printed it, so a conflicting print
+/// can name both pages without echoing either label value.
+#[derive(Debug, Default)]
+struct TermEvidence {
+    session: Option<(String, &'static str)>,
+    semester: Option<(String, &'static str)>,
+}
+
+/// Why a page's labels could not join the composition. Carries
+/// only the field and page slugs — label values are term
+/// identity and are never echoed into errors or logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TermEvidenceError {
+    /// Two pages printed different values for one label.
+    Conflict {
+        field: &'static str,
+        first_page: &'static str,
+        page: &'static str,
+    },
+    /// A page printed a label that can never form a [`TermKey`]
+    /// (control characters, over-long): filing under it would
+    /// key the cache by an identity no fetch may use.
+    Invalid {
+        field: &'static str,
+        page: &'static str,
+    },
+}
+
+impl TermEvidenceError {
+    fn field(&self) -> &'static str {
+        match self {
+            TermEvidenceError::Conflict { field, .. }
+            | TermEvidenceError::Invalid { field, .. } => field,
+        }
+    }
+
+    fn first_page(&self) -> &'static str {
+        match self {
+            TermEvidenceError::Conflict { first_page, .. } => first_page,
+            TermEvidenceError::Invalid { page, .. } => page,
+        }
+    }
+
+    fn into_core_error(self) -> CoreError {
+        CoreError::Other {
+            reason: match self {
+                TermEvidenceError::Conflict {
+                    field,
+                    first_page,
+                    page,
+                } => format!(
+                    "ERP pages disagree on the current {field} \
+                     ({first_page} vs {page}); refusing to guess the \
+                     current term. Refresh and try again."
+                ),
+                TermEvidenceError::Invalid { field, page } => format!(
+                    "ERP's {page} page printed an unusable current \
+                     {field} label; refusing to guess the current term."
+                ),
+            },
+        }
+    }
+}
+
+impl TermEvidence {
+    /// Adds one page's printed labels. Blank labels are absent;
+    /// a label agreeing with the composed value is corroboration;
+    /// a different value is a conflict, never an overwrite.
+    fn add(
+        &mut self,
+        page: &'static str,
+        session: Option<String>,
+        semester: Option<String>,
+    ) -> Result<(), TermEvidenceError> {
+        Self::add_label(&mut self.session, "session", page, session)?;
+        Self::add_label(&mut self.semester, "semester", page, semester)
+    }
+
+    fn add_label(
+        slot: &mut Option<(String, &'static str)>,
+        field: &'static str,
+        page: &'static str,
+        label: Option<String>,
+    ) -> Result<(), TermEvidenceError> {
+        let Some(label) = label
+            .map(|label| label.trim().to_string())
+            .filter(|label| !label.is_empty())
+        else {
+            return Ok(());
+        };
+        // Validate against the same rules the composed key will
+        // face, before the label can corroborate or conflict.
+        if TermKey::new(label.clone(), "semester").is_err() {
+            return Err(TermEvidenceError::Invalid { field, page });
+        }
+        match slot {
+            None => *slot = Some((label, page)),
+            Some((existing, _)) if *existing == label => {}
+            Some((_, first_page)) => {
+                return Err(TermEvidenceError::Conflict {
+                    field,
+                    first_page,
+                    page,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The composed term, once both labels are known.
+    fn term(&self) -> Option<TermKey> {
+        match (&self.session, &self.semester) {
+            (Some((session, _)), Some((semester, _))) => {
+                TermKey::new(session.clone(), semester.clone()).ok()
+            }
+            _ => None,
+        }
+    }
+
+    /// Which label(s) discovery still lacks, for the log line.
+    fn missing(&self) -> &'static str {
+        match (&self.session, &self.semester) {
+            (None, None) => "session and semester",
+            (None, Some(_)) => "session",
+            (Some(_), None) => "semester",
+            (Some(_), Some(_)) => "none",
+        }
+    }
+}
+
+/// Stable slug for a discovery page failure, for logs: the error
+/// kind only, never its detail text (which can carry ERP wording
+/// or label values).
+fn discovery_failure_slug(error: &erp_client::ClientError) -> &'static str {
+    use erp_proto::error::ErpError;
+    match error {
+        erp_client::ClientError::Gate(_) => "gate_refused",
+        erp_client::ClientError::OutcomeUnknown => "outcome_unknown",
+        erp_client::ClientError::Erp(error) => match error {
+            ErpError::NetworkError => "network",
+            ErpError::ErpServerError(_) => "server_error",
+            ErpError::AuthenticationFailed(_) => "authentication_failed",
+            ErpError::InvalidCredentials => "invalid_credentials",
+            ErpError::PasswordExpired => "password_expired",
+            ErpError::LockedOut { .. } => "locked_out",
+            ErpError::SessionExpired => "session_expired",
+            ErpError::CaptchaRequired => "captcha_required",
+            ErpError::CaptchaWrong => "captcha_wrong",
+            ErpError::UnrecognisedLayout { .. } => "unrecognised_layout",
+            ErpError::InvalidArgument(_) => "invalid_argument",
+            ErpError::ReconPending(_) => "recon_pending",
+            ErpError::ConfigurationError(_) => "configuration_error",
+        },
     }
 }
 

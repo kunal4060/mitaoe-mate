@@ -1,6 +1,9 @@
 package mitaoemate.features.marks
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import mitaoemate.core.ErpInternalMarks
 import mitaoemate.core.PageId
 import mitaoemate.data.AppStore
@@ -9,6 +12,11 @@ import mitaoemate.data.rememberPage
 import mitaoemate.data.username
 import mitaoemate.ui.LocalUser
 import mitaoemate.ui.PageScaffold
+import mitaoemate.ui.SkeletonList
+import mitaoemate.ui.Space
+import mitaoemate.ui.TermLoadingLine
+import mitaoemate.ui.appStrings
+import mitaoemate.ui.termUnknownState
 
 /**
  * Marks data source, on the Fees/Notices pattern (`FeesPage.kt` /
@@ -68,11 +76,15 @@ fun MarksPage() {
         MarksDataSource.Bridge -> {
             val page = rememberPage<ErpInternalMarks>(PageId.MARKS)
             PageScaffold(
-                page.state,
+                // Term undiscovered degrades in place (inline retry),
+                // never a choose-a-semester gate: marks open directly
+                // on the ERP's current term (design TermState.kt).
+                termUnknownState(page.state, appStrings),
                 { page.refresh("pull") },
                 // MarksScreen owns its empty state.
                 isEmpty = { false },
                 empty = {},
+                loading = { Column { TermLoadingLine(); SkeletonList(Modifier.padding(Space.page)) } },
             ) { data ->
                 MarksScreen(data.toMarksRecord(), isDemo = false)
             }

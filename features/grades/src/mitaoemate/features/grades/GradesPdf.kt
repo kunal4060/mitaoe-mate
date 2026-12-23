@@ -60,8 +60,9 @@ internal suspend fun gradesPdf(flow: String): String? {
                     listOf("SESSION", "COURSES", "FAILED", "CREDITS", "SGPA", "CGPA"),
                     listOf(1.4f, 1f, 1f, 1.6f, 1f, 1f),
                     // Same titles as the screen: same-session
-                    // semesters stay tellable apart by position.
-                    summaryTitles(summaries).mapIndexed { i, title ->
+                    // semesters stay tellable apart by position,
+                    // a lone row wears its checked-radio semester.
+                    summaryTitles(summaries, data.semester).mapIndexed { i, title ->
                         val s = summaries[i]
                         listOf(
                             pdfText(title, 64),

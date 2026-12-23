@@ -28,6 +28,14 @@ import mitaoemate.ui.PageScaffold
  * [GradesRecord.courses] is the legacy/mock shape and may
  * legitimately arrive empty beside real summaries. The summaries
  * are the history; there is no separate grade-history page.
+ * The tab's Semester/Year radios (I | II) gate the table and
+ * their postback mechanics are uncaptured (FIX E): until that
+ * capture lands, a real fetch that reaches only the
+ * pre-selection radio page fails honestly as unavailable
+ * (the watch's Failed state) — it must never render as
+ * "No results yet", which is reserved for a recognised empty
+ * the ERP actually printed. A lone summary row is labelled by
+ * the checked radio's printed semester ([GradesRecord.semester]).
  * SGPA/CGPA are the ERP's printed figures, never recomputed, and
  * there is no GPA planner: MITAOE's grade-point scale and CGPA
  * rules are unverified, so results are display-only rather than

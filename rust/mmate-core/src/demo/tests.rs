@@ -1322,6 +1322,7 @@ fn persistent_demo_sign_in_reads_back_the_pick_it_saved() {
     });
     core.step_phase(SessionEvent::AccountRead {
         picked: false,
+        pickable: true,
         setup: Setup::Done,
     });
     assert!(matches!(

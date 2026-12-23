@@ -968,8 +968,8 @@ impl Core {
     /// a real sign-in. MasterSoft names no semester list to pick
     /// from — only the student's current term, on the pages
     /// [`Core::discover_current_term`] reads — so the list is that
-    /// one term, picked: the gate the shell waits on is "ERP has
-    /// named the current term", not a choice the student makes.
+    /// one term, picked. Entry never waits on this: the shell is
+    /// already up (direct entry) and discovery runs behind it.
     /// Discovery runs on every refresh (a term rollover is picked up
     /// here); labels absent everywhere falls back to the stored
     /// term, and an auth failure propagates (manual sign-in, never
@@ -1021,7 +1021,7 @@ impl Core {
                     // a linked, active Backup backup answers with
                     // its merged semester list, pick preserved, so
                     // an expired ERP session needs no sign-in for
-                    // the picker either. Local-only builds have no
+                    // the semester list either. Local-only builds have no
                     // backup (`backup_only` is `None` there) and
                     // the discovery outcome stands.
                     let query = Query {
@@ -1077,8 +1077,8 @@ impl Core {
             };
             self.write(SEMESTERS, &list);
             // The one entry is the pick: with no list to choose
-            // from, leaving the pick unset strands the shell on
-            // the picker over a term ERP already named.
+            // from, leaving the pick unset strands every page with
+            // no semester over a term ERP already named.
             self.write(SELECTED, &id);
             info!(semesters = list.semesters.len(), "semesters");
             Ok(self.semesters(list))

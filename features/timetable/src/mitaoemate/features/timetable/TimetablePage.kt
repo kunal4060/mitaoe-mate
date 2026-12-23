@@ -1,5 +1,6 @@
 package mitaoemate.features.timetable
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import mitaoemate.core.ErpTimetable
 import mitaoemate.core.PageId
@@ -9,6 +10,9 @@ import mitaoemate.data.rememberPage
 import mitaoemate.data.username
 import mitaoemate.ui.LocalUser
 import mitaoemate.ui.PageScaffold
+import mitaoemate.ui.TermLoadingLine
+import mitaoemate.ui.appStrings
+import mitaoemate.ui.termUnknownState
 
 /**
  * Timetable data source: the bridge record over the page watch
@@ -36,7 +40,10 @@ fun TimetablePage() {
         TimetableDataSource.DemoBundle
     val page = rememberPage<ErpTimetable>(PageId.TIMETABLE)
     PageScaffold(
-        page.state,
+        // Term undiscovered degrades in place (inline retry), never a
+        // choose-a-semester gate: the ERP prints the current term and
+        // this fetch reads it (design TermState.kt).
+        termUnknownState(page.state, appStrings),
         { page.refresh("pull") },
         // TimetableScreen owns its empty state (empty slots are
         // legitimate ERP data, and the demo label rides along).
@@ -44,7 +51,7 @@ fun TimetablePage() {
         empty = {},
         // Timetable-geometry skeleton, not the generic 16dp list:
         // WeekStrip, DayHeading/DayBar and the 28dp-radius hero.
-        loading = { TimetableSkeleton() },
+        loading = { Column { TermLoadingLine(); TimetableSkeleton() } },
     ) { data ->
         TimetableScreen(data.toTimetableRecord(), demo = demoAccount)
     }

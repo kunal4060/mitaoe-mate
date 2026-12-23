@@ -234,7 +234,8 @@ class PageHandle<T> internal constructor(
         state = stateOf(next)
         report(onScreen = visible)
         val problem = problemIn(next)
-        // No pick (any more): SemesterChoice.selected turns null and the app shows the picker.
+        // Current term not discovered yet: re-read the cached semester state;
+        // screens degrade in place with a retry, never a picker gate.
         if (problem != lastProblem && problem?.kind == ProblemKind.SEMESTER_NEEDED) scope.launch { SemesterChoice.readCache(problem.flow) }
         lastProblem = problem
     }
@@ -251,7 +252,7 @@ class PageHandle<T> internal constructor(
             // later snapshot carrying usable content still lands Ready above.
             if (shown != null && at != null) PageState.Ready(shown, at, status.activity)
             else PageState.Failed(
-                Problem(ProblemKind.UNEXPECTED, "Something went wrong", "Please try again. If this keeps happening, tap Details to report it.", status.flow, retryable = true, userInitiated = false, scope = null),
+                Problem(ProblemKind.UNEXPECTED, "Something went wrong", "Try again in a moment — if it keeps happening, update MITAOE Mate and try again.", status.flow, retryable = true, userInitiated = false, scope = null),
             )
         }
     }

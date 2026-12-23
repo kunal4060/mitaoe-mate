@@ -1,6 +1,8 @@
 //! ERP's semesters and the one pages show ([`SemesterState`]). Rust keeps the pick and a cache
-//! per semester; the shell shows the state ([`crate::shell::ShellView::semesters`]). Nothing is
-//! guessed: with no pick the app shows the picker.
+//! per semester; the shell shows the state ([`crate::shell::ShellView::semesters`]). A real
+//! MITAOE account has no list to choose from — MasterSoft fixes the current term, discovery
+//! names and picks it in the background, and entry never waits on a picker. Only a list with
+//! an actual choice (demo/backup, more than one option) and no pick gates on the picker.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -26,6 +28,31 @@ pub(crate) enum SemesterEvent {
 }
 
 const REFRESHING: PageActivity = PageActivity::Refreshing { waiting: None };
+
+/// Whether `state` holds a pick pages can show.
+pub(crate) fn picked(state: &SemesterState) -> bool {
+    matches!(state, SemesterState::Ready { semesters, .. } if semesters.selected.is_some())
+}
+
+/// Whether `state` offers an actual choice: more than one distinct,
+/// non-blank semester (demo/backup lists). The real ERP list is the one
+/// fixed current term — or nothing yet, while discovery runs — so a real
+/// account is never pickable and never gates on the picker. Blank/duplicate
+/// rows are not options (the picker filters them the same way).
+pub(crate) fn pickable(state: &SemesterState) -> bool {
+    let SemesterState::Ready { semesters, .. } = state else {
+        return false;
+    };
+    let mut ids: Vec<&str> = semesters
+        .items
+        .iter()
+        .map(|item| item.id.trim())
+        .filter(|id| !id.is_empty())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.len() > 1
+}
 
 pub(crate) fn next(state: SemesterState, event: SemesterEvent) -> SemesterState {
     use SemesterEvent as E;
@@ -352,18 +379,28 @@ impl Core {
                     "info",
                     &flow,
                     "fresh",
-                    [("trigger", trigger), ("count", count)],
+                    [("trigger", trigger_slug(&trigger)), ("count", count)],
                 );
             }
             Err(error) => {
                 let problem = Problem::of(&error, &flow, false);
                 let kind = format!("{:?}", problem.kind);
+                // The slug, never the reason: a classified core-owned
+                // failure (expired session, lockout, layout change…)
+                // logs as itself instead of the same `Other`/`Unexpected`
+                // as a bug, and no page name, layout detail or other
+                // reason text reaches the log.
+                let slug = error.log_slug().to_owned();
                 self.refresh_finished(seq, generation, RefreshOutcome::Failed(problem));
                 log_ui(
                     "warn",
                     &flow,
                     "refresh failed",
-                    [("trigger", trigger), ("kind", kind)],
+                    [
+                        ("trigger", trigger_slug(&trigger)),
+                        ("kind", kind),
+                        ("slug", slug),
+                    ],
                 );
             }
         }
@@ -374,10 +411,39 @@ impl Core {
         if self.selected_semester().as_deref() == Some(id.as_str()) {
             return Ok(false);
         }
-        self.select_semester(flow.clone(), id.clone())?;
+        if let Err(error) = self.select_semester(flow.clone(), id.clone()) {
+            // A stale pick used to leave no `ui.semesters` line at all:
+            // log its slug (never the reason, never the id that failed).
+            let kind = format!("{:?}", Problem::of(&error, &flow, false).kind);
+            log_ui(
+                "warn",
+                &flow,
+                "pick failed",
+                [("kind", kind), ("slug", error.log_slug().to_owned())],
+            );
+            return Err(error);
+        }
         self.semester_read_cache(flow.clone());
         log_ui("info", &flow, "selected", [("semester", id)]);
         Ok(true)
+    }
+}
+
+/// The refresh trigger as a log slug. Triggers are internal literals
+/// ("choose", "retry", "settings", "pull"), but the value crosses the FFI,
+/// so anything that is not already a short slug logs as `other` rather
+/// than verbatim.
+fn trigger_slug(trigger: &str) -> String {
+    let slug = trigger.trim().to_lowercase();
+    if !slug.is_empty()
+        && slug.len() <= 32
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        slug
+    } else {
+        "other".into()
     }
 }
 

@@ -270,7 +270,7 @@ impl Core {
         })
     }
 
-    /// Forgets the semester pick (pages stay cached per semester): the app asks for one again.
+    /// Forgets the semester pick (pages stay cached per semester).
     pub fn dev_reset_semester(&self, flow: String) -> Result<(), CoreError> {
         let result = traced_sync("dev_reset_semester", &flow, || {
             require_debuggable(&self.shared)?;
@@ -290,10 +290,11 @@ impl Core {
             Ok(())
         });
         if result.is_ok() {
-            // The shell/phase must follow the forgotten pick (Ready ->
-            // PickingSemester), or the app sits in the shell with no
-            // semester and every page path resolves to nothing. Reading
-            // the cache back also tells the truth if the removal failed.
+            // The shell/phase must follow the forgotten pick: a list with
+            // a real choice (demo/backup) reopens the picker, while a real
+            // account's sole fixed term leaves the degraded shell up until
+            // discovery re-picks. Reading the cache back also tells the
+            // truth if the removal failed.
             self.semester_read_cache(flow);
         }
         result

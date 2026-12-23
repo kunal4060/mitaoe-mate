@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::host::{PlatformCleanup, SystemPort};
 use crate::{Core, Shared};
-use erp_analytics::records::Semesters;
+use erp_analytics::records::{Semester, Semesters};
 use mmate_domain::account::SemesterState;
 use mmate_domain::foundations::session_phase::{AppPhase, SessionEvent, Setup};
 use mmate_domain::policy::page_state::PageActivity;
@@ -54,35 +54,22 @@ fn user(user: &str) -> String {
 }
 
 #[test]
-fn a_first_sign_in_picks_onboards_and_signing_out_ends_it() {
+fn a_first_real_sign_in_enters_directly_onboards_and_signing_out_ends_it() {
+    // MITAOE fixes the current term: no cached pick and nothing pickable
+    // is direct entry (setup page first), never the ChooseSemester gate.
+    // Term discovery runs behind entry; its failure is the degraded shell.
     let (core, _told, dir) = core("phase");
     let phase = || core.events.shell.view().phase.clone();
     assert_eq!(phase(), AppPhase::Booting);
     futures_lite::future::block_on(core.clone().on_account(Some(user("22BCE1")), false));
     assert_eq!(
         phase(),
-        AppPhase::PickingSemester {
-            user: user("22BCE1"),
-            first_time: true,
-        }
-    );
-    assert_eq!(core.settings().student.as_deref(), Some("22BCE1"));
-    let ready = |selected: Option<&str>| SemesterState::Ready {
-        semesters: Semesters {
-            items: Vec::new(),
-            selected: selected.map(str::to_owned),
-            updated_at: 0,
-        },
-        activity: PageActivity::Idle,
-    };
-    core.pick_changed(&ready(Some("s1")));
-    assert_eq!(core.settings().setup, Setup::Pending);
-    assert_eq!(
-        phase(),
         AppPhase::Onboarding {
             user: user("22BCE1")
         }
     );
+    assert_eq!(core.settings().student.as_deref(), Some("22BCE1"));
+    assert_eq!(core.settings().setup, Setup::Pending);
     core.onboarding_done("f".into());
     assert_eq!(core.settings().setup, Setup::Done);
     assert_eq!(
@@ -91,13 +78,62 @@ fn a_first_sign_in_picks_onboards_and_signing_out_ends_it() {
             user: user("22BCE1")
         }
     );
-    // A forgotten pick opens the picker again, not the setup page.
-    core.pick_changed(&ready(None));
+    let state = |ids: &[&str], selected: Option<&str>| SemesterState::Ready {
+        semesters: Semesters {
+            items: ids
+                .iter()
+                .map(|id| Semester::new(id.to_string(), id.to_string()))
+                .collect(),
+            selected: selected.map(str::to_owned),
+            updated_at: 0,
+        },
+        activity: PageActivity::Idle,
+    };
+    // Discovery landed and auto-picked the sole fixed term: shell stays.
+    core.pick_changed(&state(&["s1"], Some("s1")));
+    assert_eq!(
+        phase(),
+        AppPhase::Ready {
+            user: user("22BCE1")
+        }
+    );
+    // That pick forgotten / discovery failed with no choice on offer:
+    // degraded shell, not a picker trap.
+    core.pick_changed(&state(&["s1"], None));
+    assert_eq!(
+        phase(),
+        AppPhase::Ready {
+            user: user("22BCE1")
+        }
+    );
+    core.pick_changed(&SemesterState::Failed {
+        problem: mmate_domain::policy::problem::Problem::of(
+            &mmate_domain::policy::problem::CoreError::NotSignedIn,
+            "f",
+            false,
+        ),
+    });
+    assert_eq!(
+        phase(),
+        AppPhase::Ready {
+            user: user("22BCE1")
+        }
+    );
+    // A demo/backup list with an actual choice and no pick still gates,
+    // and picking from it returns straight to the shell (setup done).
+    core.pick_changed(&state(&["s1", "s2"], None));
     assert_eq!(
         phase(),
         AppPhase::PickingSemester {
             user: user("22BCE1"),
             first_time: false,
+        }
+    );
+    core.pick_changed(&state(&["s1", "s2"], Some("s2")));
+    assert_eq!(
+        phase(),
+        AppPhase::Ready {
+            user: user("22BCE1")
         }
     );
     futures_lite::future::block_on(core.clone().on_account(None, false));
@@ -255,9 +291,14 @@ fn a_preview_status_processed_after_exit_forgets_nobody() {
 }
 
 fn semester_state(selected: Option<&str>) -> SemesterState {
+    // The demo bundle's multi-option list: forgetting its pick reopens
+    // the picker (a sole fixed term would leave the shell up instead).
     SemesterState::Ready {
         semesters: Semesters {
-            items: Vec::new(),
+            items: ["s1", "s2"]
+                .iter()
+                .map(|id| Semester::new(id.to_string(), id.to_string()))
+                .collect(),
             selected: selected.map(str::to_owned),
             updated_at: 0,
         },
@@ -317,6 +358,7 @@ fn entering_onboarding_never_regresses_a_finished_setup() {
     });
     core.step_phase(SessionEvent::AccountRead {
         picked: false,
+        pickable: true,
         setup: Setup::NotYet,
     });
     core.pick_changed(&semester_state(Some("s1")));

@@ -40,7 +40,7 @@ use erp_proto::types::{
 
 use crate::erp_bridge::cache_io::CacheNamespace;
 use crate::{Account, Core, Slot, dev, obs, traced};
-use mmate_domain::account::{SemesterState, SignIn};
+use mmate_domain::account::SignIn;
 use mmate_domain::foundations::session_phase::{AppPhase, SessionEvent, Setup};
 use mmate_domain::policy::problem::CoreError;
 
@@ -385,9 +385,10 @@ impl Core {
         });
         if matches!(phase, AppPhase::LoadingAccount { .. }) {
             let semesters = self.semester_read_cache(obs::mint_flow_id("semesters.check"));
-            let picked = matches!(&semesters, SemesterState::Ready { semesters, .. } if semesters.selected.is_some());
             self.step_phase(SessionEvent::AccountRead {
-                picked,
+                picked: crate::semester_choice::picked(&semesters),
+                // The demo bundle is a multi-option list: its picker stays.
+                pickable: crate::semester_choice::pickable(&semesters),
                 setup: Setup::Done,
             });
         }

@@ -105,6 +105,13 @@ internal fun AttendanceScreen(record: AttendanceRecord, demo: Boolean) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
+                // The per-page semester row rides even the empty
+                // state: "no attendance yet" is about the current
+                // semester, and the disabled selector says so.
+                AttendanceSemesterRow(
+                    attendanceSemesterChoice(record, demo),
+                    Modifier.padding(start = Space.sm, end = Space.sm, bottom = Space.md),
+                )
                 EmptyView(
                     Lucide.ClipboardList,
                     "No attendance yet",
@@ -124,6 +131,16 @@ internal fun AttendanceScreen(record: AttendanceRecord, demo: Boolean) {
             ),
             verticalArrangement = Arrangement.spacedBy(Space.md),
         ) {
+            item("semester") {
+                // Per-page semester choice, where the ERP has it:
+                // current-only and disabled until the Attendance
+                // Details dropdown request is captured
+                // (AttendanceSemester.kt) — never a global picker.
+                AttendanceSemesterRow(
+                    attendanceSemesterChoice(record, demo),
+                    Modifier.animateItem(placementSpec = null),
+                )
+            }
             item("summary") {
                 OverallSummaryCard(bridge.summary, Modifier.animateItem(placementSpec = null))
             }

@@ -215,6 +215,236 @@ fn from_erp_classifies_network_error_using_connectivity() {
     );
 }
 
+#[test]
+fn core_owned_reasons_are_not_swallowed_into_something_went_wrong() {
+    use ProblemKind as K;
+    // The exact producer wordings (session.rs, lib.rs, cache_io, the
+    // ErpError displays): each gets its own kind/title/next step, and the
+    // sign-in classes are SignInNeeded — the kind the banner/view key the
+    // "Sign in again" action on — and not retryable.
+    let cases: &[(&str, K, &str, bool, &str)] = &[
+        (
+            "Your ERP sign-in expired. Sign in again to continue.",
+            K::SignInNeeded,
+            "Sign in again",
+            false,
+            "session_expired",
+        ),
+        (
+            "Your ERP sign-in expired.",
+            K::SignInNeeded,
+            "Sign in again",
+            false,
+            "session_expired",
+        ),
+        (
+            "ERP ended the session right after signing in",
+            K::SignInNeeded,
+            "Sign in again",
+            false,
+            "session_expired",
+        ),
+        (
+            "Your ERP password has expired. Change it on the ERP portal.",
+            K::SignInNeeded,
+            "Change your ERP password",
+            false,
+            "password_expired",
+        ),
+        (
+            "ERP needs the captcha from its login page. Enter it to sign in.",
+            K::SignInNeeded,
+            "Enter the captcha",
+            false,
+            "captcha_required",
+        ),
+        (
+            "Captcha verification required",
+            K::SignInNeeded,
+            "Enter the captcha",
+            false,
+            "captcha_required",
+        ),
+        (
+            "That captcha was incorrect. Enter the new one.",
+            K::SignInNeeded,
+            "Captcha not accepted",
+            false,
+            "captcha_wrong",
+        ),
+        (
+            "The captcha answer was incorrect",
+            K::SignInNeeded,
+            "Captcha not accepted",
+            false,
+            "captcha_wrong",
+        ),
+        (
+            "ERP didn't name your current semester. Try again in a moment.",
+            K::Unexpected,
+            "Couldn't find your semester",
+            true,
+            "semester_unnamed",
+        ),
+        (
+            "ERP did not show the current session/semester for course_registered yet. Open Course Registered in ERP once, then refresh.",
+            K::Unexpected,
+            "Couldn't find your semester",
+            true,
+            "semester_unnamed",
+        ),
+        (
+            "That semester isn't available anymore. Refresh your semesters and try again.",
+            K::SemesterNeeded,
+            "Choose your semester again",
+            false,
+            "stale_semester_pick",
+        ),
+        (
+            "Couldn't read the ERP attendance page: no table with id=grid",
+            K::Unexpected,
+            "ERP page changed",
+            true,
+            "layout_changed",
+        ),
+        (
+            "ERP's attendance page did not match the known layout; the saved copy was kept.",
+            K::Unexpected,
+            "ERP page changed",
+            true,
+            "layout_changed",
+        ),
+        (
+            "Couldn't read ERP's response.",
+            K::Unexpected,
+            "ERP page changed",
+            true,
+            "layout_changed",
+        ),
+    ];
+    for (reason, kind, title, retryable, slug) in cases {
+        let error = other(reason);
+        let p = Problem::of(&error, "f", false);
+        assert_eq!(
+            (p.kind, p.title.as_str(), p.retryable),
+            (*kind, *title, *retryable),
+            "{reason}"
+        );
+        assert_ne!(p.message, UNEXPECTED, "{reason}");
+        assert_eq!(error.log_slug(), *slug, "{reason}");
+    }
+    // The stale pick is a picker problem: no toast, like SemesterNeeded.
+    let stale = Problem::of(
+        &other("That semester isn't available anymore. Refresh your semesters and try again."),
+        "f",
+        false,
+    );
+    assert!(!stale.toasts(true));
+    // The unnamed semester must not claim the picker fixes it.
+    let unnamed = Problem::of(
+        &other("ERP didn't name your current semester. Try again in a moment."),
+        "f",
+        false,
+    );
+    assert!(unnamed.message.contains("Course Registered"));
+}
+
+#[test]
+fn lockout_and_cooldown_name_the_wait_without_a_sign_in_action() {
+    // No SignInNeeded: signing in again inside the wait extends a lockout.
+    let locked = other("Your ERP account is locked. Try again in 900 seconds.");
+    let p = Problem::of(&locked, "f", false);
+    assert_eq!(p.kind, ProblemKind::Unexpected);
+    assert_eq!(p.title, "ERP account locked");
+    assert!(p.message.contains("900 seconds"), "{}", p.message);
+    assert_eq!(locked.log_slug(), "locked_out");
+    // The gate's no-wait literal carries a run of spaces mid-sentence.
+    let locked = other(
+        "Your ERP account is locked. Try again later or                                  contact the college office.",
+    );
+    let p = Problem::of(&locked, "f", false);
+    assert!(p.message.contains("college office"), "{}", p.message);
+    assert_eq!(locked.log_slug(), "locked_out");
+    let cooling = other("Too many attempts. Try again in 42 seconds.");
+    let p = Problem::of(&cooling, "f", false);
+    assert_eq!(p.title, "Too many attempts");
+    assert!(p.message.contains("42 seconds"), "{}", p.message);
+    assert_eq!(cooling.log_slug(), "cooling_down");
+    // An absurd wait is not echoed back as fact.
+    let absurd = Problem::of(
+        &other("Too many attempts. Try again in 999999999 seconds."),
+        "f",
+        false,
+    );
+    assert!(!absurd.message.contains("999999999"), "{}", absurd.message);
+}
+
+#[test]
+fn classified_messages_and_slugs_never_echo_the_reason() {
+    // A layout detail / page name / secret riding in the reason stays out
+    // of both the student message and the log slug.
+    let error = other("Couldn't read the ERP attendance page: cookie=secret otp=482913");
+    let p = Problem::of(&error, "f", false);
+    assert!(!p.message.contains("secret") && !p.message.contains("482913"));
+    assert_eq!(error.log_slug(), "layout_changed");
+    let error = other("Your ERP sign-in expired. cookie=secret");
+    assert!(!Problem::of(&error, "f", false).message.contains("secret"));
+    assert_eq!(error.log_slug(), "session_expired");
+    // Merely mentioning a class deeper in an internal error is not that
+    // class, and its slug is the plain `other`.
+    let internal = other("serde: captcha field missing at line 3");
+    let p = Problem::of(&internal, "f", false);
+    assert_eq!(
+        (p.title.as_str(), p.message.as_str()),
+        ("Something went wrong", UNEXPECTED)
+    );
+    assert_eq!(internal.log_slug(), "other");
+    // Server reasons keep their existing treatment, classification or not.
+    let server = Problem::of(
+        &other("Your ERP sign-in expired. Sign in again to continue."),
+        "s",
+        true,
+    );
+    assert_eq!(server.kind, ProblemKind::Unexpected);
+}
+
+#[test]
+fn semester_needed_copy_is_current_term_not_a_picker() {
+    // MITAOE's ERP prints the current term; there is no semester to
+    // choose and no Settings picker. The copy matches the app's
+    // localised noSemesters strings, and retrying is the fix (the
+    // re-fetch is how the term gets discovered), so it is retryable
+    // and never a toast — semester screens degrade in place.
+    let p = Problem::of(&CoreError::SemesterNeeded, "timetable.open", false);
+    assert_eq!(p.kind, ProblemKind::SemesterNeeded);
+    assert_eq!(p.title, "Current term not found yet");
+    assert_eq!(
+        p.message,
+        "We couldn't read a current semester or session from your ERP account yet. Try again, or open the ERP to check your account."
+    );
+    assert!(p.retryable);
+    assert!(!p.toasts(true));
+    for dead_end in ["Choose your semester", "Pick the semester", "Settings"] {
+        assert!(
+            !p.title.contains(dead_end) && !p.message.contains(dead_end),
+            "{dead_end}"
+        );
+    }
+    assert_eq!(
+        CoreError::SemesterNeeded.to_string(),
+        "Current term not found yet."
+    );
+}
+
+#[test]
+fn unexpected_copy_names_no_debug_only_details() {
+    // Details is the Inspector flow log, blocked in release: the generic
+    // message must not send a release student to it.
+    assert!(!UNEXPECTED.contains("Details"), "{UNEXPECTED}");
+    assert_eq!(CoreError::Offline.log_slug(), "offline");
+    assert_eq!(CoreError::SemesterNeeded.log_slug(), "semester_needed");
+}
+
 #[cfg(feature = "ffi")]
 #[test]
 fn ffi_callback_text_never_rides_into_the_reason() {

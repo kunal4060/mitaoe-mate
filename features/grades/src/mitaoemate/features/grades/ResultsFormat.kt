@@ -97,17 +97,55 @@ private fun termLabel(vararg parts: String?): String? =
         .joinToString(" · ").ifEmpty { null }
 
 /**
+ * Printed semester label for display: the bridge carries the
+ * checked Result Details radio's roman label verbatim ("II"),
+ * rendered "Semester II"; a value already naming itself
+ * ("Semester 3", the demo/legacy shape) is kept as printed,
+ * never doubled. Blank stays absent.
+ */
+internal fun semesterLabel(semester: String?): String? {
+    val label = semester?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    return if (label.startsWith("Semester", ignoreCase = true)) label else "Semester $label"
+}
+
+/**
+ * The checked-radio label only: a bare roman numeral ("II") is
+ * what the bridge carries from the printed radio selection, so
+ * only that may label a summary row. A named term ("Semester 3",
+ * the demo bundle's current term) is not a radio selection and
+ * must never be worn by an earlier semester's row.
+ */
+internal fun radioSemesterLabel(semester: String?): String? {
+    val label = semester?.trim()?.uppercase()?.takeIf(String::isNotEmpty) ?: return null
+    return if (label in ROMAN_SEMESTERS) "Semester $label" else null
+}
+
+private val ROMAN_SEMESTERS = setOf(
+    "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII",
+)
+
+/**
  * Term the headline figures belong to. Top-level SGPA/CGPA
  * mirror the last summary row, so when summaries exist the
  * headline wears that row's session/section — never the
- * record's semester/session, which can name a later term whose
- * result is not published yet (the demo bundle's "Semester 3"
- * over two 2025-26 rows). Only the legacy course shape, with no
+ * record's session, which can name a later term whose result
+ * is not published yet (the demo bundle's "Semester 3" over two
+ * 2025-26 rows). The one exception is a single summary row: the
+ * record's semester is then the checked radio that produced
+ * that row (FIX E), so the headline names it ("Semester II ·
+ * 2025-26") instead of leaving the row's semester unstated.
+ * With several rows the record semester cannot label them all
+ * and stays out. Only the legacy course shape, with no
  * summaries, labels its figures with the record's own term.
  */
 internal fun GradesRecord.headlineTerm(): String? =
-    summaries.lastOrNull()?.let { termLabel(it.session, it.section) }
-        ?: termLabel(semester, session).takeIf { summaries.isEmpty() }
+    summaries.lastOrNull()?.let { last ->
+        if (summaries.size == 1) {
+            termLabel(radioSemesterLabel(semester), last.session, last.section)
+        } else {
+            termLabel(last.session, last.section)
+        }
+    } ?: termLabel(semesterLabel(semester), session).takeIf { summaries.isEmpty() }
 
 /**
  * One title per summary row, in printed order. The real tab
@@ -116,10 +154,22 @@ internal fun GradesRecord.headlineTerm(): String? =
  * position ("2025-26 · result 1 of 2") so the rows stay
  * tellable apart without inventing a semester number the ERP
  * never printed. A row with no printed term is "Result i of n",
- * never "Semester i" guessed from position.
+ * never "Semester i" guessed from position. A lone row may wear
+ * [semester] — the checked radio label that produced it — as
+ * "Semester II · 2025-26"; with several rows the single record
+ * semester labels none of them.
  */
-internal fun summaryTitles(summaries: List<GradesSummaryRecord>): List<String> {
-    val base = summaries.map { termLabel(it.session, it.section) }
+internal fun summaryTitles(
+    summaries: List<GradesSummaryRecord>,
+    semester: String? = null,
+): List<String> {
+    val base = summaries.map { summary ->
+        if (summaries.size == 1) {
+            termLabel(radioSemesterLabel(semester), summary.session, summary.section)
+        } else {
+            termLabel(summary.session, summary.section)
+        }
+    }
     val counts = base.filterNotNull().groupingBy { it }.eachCount()
     return base.mapIndexed { i, title ->
         when {

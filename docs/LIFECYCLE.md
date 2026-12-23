@@ -51,8 +51,8 @@ Five rules govern everything below; each is inherited, not new:
 
 | Topic | Proposed here [I] | Still open [O] |
 |---|---|---|
-| Term identity | `TermKey { session, semester }` from ERP labels; cache keyed by it (§1, §10) | Exact selector labels/format (e.g. a session printed like `DECEMBER 2026`, semesters `I`/`II`/`III`…) and toggle request shape — uncaptured |
-| Rollover detection | Label change primary; course-set + attendance-reset corroborating; user confirms ambiguous cases (§1.2) | Whether ERP auto-advances the default selector or the student must switch it |
+| Term identity | `TermKey { session, semester }` from ERP labels; cache keyed by it (§1, §10) | Labels browser-proven 23 Dec 2026 12:44 IST (FIX H, SEMESTER-SYSTEM-FIX-H-23DEC.md): no global picker, Sem III fixed text, session DECEMBER 2026 (MAY 2026 / DECEMBER 2025 also offered), attendance dropdown III (I, II also offered), results radios I/II, course/fees/marks/dashboard no picker. Still open: control postback shape and rollover behaviour |
+| Rollover detection | Label change primary; course-set + attendance-reset corroborating; user confirms ambiguous cases (§1.2) | How the fixed Sem III text / DECEMBER 2026 session and per-page option lists change at rollover (there is no global selector to auto-advance — FIX H) |
 | Archive | Per-term read-only archive, never auto-deleted; CGPA from archived + current results (§1.4) | Result/SGPA schema itself (empty at recon [V]); grade scale/formula unsourced |
 | Cohorts/patterns | Rules config keyed by verbatim cohort label; unknown cohort ⇒ ERP-printed values only (§2.4) | Which patterns exist (2019/2022/2023 NEP or other), per-pattern credits/grade rules |
 | Backlog/revaluation | Status read v1, submits v1.1 two-step; grade history append-only (§3) | Backlog/ATKT display + replacement-grade rules; revaluation columns |
@@ -74,14 +74,19 @@ Five rules govern everything below; each is inherited, not new:
   `rust/erp-proto/src/types.rs` already carry `semester: Option<String>`
   and `session: Option<String>`; `RegisteredCourse` carries both per
   course; `FeeRow` carries `year` + `semester`.
-- [O] The toggle's exact labels and request shape are **not captured**:
-  whether a session is printed like `DECEMBER 2026` (month + year of the
-  exam/session), an academic year (`2026-27`), or something else; whether
-  semesters are `I`/`II`/`III`, `1`/`2`/`3`, `Sem III`, or year-semester
-  pairs; whether every term-scoped page has the toggle or only some;
-  whether selecting a past term is even possible after rollover. Phase 2
-  capture (ERP-MECHANICS §8) must record the option lists verbatim —
-  they are the vocabulary §1.2 keys on.
+- [V] **Browser-proven 23 Dec 2026, 12:44 IST (FIX H;
+  [SEMESTER-SYSTEM-FIX-H-23DEC.md](SEMESTER-SYSTEM-FIX-H-23DEC.md)
+  governs):** there is **no global semester picker** and no toggle on
+  every term-scoped page. Current **Sem III is fixed printed text**;
+  session is **DECEMBER 2026** with **MAY 2026** and **DECEMBER 2025**
+  also offered; **attendance** has a dropdown showing **III** with
+  **I** and **II** also offered; **results** have radios **I** and
+  **II** (no III); **course/fees/marks/dashboard have no picker** and
+  open directly. **CGPA printed 8.17** in that check (that account —
+  verbatim display only, never hard-coded). The payment page was not
+  used. [O] Still open: the postback/request shape for changing the
+  per-page controls, and rollover behaviour. The earlier
+  "labels/format uncaptured" framing is superseded.
 - [I] Therefore term identity is **opaque**: a `TermKey` is the pair
   (session label, semester label) exactly as printed, normalised only
   for keying (trim, collapse whitespace, case-fold). The app displays
@@ -129,11 +134,17 @@ flips the default selector atomically at term start and never early,
 auto-switch with an undo banner is acceptable — decide with that
 evidence, not before.
 
-[I] Manual term switching is always available regardless of detection:
-a term picker (current + archived terms) on attendance/marks/results,
-so a student can view a past semester the ERP still serves, or the
-archived copy when it does not. Viewing a non-current term never
-changes which term is "current" for badges/widgets/inbox.
+[I] **Direct entry, no term picker (FIX H — Vitap Mate picker model
+retired for MITAOE).** Screens open directly on the ERP's current
+data (Sem III fixed text, session DECEMBER 2026); there is no manual
+term picker on attendance/marks/results and no app-wide
+current-semester switch. Past-semester viewing exists only where the
+ERP itself offers it, mirrored locally on that screen: the attendance
+dropdown (III shown; I, II also offered) and the results radios
+(I, II). Marks, course, fees and dashboard have no picker in the ERP
+and get none in the app. Viewing a past value through one of those
+per-page controls never changes which term is "current" for
+badges/widgets/inbox. See SEMESTER-SYSTEM-FIX-H-23DEC.md.
 
 ### 1.3 Cache keying across rollover
 
@@ -683,7 +694,9 @@ by this document.
   escalation (§4.3), account-identity check (§7) and alumni mode
   (§8) are `mmate-core` orchestration over `mmate-domain` state
   types; `erp-analytics` gains cross-term history/CGPA only after
-  the scheme is sourced (§1.4). Kotlin side: term picker + history
+  the scheme is sourced (§1.4). Kotlin side: direct-entry screens +
+  per-page ERP-mirrored controls only (attendance dropdown, results
+  radios — no term picker, FIX H) + history
   screens join `features/attendance|marks|grades`; export/alumni/
   update-check toggles join `features/settings`; rollover sheet and
   drift banner are `shell` surfaces. MCP tools (§12 ARCHITECTURE)

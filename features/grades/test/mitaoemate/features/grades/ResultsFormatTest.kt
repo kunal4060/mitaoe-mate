@@ -57,6 +57,43 @@ class ResultsFormatTest {
     }
 
     @Test
+    fun loneSummaryWearsCheckedRadioSemesterLabel() {
+        // FIX E: one row fetched through the Sem II radio — the
+        // checked radio's printed label names the row; the
+        // figures beside it stay the ERP's printed SGPA/CGPA.
+        assertEquals(
+            listOf("Semester II · 2025-26"),
+            summaryTitles(listOf(summary("2025-26")), semester = "II"),
+        )
+        assertEquals(
+            listOf("Semester I"),
+            summaryTitles(listOf(summary(null)), semester = "I"),
+        )
+        // Several rows: the single record semester labels none
+        // of them — position titles, no invented semesters.
+        assertEquals(
+            listOf("2025-26 · result 1 of 2", "2025-26 · result 2 of 2"),
+            summaryTitles(
+                listOf(summary("2025-26"), summary("2025-26")),
+                semester = "II",
+            ),
+        )
+        // A named current term is not a radio selection: it must
+        // never label an earlier semester's lone row.
+        assertEquals(
+            listOf("2025-26"),
+            summaryTitles(listOf(summary("2025-26")), semester = "Semester 3"),
+        )
+        assertNull(radioSemesterLabel("Semester 3"))
+        assertEquals("Semester II", radioSemesterLabel("ii"))
+        // Already-named labels are kept verbatim, never doubled.
+        assertEquals("Semester 3", semesterLabel("Semester 3"))
+        assertEquals("Semester II", semesterLabel(" II "))
+        assertNull(semesterLabel("  "))
+        assertNull(semesterLabel(null))
+    }
+
+    @Test
     fun headlineTermIsTheLastSummaryRowsTermNeverALaterTerm() {
         // Demo shape: current term named over earlier summaries;
         // the headline figures mirror the last row, so its term wins.
@@ -76,6 +113,15 @@ class ResultsFormatTest {
         // Last row printed no term: no term, not the later term's.
         assertNull(
             demoShape.copy(summaries = listOf(summary(null))).headlineTerm(),
+        )
+        // Lone row + checked-radio semester: the headline names
+        // the semester that produced the printed CGPA.
+        assertEquals(
+            "Semester II · 2025-26",
+            demoShape.copy(
+                semester = "II",
+                summaries = listOf(summary("2025-26")),
+            ).headlineTerm(),
         )
         // Legacy course shape only: the record's own term labels it.
         assertEquals(

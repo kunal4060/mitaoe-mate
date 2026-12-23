@@ -595,3 +595,60 @@ fn real_page_session_label_and_slip_flag_only() {
     let data = parse_course_registered(&html, NOW).expect("table parses");
     assert!(!data.registration_slip_available);
 }
+
+#[test]
+fn real_heading_parenthetical_prints_the_session() {
+    // 23 Dec 2026 browser check, real shape, no mock marker: the
+    // heading is `Course Registered (DECEMBER 2026)` — no
+    // `Session :` label, no picker — and every row is Semester
+    // III. Both labels must land on the payload so discovery can
+    // compose (or read this page alone).
+    let rows = real_row("9900001T", "Invented Course", "3", "A", "Theory");
+    for heading in [
+        "<h2>Course Registered (DECEMBER 2026)</h2>",
+        "<h2>Course Registered (Session DECEMBER 2026)</h2>",
+        "<h2>Course Registered (Session : DECEMBER 2026)</h2>",
+        "<div class=\"card-header\">Course <span>Registered</span> \
+         <span>(DECEMBER 2026)</span></div>",
+    ] {
+        // The tab list's bare link rides along, as on the real
+        // page; it carries no parenthetical and supplies nothing.
+        let html = format!(
+            "<html><body><a href=\"#tab\">Course Registered</a>{heading}\
+             <table>{REAL_HEADER}{rows}</table>\
+             <button>Registration Slip</button></body></html>"
+        );
+        let data = parse_course_registered(&html, NOW).expect("heading page parses");
+        assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"), "{heading}");
+        assert_eq!(data.semester.as_deref(), Some("III"), "{heading}");
+        assert_eq!(data.courses.len(), 1);
+    }
+
+    // A qualifier parenthetical is not a session, and a heading
+    // spelled in a script/attribute supplies nothing.
+    for heading in [
+        "<h2>Course Registered (Regular)</h2>",
+        "<script>var h = 'Course Registered (DECEMBER 2026)';</script>\
+         <h2>Course Registered</h2>",
+        "<h2 title=\"Course Registered (DECEMBER 2026)\">Course Registered</h2>",
+    ] {
+        let html = format!("<html><body>{heading}<table>{REAL_HEADER}{rows}</table></body></html>");
+        let data = parse_course_registered(&html, NOW).expect("variant parses");
+        assert_eq!(data.session, None, "{heading}");
+        assert_eq!(data.semester.as_deref(), Some("III"), "{heading}");
+    }
+
+    // Printed sources disagreeing is unknown, never first-wins:
+    // heading vs `Session :` label, and two headings.
+    for chrome in [
+        "<div>Session : MAY 2026</div>\
+         <h2>Course Registered (DECEMBER 2026)</h2>",
+        "<h2>Course Registered (DECEMBER 2026)</h2>\
+         <h2>Course Registered (MAY 2026)</h2>",
+    ] {
+        let html = format!("<html><body>{chrome}<table>{REAL_HEADER}{rows}</table></body></html>");
+        let data = parse_course_registered(&html, NOW).expect("conflict page parses");
+        assert_eq!(data.session, None, "{chrome}");
+        assert_eq!(data.courses.len(), 1, "rows still parse");
+    }
+}

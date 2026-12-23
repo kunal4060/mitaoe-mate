@@ -10,8 +10,14 @@
 //! part of the name, never stripped), and `Internal Mark` (singular)
 //! is the obtained figure. The session name printed on every row is
 //! the page's `session` when all rows agree; conflicting row
-//! sessions make it `None` (never first-wins, never invented from a
-//! heading), and `semester` stays `None` — it is not printed.
+//! sessions make it `None` (never first-wins). The heading
+//! parenthetical (`Internal Marks (Session DECEMBER 2026)`, the
+//! shape the real checks printed) supplies the session when no row
+//! prints one (an anchored-but-empty tab still names its term for
+//! discovery composition) and must agree with the rows when both
+//! print — a disagreement is `None`, never either side winning.
+//! `semester` stays `None` — it is not printed on this tab;
+//! discovery composes it from Course Registered / Attendance.
 //!
 //! **Shape B** — the earlier check's different page/shape (possibly
 //! Academic → Assignment Marks or a popup; its headers were not
@@ -217,12 +223,18 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<InternalMarks
         }
         courses.push(parse_course_row(&row.cells, &columns)?);
     }
-    // One agreed printed session is the page's session; none printed
-    // (Shape B, headers-only) or conflicting prints stay `None` —
-    // the caller knows which term it fetched, and a first-wins pick
-    // would file every course under a guessed term identity.
-    let session = match printed_sessions.as_slice() {
-        [only] => checked_term_label("session name", Some(only.clone()))?,
+    // One agreed printed session is the page's session; the
+    // heading parenthetical supplies it when no row prints one
+    // and must agree when both print. Conflicting row sessions,
+    // conflicting headings, or rows-vs-heading disagreement stay
+    // `None` — a first-wins pick would file every course under a
+    // guessed term identity.
+    let session = match (printed_sessions.as_slice(), heading_session(&cleaned)) {
+        ([only], None) => checked_term_label("session name", Some(only.clone()))?,
+        ([only], Some(Some(heading))) if *only == heading => {
+            checked_term_label("session name", Some(only.clone()))?
+        }
+        ([], Some(Some(heading))) => checked_term_label("heading session", Some(heading))?,
         _ => None,
     };
     Ok(InternalMarksData {
@@ -232,6 +244,101 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<InternalMarks
         courses,
         fetched_at_unix,
     })
+}
+
+/// Session from the heading parenthetical the real tab prints:
+/// `Internal Marks (Session DECEMBER 2026)` (a bare
+/// `(DECEMBER 2026)` reads the same). The parenthetical must
+/// immediately follow the heading phrase — the tab list's bare
+/// `Internal Marks` link carries none and supplies nothing — and
+/// must carry a digit, so a qualifier parenthetical is never
+/// read as a session. Outer `None` = no heading parenthetical
+/// printed; inner `None` = heading prints conflict (ambiguous,
+/// see the caller). Reads the comment/raw-text-stripped body, so
+/// a heading spelled inside a script supplies nothing; tags are
+/// stripped quote-aware, so attribute text cannot either.
+fn heading_session(cleaned: &str) -> Option<Option<String>> {
+    let text = printed_text(cleaned);
+    let lower = text.to_ascii_lowercase();
+    const PHRASE: &str = "internal marks";
+    let mut found: Option<String> = None;
+    let mut i = 0;
+    while let Some(rel) = lower.get(i..).unwrap_or_default().find(PHRASE) {
+        let start = i + rel;
+        let after = start + PHRASE.len();
+        i = after;
+        let before_ok = start == 0
+            || lower
+                .get(..start)
+                .and_then(|head| head.chars().next_back())
+                .is_some_and(|c| !c.is_alphanumeric());
+        let after_ok = lower
+            .get(after..)
+            .and_then(|tail| tail.chars().next())
+            .is_none_or(|c| !c.is_alphanumeric());
+        if !before_ok || !after_ok {
+            continue;
+        }
+        let rest = text.get(after..).unwrap_or_default().trim_start();
+        let Some(inner) = rest.strip_prefix('(') else {
+            continue;
+        };
+        let Some(close) = inner.find(')').filter(|close| *close <= 64) else {
+            continue;
+        };
+        let inner = inner.get(..close).unwrap_or_default().trim().to_string();
+        let label = match inner
+            .get(.."session".len())
+            .filter(|head| head.eq_ignore_ascii_case("session"))
+            .and_then(|_| inner.get("session".len()..))
+            .filter(|tail| tail.chars().next().is_none_or(|c| !c.is_alphanumeric()))
+        {
+            Some(tail) => tail
+                .trim_start()
+                .trim_start_matches([':', '=', '-'])
+                .trim()
+                .to_string(),
+            None => inner,
+        };
+        if label.is_empty()
+            || matches!(label.as_str(), "-" | "–" | "—")
+            || label.split_whitespace().count() > 3
+            || !label.chars().any(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        match &found {
+            None => found = Some(label),
+            Some(existing) if *existing == label => {}
+            Some(_) => return Some(None),
+        }
+    }
+    found.map(Some)
+}
+
+/// Printed text of the cleaned body: tags stripped (quote-aware,
+/// so a `>` inside an attribute cannot leak its tail as text),
+/// entities decoded once, whitespace collapsed.
+fn printed_text(cleaned: &str) -> String {
+    let mut out = String::with_capacity(cleaned.len());
+    let mut i = 0;
+    while i < cleaned.len() {
+        match cleaned.get(i..).and_then(|tail| tail.find('<')) {
+            Some(rel) => {
+                out.push_str(cleaned.get(i..i + rel).unwrap_or_default());
+                out.push(' ');
+                i = tag_close(cleaned, i + rel).map_or(cleaned.len(), |end| end + 1);
+            }
+            None => {
+                out.push_str(cleaned.get(i..).unwrap_or_default());
+                break;
+            }
+        }
+    }
+    decode_entities(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// End of the anchored table: its own closing tag, counting nested
