@@ -94,7 +94,7 @@ internal fun TimetableScreen(record: TimetableRecord, demo: Boolean) {
                     Lucide.CalendarX,
                     "No timetable yet",
                     Modifier.testTag("timetable.empty"),
-                    message = "No classes came back from ERP for this semester yet. Pull down to check again.",
+                    message = "No classes came back from ERP yet. Pull down to check again.",
                 )
             }
             return

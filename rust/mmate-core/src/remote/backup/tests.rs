@@ -721,17 +721,18 @@ fn an_expired_erp_session_needs_no_sign_in() {
     let slot = &timetable.slots[0];
     assert_eq!((&*slot.slot, &*slot.room_no), ("B2", "316"));
     assert_eq!(mentor.details[0].value, "10001");
-    // The new semester first; those Backup leaves out, and the pick, stay.
-    let ids: Vec<_> = semesters.items.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["AP2026272", SEM, PAST, "AP2025261"]);
-    assert_eq!(semesters.selected.as_deref(), Some(SEM));
+    // A real account never takes Backup's semester list: with
+    // ERP expired and no term stored, discovery answers termless
+    // (empty, unpicked) instead of a picker list — entry and
+    // pages proceed, and no sign-in is replayed for a label.
+    assert!(semesters.items.is_empty(), "{semesters:?}");
+    assert_eq!(semesters.selected, None);
 
     assert_eq!(phone.net.logins(), 0);
     let shown = phone.core.events.shell.history();
     assert!(!shown.is_empty());
     assert!(phone.backup().last_used_at.is_some());
-    // ERP heard only term discovery's read hops (fetch_semesters
-    // tries MasterSoft first, then Backup answers): no legacy page
+    // ERP heard only term discovery's read hops: no legacy page
     // hop and no sign-in reached it.
     let asked = phone.net.0.lock().unwrap().erp_asked.clone();
     assert!(

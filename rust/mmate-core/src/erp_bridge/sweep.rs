@@ -34,10 +34,14 @@
 //!   not read as fresh forever). Fresh pages are skipped, not
 //!   refetched. `ForceAll` (manual refresh) makes every plannable page
 //!   due but changes nothing else.
-//! - **Term-scoped pages need the term.** Without a [`TermKey`] they
-//!   are skipped as `NoTerm`, never fetched into a guessed term;
-//!   global pages still sweep. A stamp filed under another term is
-//!   stale evidence, not current data.
+//! - **The term is a label, never a gate.** Term-scoped pages sweep
+//!   with or without a [`TermKey`]: labelled, they file under that
+//!   term; termless, they file under the registry's `~current`
+//!   bucket (stamp term `None`) — ERP serves the current term
+//!   either way, so no page waits on discovery naming it. A stamp
+//!   filed under a *different known* term is stale evidence, not
+//!   current data; an unlabelled stamp is never stale for lacking
+//!   a label.
 //! - **Popups run after their parent.** `attendance_history` and
 //!   `internal_marks_detail` expand to one step per course code,
 //!   ordered immediately after the parent page's slot. Codes known
@@ -123,8 +127,10 @@
 //! its cooldown / Auto Refresh / app-shown / quick-fetch / quiet /
 //! lowest-priority-lane gates) runs it `StaleOnly` after its page
 //! candidates, and a manual refresh can run it `ForceAll`. It
-//! discovers/stores the current term first when none is stored,
-//! then sweeps through the signed-in session's ERP client
+//! sweeps through the signed-in session's ERP client, labelled
+//! with the stored current term when one is already known and
+//! termless (`~current`) otherwise — discovery labels in the
+//! background (admit/page fetch), it never gates the sweep
 //! ([`SessionErpTransport`]: menu-label navigation inside
 //! `erp-client`, hrefs in memory only, payment labels refused by
 //! the executor and again by the client). An auth-class abort
@@ -283,7 +289,8 @@ pub(crate) enum SweepMode {
 
 /// What one sweep is asked to do. `generation: None` derives the next
 /// generation from the cache snapshot (see module docs); `term: None`
-/// sweeps global pages only.
+/// sweeps every page termless, term-scoped ones filing under
+/// `~current` until discovery labels the term in the background.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SweepRequest {
     pub(crate) term: Option<TermKey>,
@@ -355,7 +362,9 @@ pub(crate) enum DueReason {
     Expired { age_secs: u64, ttl_secs: u64 },
     /// Stamped under another parser schema; refetch before trusting.
     SchemaMismatch { stamped: u32, current: u32 },
-    /// Stamped for another term (or no term) on a term-scoped page.
+    /// Stamped for a different known term on a term-scoped page.
+    /// An unlabelled (`~current`) stamp never mismatches: the
+    /// label's absence is not staleness.
     TermMismatch,
     /// Stamped implausibly far ahead of the sweep clock.
     FutureDated { fetched_at_unix: u64 },
@@ -368,8 +377,6 @@ pub(crate) enum DueReason {
 pub(crate) enum SkipReason {
     /// Inside its freshness TTL.
     Fresh { age_secs: u64, ttl_secs: u64 },
-    /// Term-scoped page but the sweep has no term.
-    NoTerm,
     /// Cache read failed; fetching over it could destroy good data.
     CacheUnreadable,
     /// Disabled/payment page; never fetched (defence in depth — the
@@ -419,9 +426,9 @@ fn due_verdict(
     if page.is_excluded() {
         return Err(SkipReason::Excluded);
     }
-    if page.term_scoped && request.term.is_none() {
-        return Err(SkipReason::NoTerm);
-    }
+    // No term gate: a termless sweep plans term-scoped pages like
+    // any other; they file under `~current` (registry cache path)
+    // with stamp term `None` until discovery labels the term.
     let stamp = match stamp {
         StampState::Unreadable => return Err(SkipReason::CacheUnreadable),
         StampState::Absent => {
@@ -442,7 +449,13 @@ fn due_verdict(
             current: page.schema_version,
         });
     }
-    if page.term_scoped && stamp.term.as_ref() != request.term.as_ref() {
+    // Only two known, different labels mismatch. Termless request
+    // over a labelled stamp, or a labelled request over a
+    // `~current` stamp: the label never makes fresh data stale.
+    if page.term_scoped
+        && let (Some(stamped), Some(requested)) = (stamp.term.as_ref(), request.term.as_ref())
+        && stamped != requested
+    {
         return Ok(DueReason::TermMismatch);
     }
     if stamp.fetched_at_unix > request.now_unix.saturating_add(FUTURE_SKEW_ALLOWANCE_SECS) {
@@ -553,20 +566,17 @@ fn plan_popup(
     skipped: &mut Vec<SkippedPage>,
     deferred_popups: &mut Vec<&'static str>,
 ) {
-    // Excluded / no-term popups are skipped outright, never
-    // deferred: the executor's expansion applies the same verdict,
-    // so deferring them would report a popup as merely postponed
-    // when this sweep could never fetch it (and, with no cached
-    // parent, the skip would vanish from the report entirely).
-    if popup.is_excluded() || (popup.term_scoped && request.term.is_none()) {
-        let reason = if popup.is_excluded() {
-            SkipReason::Excluded
-        } else {
-            SkipReason::NoTerm
-        };
+    // Excluded popups are skipped outright, never deferred: the
+    // executor's expansion applies the same verdict, so deferring
+    // them would report a popup as merely postponed when this
+    // sweep could never fetch it (and, with no cached parent, the
+    // skip would vanish from the report entirely). A termless
+    // popup is not excluded: it plans/expands like any other and
+    // files under `~current`.
+    if popup.is_excluded() {
         skipped.push(SkippedPage {
             key: PageKey::plain(popup.name),
-            reason,
+            reason: SkipReason::Excluded,
         });
         return;
     }
@@ -1499,10 +1509,12 @@ impl Core {
     /// preview and signed-out answer `Ok(None)` (nothing to
     /// sweep, never demo data into the real namespace); a dead
     /// session answers the manual-sign-in error and fetches
-    /// nothing — credentials are never replayed. The current
-    /// term is discovered and stored first when none is stored;
-    /// undiscovered, term-scoped pages skip as `NoTerm` and only
-    /// global pages sweep.
+    /// nothing — credentials are never replayed. No discovery
+    /// gate: the sweep is labelled with the stored current term
+    /// when one is already known and runs termless (`~current`)
+    /// otherwise, every page included. Term discovery labels in
+    /// the background (admit/page fetch); it never delays or
+    /// blocks a sweep.
     ///
     /// The session write lock is held for the sweep (the client
     /// is `&mut`), and the sweep itself runs on a dedicated
@@ -1518,8 +1530,9 @@ impl Core {
         if self.is_demo() || self.is_demo_preview() || self.student().is_none() {
             return Ok(None);
         }
-        let epoch = self
-            .erp_gate_epoch(CacheNamespace::Real)
+        // Identity gate only (the sweep store re-checks the epoch
+        // per operation); no discovery consumes it here any more.
+        self.erp_gate_epoch(CacheNamespace::Real)
             .map_err(|_| CoreError::NotSignedIn)?;
         let slot = self.current()?;
         let mut session = slot.write().await;
@@ -1530,10 +1543,9 @@ impl Core {
         // A restarted session has cookies but no menu map: rebuild
         // it (validating the adopted jar) before any sweep fetch.
         self.ensure_erp_menu(&mut session, now).await?;
-        let term = match self.erp_current_term() {
-            Some(term) => Some(term),
-            None => self.discover_current_term(&mut session, epoch, now).await?,
-        };
+        // Stored label only, never discovery-first: undiscovered
+        // sweeps termless into `~current`, all pages due as usual.
+        let term = self.erp_current_term();
         let Some(client) = session.erp.take() else {
             return Err(crate::session::manual_sign_in_needed());
         };

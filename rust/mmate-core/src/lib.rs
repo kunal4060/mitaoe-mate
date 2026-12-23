@@ -991,13 +991,15 @@ impl Core {
     /// student answers at once (list/pick/state reconciled and the
     /// list re-stamped), with no ERP round-trip that could fail
     /// over a term ERP already named. Discovery runs only when no
-    /// term is stored; labels absent everywhere — or discovery
-    /// erroring while a page/sweep stored the term meanwhile —
-    /// falls back to that stored term, then to a linked, active
-    /// Backup backup's merged semester list, and only then does
-    /// the discovery outcome stand (an auth failure propagates:
-    /// manual sign-in, never a credential replay). The demo bundle
-    /// keeps its own list.
+    /// term is stored. The term is a background label, never a
+    /// gate: labels absent everywhere (`Unnamed`) or label pages
+    /// failing non-auth (`Failed`, drift/network/server, label
+    /// conflict) answer `Ok` with empty items and no selection —
+    /// the existing stored list and pick are left exactly as they
+    /// are, nothing written, nothing wiped — while a term stored
+    /// meanwhile by a page/sweep still answers first. Only an
+    /// auth failure propagates (manual sign-in, never a credential
+    /// replay). The demo bundle keeps its own list.
     pub async fn fetch_semesters(&self, flow: String) -> Result<Semesters, CoreError> {
         traced("fetch_semesters", &flow, async {
             if self.is_demo() || self.is_demo_preview() {
@@ -1038,8 +1040,6 @@ impl Core {
                 info!(semesters = semesters.items.len(), "semesters");
                 return Ok(semesters);
             }
-            // The session write lock is let go before any Backup
-            // fallback: that path takes the slot itself.
             let discovered = {
                 let mut session = slot.write().await;
                 if demo::is(&session.account) {
@@ -1051,9 +1051,9 @@ impl Core {
                 {
                     Ok(erp_bridge::cache_io::TermDiscovery::Found(term)) => Ok(Some(term)),
                     Ok(erp_bridge::cache_io::TermDiscovery::Unnamed) => Ok(None),
-                    // Label pages failed fetch/parse: that failure
-                    // stands after the stored/backup fallbacks,
-                    // never flattened to "unnamed".
+                    // Label pages failed fetch/parse (page-class by
+                    // construction): the termless answer below,
+                    // unless a stored term appeared meanwhile.
                     Ok(erp_bridge::cache_io::TermDiscovery::Failed(error)) => Err(error),
                     Err(error) => Err(error),
                 }
@@ -1065,7 +1065,7 @@ impl Core {
                     // page fetch or sweep may have stored the term
                     // while discovery ran (or discovery stored it
                     // and then a later step errored) — that stored
-                    // term answers before any backup list or error.
+                    // term answers before the termless/auth outcome.
                     if let Some(term) = self.erp_current_term() {
                         if !self.is_current(&slot)
                             || self
@@ -1078,40 +1078,39 @@ impl Core {
                         info!(semesters = semesters.items.len(), "semesters");
                         return Ok(semesters);
                     }
-                    // ERP named no term (or its session is dead):
-                    // a linked, active Backup backup answers with
-                    // its merged semester list, pick preserved, so
-                    // an expired ERP session needs no sign-in for
-                    // the semester list either. Local-only builds have no
-                    // backup (`backup_only` is `None` there) and
-                    // the discovery outcome stands.
-                    let query = Query {
-                        semester: None,
-                        args: &[],
-                    };
-                    if let Some(list) = self
-                        .backup_only::<SemesterData>(&spec::SEMESTERS, &query, Some(SEMESTERS))
-                        .await?
-                        .filter(|list| !list.semesters.is_empty())
+                    // Identity first: an answer (empty or auth)
+                    // under the next student, or after sign-out,
+                    // is the one outcome the epoch + current
+                    // checks exist to refuse.
+                    if !self.is_current(&slot)
+                        || self
+                            .erp_epoch_still(erp_bridge::cache_io::CacheNamespace::Real, epoch)
+                            .is_err()
                     {
-                        if !self.is_current(&slot)
-                            || self
-                                .erp_epoch_still(erp_bridge::cache_io::CacheNamespace::Real, epoch)
-                                .is_err()
-                        {
-                            return Err(CoreError::NotSignedIn);
-                        }
-                        self.write_semester_list(&list);
-                        info!(semesters = list.semesters.len(), "semesters");
-                        return Ok(self.semesters(list));
+                        return Err(CoreError::NotSignedIn);
                     }
                     match discovered {
-                        Err(error) => return Err(error),
+                        // Auth propagates: dead/locked session,
+                        // captcha, credentials — manual sign-in,
+                        // never a credential replay, and never
+                        // flattened to the termless answer.
+                        Err(error) if semester_choice::discovery_auth_failure(&error) => {
+                            return Err(error);
+                        }
+                        // Unnamed, or a non-auth discovery failure
+                        // (label pages drifted/unreachable, labels
+                        // conflicting): the termless answer. Empty
+                        // items, no selection, and — critically —
+                        // no write: the stored list and pick stay
+                        // exactly as they were for whenever the
+                        // label lands. Pages sweep/read termless
+                        // (`~current`) meanwhile.
                         _ => {
-                            return Err(CoreError::Other {
-                                reason:
-                                    "ERP didn't name your current semester. Try again in a moment."
-                                        .into(),
+                            info!(semesters = 0, "semesters");
+                            return Ok(Semesters {
+                                items: Vec::new(),
+                                selected: None,
+                                updated_at: i64::try_from(now).unwrap_or(i64::MAX),
                             });
                         }
                     }

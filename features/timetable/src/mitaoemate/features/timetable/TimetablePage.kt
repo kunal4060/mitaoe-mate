@@ -1,6 +1,5 @@
 package mitaoemate.features.timetable
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import mitaoemate.core.ErpTimetable
 import mitaoemate.core.PageId
@@ -10,15 +9,12 @@ import mitaoemate.data.rememberPage
 import mitaoemate.data.username
 import mitaoemate.ui.LocalUser
 import mitaoemate.ui.PageScaffold
-import mitaoemate.ui.TermLoadingLine
-import mitaoemate.ui.appStrings
-import mitaoemate.ui.termUnknownState
 
 /**
  * Timetable data source: the bridge record over the page watch
  * (`rememberPage<ErpTimetable>` → Rust watch row → bridge cache
- * envelope under the stored current term), rendered through the
- * 1:1 adapter below — the Fees/Notices pattern. The explicit demo
+ * envelope), rendered through the 1:1
+ * adapter below — the Fees/Notices pattern. The explicit demo
  * account (identity first, as the shell judges it — the account
  * can name DEMO2026 before its standing flips, and any real
  * identity named anywhere wins over a stale Demo standing) reads its
@@ -40,10 +36,7 @@ fun TimetablePage() {
         TimetableDataSource.DemoBundle
     val page = rememberPage<ErpTimetable>(PageId.TIMETABLE)
     PageScaffold(
-        // Term undiscovered degrades in place (inline retry), never a
-        // choose-a-semester gate: the ERP prints the current term and
-        // this fetch reads it (design TermState.kt).
-        termUnknownState(page.state, appStrings),
+        page.state,
         { page.refresh("pull") },
         // TimetableScreen owns its empty state (empty slots are
         // legitimate ERP data, and the demo label rides along).
@@ -51,7 +44,7 @@ fun TimetablePage() {
         empty = {},
         // Timetable-geometry skeleton, not the generic 16dp list:
         // WeekStrip, DayHeading/DayBar and the 28dp-radius hero.
-        loading = { Column { TermLoadingLine(); TimetableSkeleton() } },
+        loading = { TimetableSkeleton() },
     ) { data ->
         TimetableScreen(data.toTimetableRecord(), demo = demoAccount)
     }

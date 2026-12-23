@@ -1,8 +1,10 @@
 //! ERP's semesters and the one pages show ([`SemesterState`]). Rust keeps the pick and a cache
 //! per semester; the shell shows the state ([`crate::shell::ShellView::semesters`]). A real
 //! MITAOE account has no list to choose from — MasterSoft fixes the current term, discovery
-//! names and picks it in the background, and entry never waits on a picker. Only a list with
-//! an actual choice (demo/backup, more than one option) and no pick gates on the picker.
+//! names and picks it in the background, and entry never waits on a picker. Only the demo
+//! account / demo preview, whose bundle list holds an actual choice (more than one option),
+//! gates on the picker; a real account never does, however many rows a legacy/backup list
+//! carries.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -35,10 +37,9 @@ pub(crate) fn picked(state: &SemesterState) -> bool {
 }
 
 /// Whether `state` offers an actual choice: more than one distinct,
-/// non-blank semester (demo/backup lists). The real ERP list is the one
-/// fixed current term — or nothing yet, while discovery runs — so a real
-/// account is never pickable and never gates on the picker. Blank/duplicate
-/// rows are not options (the picker filters them the same way).
+/// non-blank semester. Blank/duplicate rows are not options (the
+/// picker filters them the same way). This is only the list shape;
+/// whether it may gate entry is [`pickable_for`].
 pub(crate) fn pickable(state: &SemesterState) -> bool {
     let SemesterState::Ready { semesters, .. } = state else {
         return false;
@@ -52,6 +53,39 @@ pub(crate) fn pickable(state: &SemesterState) -> bool {
     ids.sort_unstable();
     ids.dedup();
     ids.len() > 1
+}
+
+/// Whether `state` may gate entry on the picker for this account:
+/// only the demo account / demo preview (`demo_or_preview`), whose
+/// bundle list is a genuine choice. A real account is never
+/// pickable — MasterSoft fixes its current term, and a multi-row
+/// legacy/backup list with no pick must not trap it on
+/// `PickingSemester` while discovery labels the term behind entry.
+pub(crate) fn pickable_for(state: &SemesterState, demo_or_preview: bool) -> bool {
+    demo_or_preview && pickable(state)
+}
+
+/// Whether a discovery failure is auth-class (dead/locked
+/// session, captcha, credentials, OTP, locked password):
+/// those propagate from `Core::fetch_semesters`; every
+/// other discovery failure is the termless empty answer.
+/// Classified by the core-owned log slug, the same contract
+/// `Problem::of` keys on — reasons are never matched here.
+pub(crate) fn discovery_auth_failure(error: &CoreError) -> bool {
+    matches!(
+        error.log_slug(),
+        "invalid_credentials"
+            | "otp_required"
+            | "otp_rejected"
+            | "not_signed_in"
+            | "password_locked"
+            | "session_expired"
+            | "password_expired"
+            | "captcha_required"
+            | "captcha_wrong"
+            | "locked_out"
+            | "cooling_down"
+    )
 }
 
 pub(crate) fn next(state: SemesterState, event: SemesterEvent) -> SemesterState {
@@ -215,7 +249,18 @@ impl Inner {
                     &self.state,
                     SemesterState::Ready { semesters, .. } if fresh.updated_at < semesters.updated_at
                 );
-                if seq < self.applied || older_than_shown {
+                // An empty, unpicked success is discovery naming no
+                // term yet (`fetch_semesters`' termless answer), not
+                // a list: it must never wipe the list/pick already
+                // shown. With nothing shown it lands as-is (Ready,
+                // empty, unpicked — the degraded shell, no picker).
+                let empty_over_shown = fresh.items.is_empty()
+                    && fresh.selected.is_none()
+                    && matches!(
+                        &self.state,
+                        SemesterState::Ready { semesters, .. } if !semesters.items.is_empty()
+                    );
+                if seq < self.applied || older_than_shown || empty_over_shown {
                     self.settle(still_loading);
                 } else {
                     self.applied = seq;

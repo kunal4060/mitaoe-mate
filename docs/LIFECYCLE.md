@@ -40,10 +40,18 @@ Five rules govern everything below; each is inherited, not new:
    write-intent audit entries are archived read-only, never deleted by
    sync, migration or rollover. Only explicit user action (sign-out
    wipe §7, export-then-delete §8) removes them.
-4. **Identity comes from the ERP, verbatim.** Session labels, semester
-   labels, division, batch, pattern/cohort and mentor are stored exactly
-   as printed and only normalised for use as keys. The app never derives
-   a student's semester/year/pattern from admission year arithmetic.
+4. **Identity comes from the ERP, verbatim — and a term never gates.**
+   Session labels, semester labels, division, batch, pattern/cohort and
+   mentor are stored exactly as printed and only normalised for use as
+   keys. The app never derives a student's semester/year/pattern from
+   admission year arithmetic. MITAOE has no VITAP semester system: a
+   session/semester term is an optional printed label, so missing,
+   partial, invalid or mismatched labels never block sign-in,
+   navigation, fetch, render, cache or demo seeding — current data
+   files and reads termless (`Query::NONE`, `~current`) instead, with
+   no term invented (FIX E no-gate rule,
+   [SEMESTER-SYSTEM-FIX-H-23DEC.md](SEMESTER-SYSTEM-FIX-H-23DEC.md) §0,
+   which supersedes any line here that reads as requiring a term).
 5. **No new server.** Update checks, drift signalling and alumni feeds
    must work with the v1 no-backend stance (ARCHITECTURE §1.4) or be
    explicitly gated like MCP hosting (D3). Anything needing a server is
@@ -51,7 +59,7 @@ Five rules govern everything below; each is inherited, not new:
 
 | Topic | Proposed here [I] | Still open [O] |
 |---|---|---|
-| Term identity | `TermKey { session, semester }` from ERP labels; cache keyed by it (§1, §10) | Labels browser-proven 23 Dec 2026 12:44 IST (FIX H, SEMESTER-SYSTEM-FIX-H-23DEC.md): no global picker, Sem III fixed text, session DECEMBER 2026 (MAY 2026 / DECEMBER 2025 also offered), attendance dropdown III (I, II also offered), results radios I/II, course/fees/marks/dashboard no picker. Still open: control postback shape and rollover behaviour |
+| Term identity | Optional label only: `TermKey { session, semester }` from ERP labels when present, cache keyed by it; absent/partial/mismatched labels file termless (`~current`) and never gate (§1, §10; FIX E no-gate rule) | Labels browser-proven 23 Dec 2026 12:44 IST (FIX H, SEMESTER-SYSTEM-FIX-H-23DEC.md): no global picker, Sem III fixed text, session DECEMBER 2026 (MAY 2026 / DECEMBER 2025 also offered), attendance dropdown III (I, II also offered), results radios I/II, course/fees/marks/dashboard no picker. Still open: control postback shape and rollover behaviour |
 | Rollover detection | Label change primary; course-set + attendance-reset corroborating; user confirms ambiguous cases (§1.2) | How the fixed Sem III text / DECEMBER 2026 session and per-page option lists change at rollover (there is no global selector to auto-advance — FIX H) |
 | Archive | Per-term read-only archive, never auto-deleted; CGPA from archived + current results (§1.4) | Result/SGPA schema itself (empty at recon [V]); grade scale/formula unsourced |
 | Cohorts/patterns | Rules config keyed by verbatim cohort label; unknown cohort ⇒ ERP-printed values only (§2.4) | Which patterns exist (2019/2022/2023 NEP or other), per-pattern credits/grade rules |
@@ -87,13 +95,17 @@ Five rules govern everything below; each is inherited, not new:
   used. [O] Still open: the postback/request shape for changing the
   per-page controls, and rollover behaviour. The earlier
   "labels/format uncaptured" framing is superseded.
-- [I] Therefore term identity is **opaque**: a `TermKey` is the pair
-  (session label, semester label) exactly as printed, normalised only
-  for keying (trim, collapse whitespace, case-fold). The app displays
-  the ERP's own labels and never parses a date or an ordinal out of
-  them for logic. Sorting terms chronologically uses first-seen order
-  (§1.4), not label parsing — labels like `DECEMBER 2026` vs `MAY 2027`
-  sort wrong as strings and their format is [O] anyway.
+- [I] Therefore term identity is **opaque and optional**: a `TermKey`
+  is the pair (session label, semester label) exactly as printed,
+  normalised only for keying (trim, collapse whitespace, case-fold),
+  and it exists only when both labels are present and valid. The app
+  displays the ERP's own labels and never parses a date or an ordinal
+  out of them for logic. Sorting terms chronologically uses first-seen
+  order (§1.4), not label parsing — labels like `DECEMBER 2026` vs
+  `MAY 2027` sort wrong as strings and their format is [O] anyway.
+  No label pair means no `TermKey` and no gate: the page still opens,
+  fetches, renders and caches termless (`~current`) — a term is
+  metadata, never a prerequisite (FIX E).
 
 ### 1.2 New-semester detection
 
@@ -134,17 +146,22 @@ flips the default selector atomically at term start and never early,
 auto-switch with an undo banner is acceptable — decide with that
 evidence, not before.
 
-[I] **Direct entry, no term picker (FIX H — Vitap Mate picker model
-retired for MITAOE).** Screens open directly on the ERP's current
-data (Sem III fixed text, session DECEMBER 2026); there is no manual
-term picker on attendance/marks/results and no app-wide
+[I] **Direct entry, no term picker, no gate (FIX H + FIX E — Vitap
+Mate picker model retired for MITAOE).** Screens open directly on the
+ERP's current data (Sem III fixed text, session DECEMBER 2026); there
+is no manual term picker on attendance/marks/results and no app-wide
 current-semester switch. Past-semester viewing exists only where the
 ERP itself offers it, mirrored locally on that screen: the attendance
 dropdown (III shown; I, II also offered) and the results radios
 (I, II). Marks, course, fees and dashboard have no picker in the ERP
 and get none in the app. Viewing a past value through one of those
 per-page controls never changes which term is "current" for
-badges/widgets/inbox. See SEMESTER-SYSTEM-FIX-H-23DEC.md.
+badges/widgets/inbox. Rollover detection above is likewise never a
+gate: a missing/partial/mismatched label proposes nothing and blocks
+nothing — current data renders and caches termless (`~current`)
+until labels say otherwise, and no confirmation sheet may stand
+between the student and their current pages. See
+SEMESTER-SYSTEM-FIX-H-23DEC.md §0.
 
 ### 1.3 Cache keying across rollover
 
@@ -165,6 +182,14 @@ badges/widgets/inbox. See SEMESTER-SYSTEM-FIX-H-23DEC.md.
   §10 names the exact fields to add. Until then, the current
   `pages/<semester>/` layout must not ship as-is: two sessions with the
   same semester label (repeat year, backlog semester) would collide.
+- [I] **Termless current bucket (FIX E):** a term-scoped page whose
+  labels are missing/partial/invalid — or whose filing term is simply
+  unknown — caches under `pages/~current/<cache_file>` (`Query::NONE`)
+  and reads back from there. It is never skipped for want of a term,
+  never filed under an invented/guessed term, and a payload label
+  mismatch does not drop it; the printed labels ride verbatim inside
+  the envelope. Demo seeding follows the same rule in its own
+  labelled namespace.
 
 ### 1.4 Archiving: old terms are read-only, never deleted
 

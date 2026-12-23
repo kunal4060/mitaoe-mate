@@ -991,12 +991,47 @@ fn parse_real_attendance(
             fixed.merge(value.clone(), "conflicting_fixed_semester_text");
         }
     }
+    // Live single-page shape (18:13 IST, 23 Dec 2026): the
+    // Semester/Year combobox displays III while its options are
+    // Please Select / I / II only, and the persistent summary
+    // prints Semester as plain text / displays the current
+    // Session (not in its options). A displayed/summary label
+    // fills an absent combobox print; a selected combobox value
+    // still governs over it (history view), and a combobox
+    // conflict is never resurrected by it.
+    // The displayed/summary semester merges with the anchored
+    // fixed text as an equal fallback: a fixed-text conflict
+    // stays unknown (never resurrected by the summary), and a
+    // selected combobox value still governs over both.
+    match crate::parsers::term_labels::displayed_term(html, "semester") {
+        crate::parsers::term_labels::DisplayedTerm::Absent => {}
+        crate::parsers::term_labels::DisplayedTerm::Value(value) => {
+            fixed.merge(value, "conflicting_fixed_semester_text");
+        }
+        crate::parsers::term_labels::DisplayedTerm::Conflict => {
+            if matches!(fixed, PrintedLabel::Absent(_)) {
+                fixed = PrintedLabel::Conflict("conflicting_fixed_semester_text");
+            }
+        }
+    }
+    let mut scan_session = scan.session.clone();
+    if matches!(scan_session, PrintedLabel::Absent(_)) {
+        match crate::parsers::term_labels::displayed_term(html, "session") {
+            crate::parsers::term_labels::DisplayedTerm::Absent => {}
+            crate::parsers::term_labels::DisplayedTerm::Value(value) => {
+                scan_session.merge(value, "conflicting_session_comboboxes");
+            }
+            crate::parsers::term_labels::DisplayedTerm::Conflict => {
+                scan_session = PrintedLabel::Conflict("conflicting_session_comboboxes");
+            }
+        }
+    }
     let semester_label = resolve_semester(scan.semester.clone(), fixed);
     let semester_reason = semester_label.none_reason();
     Ok((
         AttendanceData {
             semester: checked_term_label("semester", semester_label.into_option())?,
-            session: checked_term_label("session combobox", scan.session.into_option())?,
+            session: checked_term_label("session combobox", scan_session.into_option())?,
             summary,
             courses,
             fetched_at_unix,

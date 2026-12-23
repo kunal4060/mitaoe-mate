@@ -1,6 +1,5 @@
 package mitaoemate.features.marks
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -14,16 +13,13 @@ import mitaoemate.ui.LocalUser
 import mitaoemate.ui.PageScaffold
 import mitaoemate.ui.SkeletonList
 import mitaoemate.ui.Space
-import mitaoemate.ui.TermLoadingLine
-import mitaoemate.ui.appStrings
-import mitaoemate.ui.termUnknownState
 
 /**
  * Marks data source, on the Fees/Notices pattern (`FeesPage.kt` /
  * `NoticesPage.kt`): the bridge record over the page watch
  * (`rememberPage<ErpInternalMarks>` → Rust watch row → bridge cache
- * envelope under the stored current term), rendered through the
- * same record the demo bundle uses. Fictional demo marks appear
+ * envelope), rendered through the same
+ * record the demo bundle uses. Fictional demo marks appear
  * only on the explicit demo account (identity first, as the shell
  * judges it — the account can name DEMO2026 before its standing
  * flips; any real identity named anywhere wins over a stale Demo
@@ -76,15 +72,12 @@ fun MarksPage() {
         MarksDataSource.Bridge -> {
             val page = rememberPage<ErpInternalMarks>(PageId.MARKS)
             PageScaffold(
-                // Term undiscovered degrades in place (inline retry),
-                // never a choose-a-semester gate: marks open directly
-                // on the ERP's current term (design TermState.kt).
-                termUnknownState(page.state, appStrings),
+                page.state,
                 { page.refresh("pull") },
                 // MarksScreen owns its empty state.
                 isEmpty = { false },
                 empty = {},
-                loading = { Column { TermLoadingLine(); SkeletonList(Modifier.padding(Space.page)) } },
+                loading = { SkeletonList(Modifier.padding(Space.page)) },
             ) { data ->
                 MarksScreen(data.toMarksRecord(), isDemo = false)
             }

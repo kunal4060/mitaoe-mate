@@ -39,23 +39,26 @@ class StringsTest {
     }
 
     @Test
-    fun semesterCopyIsDirectEntryNotChooseSemester() {
-        // MITAOE has no app-wide semester pick (FIX H truth doc): the
-        // legacy-named fields must not tell the student to choose one
-        // or to change it in Settings, in any language's English loan
-        // words either.
+    fun semesterCopyIsDemoOnly() {
+        // A real account never sees a semester pick: the surviving
+        // choose/no-semesters fields are the demo account's sample
+        // pick copy, so every line is demo-labelled and none of it
+        // describes a real student's current term or ERP account as
+        // the thing being chosen.
         val en = appStrings(AppLanguage.English)
         for (copy in listOf(en.chooseSemester, en.chooseSemesterBody, en.noSemesters, en.noSemestersBody)) {
-            assertTrue("Choose your semester" !in copy && "Pick the semester" !in copy, copy)
-            assertTrue("change it later in Settings" !in copy, copy)
+            assertTrue("demo" in copy.lowercase() || "sample" in copy.lowercase(), copy)
+            assertTrue("current semester" !in copy.lowercase(), copy)
+            assertTrue("current term" !in copy.lowercase(), copy)
         }
-        assertTrue("nothing to choose" in en.chooseSemesterBody)
-        // The degraded/onboarding strings are real translations, not
+        assertTrue("not your ERP account" in en.chooseSemesterBody)
+        // The demo/onboarding strings are real translations, not
         // English fallbacks.
         val hi = appStrings(AppLanguage.Hindi)
         val mr = appStrings(AppLanguage.Marathi)
         for (pick in listOf<(AppStrings) -> String>(
-            { it.chooseSemester }, { it.noSemesters }, { it.currentTermLoading },
+            { it.chooseSemester }, { it.chooseSemesterBody },
+            { it.noSemesters }, { it.noSemestersBody },
             { it.onboardingTitle }, { it.onboardingBody },
         )) {
             assertNotEquals(pick(en), pick(hi))

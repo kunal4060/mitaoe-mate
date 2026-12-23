@@ -1457,3 +1457,98 @@ fn persistent_demo_sign_in_refuses_inside_a_preview() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Signs the persistent demo in on the embedded bundle with `mutate`
+/// applied to its pages, in a fresh folder named by `tag`.
+fn open_mutated_demo(tag: &str, mutate: impl FnOnce(&mut Bundle)) -> (Core, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("mmate-core-demo-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let mut bundle: Bundle = serde_json::from_str(BUNDLE).unwrap();
+    mutate(&mut bundle);
+    let bytes = serde_json::to_vec(&bundle).unwrap();
+    let core = Core::for_test(&dir);
+    let account = Account {
+        username: USERNAME.into(),
+        password: PASSWORD.into(),
+        registration_number: Some(USERNAME.into()),
+    };
+    futures_lite::future::block_on(core.open_demo(account, bytes)).unwrap();
+    (core, dir)
+}
+
+#[test]
+fn demo_seeding_is_termless_when_timetable_labels_are_missing() {
+    // No-gate rule: MITAOE has no VITAP semester system, so a
+    // timetable payload without session/semester labels must not
+    // skip every term-scoped envelope. They file termless
+    // (`Query::NONE`, the `~current` cache path) in the demo
+    // namespace, no current term is invented, and the attendance
+    // payload's own (now unmatched) labels ride verbatim.
+    let (core, dir) = open_mutated_demo("termless", |bundle| {
+        let timetable = bundle.pages.get_mut(TIMETABLE.name).unwrap();
+        timetable["session"] = Value::Null;
+        timetable["semester"] = Value::Null;
+    });
+    assert_eq!(core.erp_current_term(), None, "no term invented/stored");
+    let timetable = core
+        .erp_cache_read(CacheNamespace::Demo, &TIMETABLE, &Query::NONE)
+        .unwrap()
+        .expect("termless demo timetable seeded");
+    assert!(!timetable.payload.slots.is_empty());
+    assert_eq!(timetable.payload.session, None);
+    assert_eq!(timetable.payload.semester, None);
+    let attendance = core
+        .erp_cache_read(CacheNamespace::Demo, &ATTENDANCE, &Query::NONE)
+        .unwrap()
+        .expect("termless demo attendance seeded despite unmatched labels");
+    assert_eq!(attendance.payload.session.as_deref(), Some("2026-27"));
+    assert_eq!(attendance.payload.semester.as_deref(), Some("Semester 3"));
+    // Per-course histories file termless too, under their course arg.
+    let history_query = Query {
+        term: None,
+        args: &[("course_code", "23CS301")],
+        discovered_href: None,
+    };
+    assert!(
+        core.erp_cache_read(CacheNamespace::Demo, &ATTENDANCE_HISTORY, &history_query)
+            .unwrap()
+            .is_some(),
+        "termless demo attendance history seeded"
+    );
+    // Still the labelled demo namespace only: the real namespace
+    // is refused while the demo account is signed in.
+    assert!(
+        core.erp_cache_read(CacheNamespace::Real, &ATTENDANCE, &Query::NONE)
+            .is_err(),
+        "demo seeding must never land in the real namespace"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn demo_seeding_label_mismatch_does_not_block_attendance_or_timetable() {
+    // A payload whose labels disagree with the timetable's filing
+    // term still seeds (under that term, labels verbatim inside
+    // the envelope) instead of being skipped.
+    let (core, dir) = open_mutated_demo("mismatch", |bundle| {
+        let attendance = bundle.pages.get_mut(ATTENDANCE.name).unwrap();
+        attendance["session"] = Value::String("OTHER SESSION".into());
+        attendance["semester"] = Value::String("Semester 9".into());
+    });
+    let term = TermKey::new("2026-27", "Semester 3").unwrap();
+    assert_eq!(core.erp_current_term(), Some(term.clone()));
+    let query = Query::for_term(&term);
+    let timetable = core
+        .erp_cache_read(CacheNamespace::Demo, &TIMETABLE, &query)
+        .unwrap()
+        .expect("demo timetable seeded");
+    assert!(!timetable.payload.slots.is_empty());
+    let attendance = core
+        .erp_cache_read(CacheNamespace::Demo, &ATTENDANCE, &query)
+        .unwrap()
+        .expect("mismatched demo attendance seeded, not skipped");
+    assert_eq!(attendance.payload.session.as_deref(), Some("OTHER SESSION"));
+    assert_eq!(attendance.payload.semester.as_deref(), Some("Semester 9"));
+    let _ = fs::remove_dir_all(&dir);
+}

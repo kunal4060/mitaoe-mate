@@ -31,8 +31,10 @@ sealed interface PageState<out T> {
 typealias Problem = mitaoemate.core.Problem
 
 /**
- * SEMESTER_NEEDED: the current term was not found yet; semester screens degrade
- * in place with a retry instead of a toast or a picker gate.
+ * SEMESTER_NEEDED: the current term label was not found yet. The selected
+ * semester is label-only in the Kotlin core, so this kind triggers no
+ * reconciliation, cache read or picker gate here — it surfaces in page state
+ * like any other problem, and a retry re-fetches the page directly.
  */
 typealias ProblemKind = mitaoemate.core.ProblemKind
 

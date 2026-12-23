@@ -138,35 +138,57 @@ fn global_and_popup_pages_get_their_own_paths() {
 }
 
 #[test]
-fn term_scoped_page_without_term_is_refused_before_any_file() {
+fn term_scoped_page_without_term_files_under_termless_bucket() {
+    // The semester never gates real data: no discovered term files
+    // under the reserved `~current` bucket, stamp term `None`.
     let fs = InMemoryFs::new();
     let cache = cache(&fs);
     let payload = attendance_payload();
 
-    let stored = cache.store(
-        CacheNamespace::Real,
-        &ATTENDANCE,
-        &Query::NONE,
-        SyncGeneration(1),
-        FETCHED_AT,
-        &payload,
-    );
-    assert!(matches!(
-        stored,
-        Err(CacheIoError::Bridge(BridgeError::Query(_)))
-    ));
-    let read = cache.read(CacheNamespace::Real, &ATTENDANCE, &Query::NONE);
-    assert!(matches!(
-        read,
-        Err(CacheIoError::Bridge(BridgeError::Query(_)))
-    ));
-    // Refused before touching disk: no ERP root was created.
+    let stamp = cache
+        .store(
+            CacheNamespace::Real,
+            &ATTENDANCE,
+            &Query::NONE,
+            SyncGeneration(1),
+            FETCHED_AT,
+            &payload,
+        )
+        .unwrap();
+    assert_eq!(stamp.term, None);
+    let path = cache
+        .path_for(CacheNamespace::Real, &ATTENDANCE, &Query::NONE)
+        .unwrap();
     assert_eq!(
-        cache.teardown_all().unwrap(),
-        TeardownReport {
-            files_removed: Some(0)
-        }
+        path,
+        PathBuf::from("/data/erp-pages/real/~current/attendance.json")
     );
+    assert!(fs.read_raw(&path).is_some());
+    let envelope = cache
+        .read(CacheNamespace::Real, &ATTENDANCE, &Query::NONE)
+        .unwrap()
+        .unwrap();
+    assert_eq!(envelope.payload, payload);
+    assert_eq!(envelope.stamp.term, None);
+
+    // Popups keep the arg segment under the bucket, and a missing
+    // arg still refuses before any file is touched.
+    let args = [("course_code", "MOCK301")];
+    let popup = Query {
+        term: None,
+        args: &args,
+        discovered_href: None,
+    };
+    assert_eq!(
+        cache
+            .path_for(CacheNamespace::Real, &ATTENDANCE_HISTORY, &popup)
+            .unwrap(),
+        PathBuf::from("/data/erp-pages/real/~current/attendance_history/MOCK301.json")
+    );
+    assert!(matches!(
+        cache.path_for(CacheNamespace::Real, &ATTENDANCE_HISTORY, &Query::NONE),
+        Err(CacheIoError::Bridge(BridgeError::Query(_)))
+    ));
 }
 
 #[test]
@@ -1014,8 +1036,10 @@ fn nine_bridge_pages_read_their_envelopes_and_refuse_fetch_for_a_real_account() 
     let attendance = core.cached_erp_attendance("f".into(), Some(&term)).unwrap();
     assert_eq!(attendance.courses.len(), 3);
     assert_eq!(attendance.fetched_at_unix, stamp);
-    // Another term's envelope is never served, and no term at all
-    // reads absent rather than guessing the current one.
+    // Another term's envelope is never served as that term's, and
+    // no term at all reads the (empty) termless bucket rather than
+    // guessing the current one — no termless envelope is seeded
+    // here, so both read absent.
     assert!(
         core.cached_erp_attendance("f".into(), Some(&wrong_term))
             .is_none()
@@ -1089,6 +1113,9 @@ fn nine_bridge_pages_read_their_envelopes_and_refuse_fetch_for_a_real_account() 
         };
     }
     fetch_refuses!(fetch_erp_attendance, Some(&term), "attendance");
+    // Termless fetch is not refused for a missing semester either:
+    // the dead session's auth failure is what surfaces.
+    fetch_refuses!(fetch_erp_attendance, None, "attendance");
     fetch_refuses!(fetch_erp_timetable, Some(&term), "timetable");
     fetch_refuses!(fetch_erp_internal_marks, Some(&term), "internal_marks");
     fetch_refuses!(fetch_erp_results, Some(&term), "results");
@@ -1418,8 +1445,8 @@ fn attendance_detail_accessors_read_the_envelope_and_fetch_refuses_honestly() {
             .course_code,
         "MOCK301"
     );
-    // Another course, another term, or no term: absent, never a
-    // neighbouring envelope.
+    // Another course, another term, or no term: absent here (no
+    // termless envelope seeded), never a neighbouring envelope.
     assert!(
         core.cached_erp_attendance_detail("f".into(), Some(&term), "MOCK302")
             .is_none()
@@ -1486,6 +1513,116 @@ fn attendance_detail_accessors_read_the_envelope_and_fetch_refuses_honestly() {
         CoreError::NotSignedIn
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn termless_envelope_serves_until_a_term_envelope_wins() {
+    // Fix A: the semester never gates. A termless (`~current`,
+    // stamp `None`) envelope serves reads with no term, watch
+    // reads with no stored term, and reads for a term that has no
+    // envelope yet; once that term has one, it wins. A termless
+    // fetch surfaces the session's auth failure, never a
+    // semester-needed refusal.
+    use futures_lite::future::block_on;
+
+    let clock = crate::runtime::ManualClock::default();
+    let (core, _erp) = crate::test_erp::signed_in("erp-termless", &clock);
+    let term = term();
+    let wrong_term = TermKey::new("2026-27", "Sem 6").unwrap();
+    let generation = core
+        .erp_cache_reserve_generation(CacheNamespace::Real)
+        .unwrap();
+    let payload = attendance_payload();
+    let termless_stamp = FETCHED_AT + 10;
+    core.erp_cache_store(
+        CacheNamespace::Real,
+        &ATTENDANCE,
+        &Query::NONE,
+        generation,
+        termless_stamp,
+        &payload,
+    )
+    .unwrap();
+
+    // No term, no stored term, and a term with no envelope: all
+    // serve the termless envelope, stamp as provenance.
+    for record in [
+        core.cached_erp_attendance("f".into(), None),
+        core.cached_attendance("f".into()),
+        core.cached_erp_attendance("f".into(), Some(&wrong_term)),
+    ] {
+        let record = record.expect("termless envelope serves");
+        assert_eq!(record.fetched_at_unix, termless_stamp);
+        assert_eq!(record.courses.len(), 3);
+    }
+
+    // Termless fetch: the dead session's auth failure surfaces,
+    // not a semester refusal, and the envelope survives.
+    let error = block_on(core.fetch_erp_attendance("f".into(), None)).unwrap_err();
+    assert_ne!(error.log_slug(), "semester_unnamed");
+    assert!(core.cached_attendance("f".into()).is_some());
+
+    // The term envelope wins for its term once stored; the watch
+    // read follows once that term is the stored current term.
+    let term_stamp = FETCHED_AT + 20;
+    core.erp_cache_store(
+        CacheNamespace::Real,
+        &ATTENDANCE,
+        &Query::for_term(&term),
+        generation,
+        term_stamp,
+        &payload,
+    )
+    .unwrap();
+    assert_eq!(
+        core.cached_erp_attendance("f".into(), Some(&term))
+            .unwrap()
+            .fetched_at_unix,
+        term_stamp
+    );
+    assert_eq!(
+        core.cached_attendance("f".into()).unwrap().fetched_at_unix,
+        termless_stamp,
+        "no stored term yet: watch still reads termless"
+    );
+    core.erp_store_current_term(CacheNamespace::Real, &term)
+        .unwrap();
+    assert_eq!(
+        core.cached_attendance("f".into()).unwrap().fetched_at_unix,
+        term_stamp
+    );
+
+    // Popup fallback: a termless history envelope serves a term
+    // read with no history envelope, and the watch read.
+    let history = (ATTENDANCE_HISTORY.parse)(
+        include_str!("../../../../erp-proto/fixtures/attendance_history.html"),
+        FETCHED_AT,
+    )
+    .unwrap();
+    let args = [("course_code", "MOCK301")];
+    core.erp_cache_store(
+        CacheNamespace::Real,
+        &ATTENDANCE_HISTORY,
+        &Query {
+            term: None,
+            args: &args,
+            discovered_href: None,
+        },
+        generation,
+        termless_stamp,
+        &history,
+    )
+    .unwrap();
+    assert_eq!(
+        core.cached_erp_attendance_detail("f".into(), Some(&term), "MOCK301")
+            .unwrap()
+            .fetched_at_unix,
+        termless_stamp
+    );
+    assert!(
+        core.cached_attendance_detail("f".into(), "MOCK301".into())
+            .is_some()
+    );
 }
 
 #[test]
@@ -1922,14 +2059,9 @@ fn term_discovery_failure_tells_fetch_from_parse() {
         slug(&[("timetable", "recon_pending")]),
         Some("term_discovery_failed")
     );
-    // The term_undiscovered refusal itself aligns on the same
-    // SemesterNeeded kind as every other discovery failure.
-    let undiscovered = term_undiscovered("dashboard");
-    assert_eq!(undiscovered.log_slug(), "semester_unnamed");
-    assert_eq!(
-        mmate_domain::policy::problem::Problem::of(&undiscovered, "f", false).kind,
-        mmate_domain::policy::problem::ProblemKind::SemesterNeeded
-    );
+    // No term_undiscovered refusal remains: a page fetch/read
+    // without a discovered term goes termless instead (see
+    // `termless_envelope_serves_until_a_term_envelope_wins`).
 }
 
 #[test]

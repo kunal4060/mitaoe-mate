@@ -459,6 +459,18 @@ fn unanimous<'a>(values: impl Iterator<Item = &'a Option<String>>) -> Option<Str
 fn page_term(visible: &str, key: &str) -> PrintedTerm {
     let mut printed = selected_option(visible, key);
     printed.merge_term(labelled_term(visible, key));
+    // Live single-page shape (18:13 IST, 23 Dec 2026): the
+    // persistent summary prints Semester as plain text and the
+    // Session combobox displays the current session while its
+    // options hold only past values — read the displayed /
+    // summary label too, merged as an equal printed source.
+    match crate::parsers::term_labels::displayed_term(visible, key) {
+        crate::parsers::term_labels::DisplayedTerm::Absent => {}
+        crate::parsers::term_labels::DisplayedTerm::Value(value) => printed.merge(value),
+        crate::parsers::term_labels::DisplayedTerm::Conflict => {
+            printed.merge_term(PrintedTerm::Conflict);
+        }
+    }
     printed
 }
 

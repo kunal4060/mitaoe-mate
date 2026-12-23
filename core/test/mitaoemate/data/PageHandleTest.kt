@@ -42,7 +42,7 @@ class PageHandleTest {
     fun `early close unblocks refresh and reloadCache without hanging`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val handle = PageHandle<String>("test_close", scope) { null }
+            val handle = PageHandle<String>("test_close") { null }
             val (pendingRefresh, pendingReload) = pending(handle)
             handle.close()
             withTimeout(2_000) {
@@ -61,7 +61,7 @@ class PageHandleTest {
     fun `watch open failure unblocks refresh and reloadCache without hanging`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val handle = PageHandle<String>("test_fail_open", scope) { null }
+            val handle = PageHandle<String>("test_fail_open") { null }
             val (pendingRefresh, pendingReload) = pending(handle)
             handle.failOpen(IllegalStateException("watch init failed"))
             withTimeout(2_000) {
@@ -79,7 +79,7 @@ class PageHandleTest {
     fun `watch open cancellation fails the calls instead of cancelling them`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val handle = PageHandle<String>("test_fail_cancel", scope) { null }
+            val handle = PageHandle<String>("test_fail_cancel") { null }
             val (pendingRefresh, pendingReload) = pending(handle)
             // An opener's CancellationException is a failed open, not the
             // refresh caller's cancellation: both calls return normally.
@@ -96,27 +96,24 @@ class PageHandleTest {
     }
 
     @Test
-    fun `try again reconciles the semester only for a current-term problem`() {
-        fun problem(kind: ProblemKind) = Problem(
-            kind, "t", "m", "f", retryable = true, userInitiated = true, scope = null,
-        )
-        // Term undiscovered (unnamed / conflict / invalid / discovery
-        // fetch-or-parse all arrive as SEMESTER_NEEDED): PageHandle
-        // refresh runs SemesterChoice.refresh("retry") first.
-        assertTrue(needsSemesterReconciliation(problem(ProblemKind.SEMESTER_NEEDED)))
-        // The page's own failures and no problem: page refresh only,
-        // no duplicate semester fetch repeating the same failure.
-        assertFalse(needsSemesterReconciliation(problem(ProblemKind.OFFLINE)))
-        assertFalse(needsSemesterReconciliation(problem(ProblemKind.SIGN_IN_NEEDED)))
-        assertFalse(needsSemesterReconciliation(problem(ProblemKind.UNEXPECTED)))
-        assertFalse(needsSemesterReconciliation(null))
+    fun `page cache key is account-scoped with no semester component`() {
+        // De-keyed: the key is exactly (page, item, account). There is no
+        // semester to differ by, so learning/picking/changing the semester
+        // label can neither partition nor hide a cached page; only a
+        // different account (including demo vs real) is a different bucket.
+        val key = PageCacheKey(PageId.ATTENDANCE, "", "student-a")
+        assertEquals(key, PageCacheKey(PageId.ATTENDANCE, "", "student-a"))
+        assertEquals(key.hashCode(), PageCacheKey(PageId.ATTENDANCE, "", "student-a").hashCode())
+        assertFalse(key == PageCacheKey(PageId.ATTENDANCE, "", "student-b"))
+        assertFalse(key == PageCacheKey(PageId.ATTENDANCE, "course-1", "student-a"))
+        assertFalse(key == PageCacheKey(PageId.TIMETABLE, "", "student-a"))
     }
 
     @Test
     fun `page cache evicts the least recently used entry past the cap`() {
         PageMemoryCache.clear()
         try {
-            fun key(item: String) = PageCacheKey(PageId.ATTENDANCE, item, "sem-1", "student-a")
+            fun key(item: String) = PageCacheKey(PageId.ATTENDANCE, item, "student-a")
             for (i in 0 until 12) PageMemoryCache.put(key("i$i"), "d$i", 1L)
             // Touching i0 makes i1 the eldest; the 13th put evicts i1 only.
             assertEquals("d0", PageMemoryCache.get(key("i0"))?.data)
@@ -144,11 +141,11 @@ class PageHandleTest {
     @Test
     fun `page cache is account-scoped across a switch`() {
         // A snapshot queued before sign-out can put after Histories.clear();
-        // the next student (same page/item/semester) must not read it back.
+        // the next student (same page/item) must not read it back.
         PageMemoryCache.clear()
         try {
-            val departed = PageCacheKey(PageId.ATTENDANCE, "", "sem-1", "student-a")
-            val next = PageCacheKey(PageId.ATTENDANCE, "", "sem-1", "student-b")
+            val departed = PageCacheKey(PageId.ATTENDANCE, "", "student-a")
+            val next = PageCacheKey(PageId.ATTENDANCE, "", "student-b")
             PageMemoryCache.put(departed, "a-data", 1L)
             assertNull(PageMemoryCache.get(next))
             assertEquals("a-data", PageMemoryCache.get(departed)?.data)
@@ -179,7 +176,7 @@ class PageHandleTest {
             assertTrue(Histories.applyArrived(Histories.generation(), emptyList()))
             // The same clear drops the page cache: a departed student's Ready
             // page must not survive sign-out in the process-local mirror.
-            val key = PageCacheKey(PageId.ATTENDANCE, "", "sem-1", "student-a")
+            val key = PageCacheKey(PageId.ATTENDANCE, "", "student-a")
             PageMemoryCache.put(key, "a-data", 1L)
             Histories.clear()
             assertNull(PageMemoryCache.get(key))

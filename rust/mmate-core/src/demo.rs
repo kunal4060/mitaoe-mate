@@ -520,20 +520,28 @@ impl Core {
     /// Stores the bundle's fictional ERP-shaped payloads as demo ERP
     /// cache envelopes (one reserved generation for all, the demo
     /// namespace and the demo owner stamp only — never a real
-    /// account's cache). Term-scoped envelopes file under the
-    /// timetable payload's own session/semester labels, which also
-    /// become the demo namespace's stored current term — the watch
-    /// rows read exactly that term, never a legacy semester id
-    /// parsed apart. A payload carrying its own session/semester
-    /// labels seeds only when they match that term; one carrying
-    /// none (dashboard, admit card, OD, assignments, feedback,
-    /// grievance, attendance history) files under the term as-is,
-    /// the admit card's printed Session/Semester extras included in
-    /// the match when present. Global pages (fees, notices,
-    /// profile, mentor, holidays, student detail, placement) file
-    /// once, term-free. Best-effort: any failure logs and leaves
-    /// the page unseeded — sign-in must not fail over sample data,
-    /// and the watch then honestly reads nothing for that page.
+    /// account's cache; the demo stays labelled and separate).
+    ///
+    /// MITAOE has no VITAP semester system: a session/semester term
+    /// is an optional printed label, never a gate. Term-scoped
+    /// envelopes file under the timetable payload's own
+    /// session/semester labels when both are present and form a
+    /// valid term (which then also becomes the demo namespace's
+    /// stored current term). When the timetable payload is absent
+    /// or its labels are missing, partial or invalid, every
+    /// term-scoped envelope instead files termless under
+    /// [`Query::NONE`] — the `~current` cache path — and no current
+    /// term is invented or stored. A payload whose own labels are
+    /// missing or disagree with the timetable's (attendance,
+    /// timetable, exams, marks, results, admit-card extras, …)
+    /// still seeds: label mismatch never blocks demo seeding, and
+    /// the payload's printed labels are stored verbatim inside its
+    /// envelope, never rewritten to the filing term. Global pages
+    /// (fees, notices, profile, mentor, holidays, student detail,
+    /// placement) file once, term-free. Best-effort: any failure
+    /// logs and leaves the page unseeded — sign-in must not fail
+    /// over sample data, and the watch then honestly reads nothing
+    /// for that page.
     fn seed_demo_erp_pages(&self, bundle: &RawBundle) {
         let fees = bundle
             .pages
@@ -743,9 +751,13 @@ impl Core {
         {
             warn!(%error, "demo holidays envelope not seeded");
         }
-        // Both labels must be present to file a term-scoped
-        // envelope: a term-less timetable payload seeds neither
-        // term-scoped page rather than inventing a term for them.
+        // The filing term is optional metadata, never a gate
+        // (no-gate rule): the timetable payload's labels when both
+        // are present and valid, otherwise termless. Missing,
+        // partial or invalid timetable labels — or no timetable
+        // payload at all — file every term-scoped envelope under
+        // `Query::NONE` (the `~current` cache path) instead of
+        // skipping them all, and no term is invented or stored.
         let term = timetable.as_ref().and_then(|timetable| {
             timetable
                 .session
@@ -753,104 +765,58 @@ impl Core {
                 .zip(timetable.semester.as_deref())
                 .and_then(|(session, semester)| TermKey::new(session, semester).ok())
         });
-        if let Some(timetable) = &timetable {
-            match &term {
-                Some(term) => {
-                    if let Err(error) = self.erp_cache_store(
+        let term_query = term.as_ref().map_or(Query::NONE, Query::for_term);
+        // One macro so every term-scoped page files the same way —
+        // demo namespace, the filing term or termless, the
+        // payload's own stamp, a logged skip only on a store
+        // failure. A payload's own session/semester labels are
+        // never checked against the filing term: missing or
+        // mismatched labels do not block seeding (the printed
+        // labels ride verbatim inside the envelope), so no page
+        // can be dropped — or drift onto another namespace, term
+        // or generation — by a label slip.
+        macro_rules! seed_term {
+            ($spec:expr, $payload:expr, $label:literal) => {
+                if let Some(payload) = &$payload
+                    && let Err(error) = self.erp_cache_store(
                         CacheNamespace::Demo,
-                        &TIMETABLE,
-                        &Query::for_term(term),
+                        &$spec,
+                        &term_query,
                         generation,
-                        timetable.fetched_at_unix,
-                        timetable,
-                    ) {
-                        warn!(%error, "demo timetable envelope not seeded");
-                    } else if let Err(error) =
-                        self.erp_store_current_term(CacheNamespace::Demo, term)
+                        payload.fetched_at_unix,
+                        payload,
+                    )
+                {
+                    warn!(%error, concat!("demo ", $label, " envelope not seeded"));
+                }
+            };
+        }
+        // The timetable seeds termless like the rest when its own
+        // labels are missing; only a labelled timetable also
+        // stores the demo namespace's current term.
+        if let Some(timetable) = &timetable {
+            match self.erp_cache_store(
+                CacheNamespace::Demo,
+                &TIMETABLE,
+                &term_query,
+                generation,
+                timetable.fetched_at_unix,
+                timetable,
+            ) {
+                Ok(_) => {
+                    if let Some(term) = &term
+                        && let Err(error) = self.erp_store_current_term(CacheNamespace::Demo, term)
                     {
                         warn!(%error, "demo current term not stored");
                     }
                 }
-                None => warn!("demo timetable payload has no session/semester term"),
+                Err(error) => warn!(%error, "demo timetable envelope not seeded"),
             }
         }
-        if let Some(exams) = &exams {
-            match &term {
-                Some(term) if exams.semester.as_deref() == Some(term.semester()) => {
-                    if let Err(error) = self.erp_cache_store(
-                        CacheNamespace::Demo,
-                        &EXAM_SCHEDULE,
-                        &Query::for_term(term),
-                        generation,
-                        exams.fetched_at_unix,
-                        exams,
-                    ) {
-                        warn!(%error, "demo exams envelope not seeded");
-                    }
-                }
-                _ => warn!("demo exams payload has no matching session/semester term"),
-            }
-        }
-        if let Some(marks) = &marks {
-            match &term {
-                Some(term)
-                    if marks.session.as_deref() == Some(term.session())
-                        && marks.semester.as_deref() == Some(term.semester()) =>
-                {
-                    if let Err(error) = self.erp_cache_store(
-                        CacheNamespace::Demo,
-                        &INTERNAL_MARKS,
-                        &Query::for_term(term),
-                        generation,
-                        marks.fetched_at_unix,
-                        marks,
-                    ) {
-                        warn!(%error, "demo marks envelope not seeded");
-                    }
-                }
-                _ => warn!("demo marks payload has no matching session/semester term"),
-            }
-        }
-        if let Some(attendance) = &attendance {
-            match &term {
-                Some(term)
-                    if attendance.session.as_deref() == Some(term.session())
-                        && attendance.semester.as_deref() == Some(term.semester()) =>
-                {
-                    if let Err(error) = self.erp_cache_store(
-                        CacheNamespace::Demo,
-                        &ATTENDANCE,
-                        &Query::for_term(term),
-                        generation,
-                        attendance.fetched_at_unix,
-                        attendance,
-                    ) {
-                        warn!(%error, "demo attendance envelope not seeded");
-                    }
-                }
-                _ => warn!("demo attendance payload has no matching session/semester term"),
-            }
-        }
-        if let Some(results) = &results {
-            match &term {
-                Some(term)
-                    if results.session.as_deref() == Some(term.session())
-                        && results.semester.as_deref() == Some(term.semester()) =>
-                {
-                    if let Err(error) = self.erp_cache_store(
-                        CacheNamespace::Demo,
-                        &RESULTS,
-                        &Query::for_term(term),
-                        generation,
-                        results.fetched_at_unix,
-                        results,
-                    ) {
-                        warn!(%error, "demo results envelope not seeded");
-                    }
-                }
-                _ => warn!("demo results payload has no matching session/semester term"),
-            }
-        }
+        seed_term!(EXAM_SCHEDULE, exams, "exams");
+        seed_term!(INTERNAL_MARKS, marks, "marks");
+        seed_term!(ATTENDANCE, attendance, "attendance");
+        seed_term!(RESULTS, results, "results");
         // The remaining global pages, like fees/notices/profile:
         // student detail and placement carry no term of their own.
         if let Some(student_detail) = &student_detail
@@ -877,109 +843,33 @@ impl Core {
         {
             warn!(%error, "demo placement envelope not seeded");
         }
-        // The remaining term-scoped pages. One macro so every page
-        // files the same way — demo namespace, the timetable's
-        // term, the payload's own stamp, a logged skip on failure
-        // or a label mismatch — and no page can drift onto another
-        // namespace, term or generation by a copy-paste slip.
-        macro_rules! seed_term {
-            ($spec:expr, $payload:expr, $label:literal, $matches:expr) => {
-                if let Some(payload) = &$payload {
-                    match &term {
-                        Some(term) if $matches(payload, term) => {
-                            if let Err(error) = self.erp_cache_store(
-                                CacheNamespace::Demo,
-                                &$spec,
-                                &Query::for_term(term),
-                                generation,
-                                payload.fetched_at_unix,
-                                payload,
-                            ) {
-                                warn!(
-                                    %error,
-                                    concat!("demo ", $label, " envelope not seeded")
-                                );
-                            }
-                        }
-                        _ => warn!(concat!(
-                            "demo ",
-                            $label,
-                            " payload has no matching session/semester term"
-                        )),
-                    }
-                }
-            };
-        }
-        // No session/semester labels of its own: the widgets copy
-        // the bundle's timetable/exams/holidays/notices/placement/
-        // attendance payloads, filed under their term.
-        seed_term!(DASHBOARD, dashboard, "dashboard", |_, _| true);
-        seed_term!(
-            EXAM_REGISTRATION,
-            exam_registration,
-            "exam registration",
-            |payload: &ExamRegistrationData, term: &TermKey| {
-                payload.session.as_deref() == Some(term.session())
-                    && payload.semester.as_deref() == Some(term.semester())
-            }
-        );
-        // No typed term either; the printed Session/Semester
-        // extras, when present, must still agree with the term
-        // the envelope files under.
-        seed_term!(
-            ADMIT_CARD,
-            admit_card,
-            "admit card",
-            |payload: &AdmitCardData, term: &TermKey| {
-                payload.rows.iter().all(|row| {
-                    row.extra.iter().all(|field| {
-                        !(field.label.eq_ignore_ascii_case("session")
-                            && field.value != term.session())
-                            && !(field.label.eq_ignore_ascii_case("semester")
-                                && field.value != term.semester())
-                    })
-                })
-            }
-        );
-        seed_term!(
-            COURSE_REGISTERED,
-            course_registered,
-            "course registered",
-            |payload: &CourseRegisteredData, term: &TermKey| {
-                payload.session.as_deref() == Some(term.session())
-                    && payload.semester.as_deref() == Some(term.semester())
-            }
-        );
-        seed_term!(OD_RECORDS, od_records, "od records", |_, _| true);
-        seed_term!(ASSIGNMENTS, assignments, "assignments", |_, _| true);
-        seed_term!(FEEDBACK, feedback, "feedback", |_, _| true);
-        seed_term!(GRIEVANCE_HISTORY, grievance, "grievance history", |_, _| {
-            true
-        });
+        // The remaining term-scoped pages, labelled or not.
+        seed_term!(DASHBOARD, dashboard, "dashboard");
+        seed_term!(EXAM_REGISTRATION, exam_registration, "exam registration");
+        seed_term!(ADMIT_CARD, admit_card, "admit card");
+        seed_term!(COURSE_REGISTERED, course_registered, "course registered");
+        seed_term!(OD_RECORDS, od_records, "od records");
+        seed_term!(ASSIGNMENTS, assignments, "assignments");
+        seed_term!(FEEDBACK, feedback, "feedback");
+        seed_term!(GRIEVANCE_HISTORY, grievance, "grievance history");
         // Per-course histories, each under its validated
-        // `course_code` argument (see the parse above).
+        // `course_code` argument (see the parse above) and the
+        // same filing term — termless when there is none.
         for (course_code, history) in &attendance_histories {
-            match &term {
-                Some(term) => {
-                    let query = Query {
-                        term: Some(term),
-                        args: &[("course_code", course_code.as_str())],
-                        discovered_href: None,
-                    };
-                    if let Err(error) = self.erp_cache_store(
-                        CacheNamespace::Demo,
-                        &ATTENDANCE_HISTORY,
-                        &query,
-                        generation,
-                        history.fetched_at_unix,
-                        history,
-                    ) {
-                        warn!(%error, "demo attendance history envelope not seeded");
-                    }
-                }
-                None => {
-                    warn!("demo attendance history payload has no matching session/semester term")
-                }
+            let query = Query {
+                term: term.as_ref(),
+                args: &[("course_code", course_code.as_str())],
+                discovered_href: None,
+            };
+            if let Err(error) = self.erp_cache_store(
+                CacheNamespace::Demo,
+                &ATTENDANCE_HISTORY,
+                &query,
+                generation,
+                history.fetched_at_unix,
+                history,
+            ) {
+                warn!(%error, "demo attendance history envelope not seeded");
             }
         }
         // The demo inbox, seeded from the same bundle payloads

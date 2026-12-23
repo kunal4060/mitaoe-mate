@@ -119,14 +119,14 @@ fn a_first_real_sign_in_enters_directly_onboards_and_signing_out_ends_it() {
             user: user("22BCE1")
         }
     );
-    // A demo/backup list with an actual choice and no pick still gates,
-    // and picking from it returns straight to the shell (setup done).
+    // A multi-row legacy/backup list with no pick never gates a
+    // real account either: only demo/preview pick. The shell stays
+    // up while discovery labels the fixed term behind entry.
     core.pick_changed(&state(&["s1", "s2"], None));
     assert_eq!(
         phase(),
-        AppPhase::PickingSemester {
-            user: user("22BCE1"),
-            first_time: false,
+        AppPhase::Ready {
+            user: user("22BCE1")
         }
     );
     core.pick_changed(&state(&["s1", "s2"], Some("s2")));

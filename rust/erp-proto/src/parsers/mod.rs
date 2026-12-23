@@ -59,3 +59,4 @@ pub mod student_detail;
 pub mod timetable;
 
 pub(crate) mod mock_html;
+pub(crate) mod term_labels;

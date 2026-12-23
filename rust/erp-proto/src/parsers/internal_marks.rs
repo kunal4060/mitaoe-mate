@@ -337,8 +337,26 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<InternalMarks
     // guessed term identity, and the rows never resurrect a
     // heading conflict. The heading scan reads only the body
     // before the anchored table (see `heading_terms`).
-    let (heading_session, heading_semester) =
+    let (mut heading_session, mut heading_semester) =
         heading_terms(cleaned.get(..header_start).unwrap_or_default());
+    // Live single-page shape (18:13 IST, 23 Dec 2026): every
+    // pane rides in one body and the persistent summary prints
+    // Semester as plain text / displays the current Session
+    // (not in the combobox options). Those are optional labels
+    // merged as equals with the heading print — a conflict
+    // stays unknown, never a guess.
+    for (key, target) in [
+        ("session", &mut heading_session),
+        ("semester", &mut heading_semester),
+    ] {
+        match crate::parsers::term_labels::displayed_term(&cleaned, key) {
+            crate::parsers::term_labels::DisplayedTerm::Absent => {}
+            crate::parsers::term_labels::DisplayedTerm::Value(value) => target.merge(value),
+            crate::parsers::term_labels::DisplayedTerm::Conflict => {
+                *target = PrintedTerm::Conflict;
+            }
+        }
+    }
     let session = match (printed_sessions.as_slice(), heading_session) {
         ([only], PrintedTerm::Absent) => checked_term_label("session name", Some(only.clone()))?,
         ([only], PrintedTerm::Value(heading)) if *only == heading => {

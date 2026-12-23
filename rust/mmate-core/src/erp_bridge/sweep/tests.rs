@@ -249,37 +249,84 @@ fn planner_skips_fresh_and_plans_missing_and_expired_at_ttl_boundary() {
 }
 
 #[test]
-fn planner_without_term_sweeps_globals_only() {
+fn planner_without_term_plans_every_page_termless() {
+    // The term is a label, never a gate: termless, every plain page
+    // is due as usual (term-scoped ones file under `~current`) and
+    // the popups defer to executor expansion exactly as labelled.
     let mut req = request(NOW);
     req.term = None;
     let plan = plan(&req, &SweepInputs::default());
-    let planned: Vec<&str> = plan.steps.iter().map(|step| step.key.page).collect();
+    assert_eq!(plan.steps.len(), 20, "all 20 plain pages planned");
+    assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
     assert_eq!(
-        planned,
-        [
-            "fees",
-            "notices",
-            "profile",
-            "student_detail",
-            "placement",
-            "holidays",
-            "mentor"
-        ],
-        "only global pages are plannable without a term"
+        plan.deferred_popups,
+        ["attendance_history", "internal_marks_detail"]
     );
-    // 22 active pages = 7 globals planned + 15 term-scoped pages
-    // (13 plain + 2 popups) skipped NoTerm. The popups are skipped,
-    // not deferred: without a term the executor could never expand
-    // them either, so deferring would misreport them as postponed.
-    assert_eq!(
-        plan.skipped
-            .iter()
-            .filter(|skipped| skipped.reason == SkipReason::NoTerm)
-            .count(),
-        15,
-        "every term-scoped page is skipped, never guessed into a term"
-    );
+    for name in ["attendance", "timetable", "fees", "notices"] {
+        assert!(
+            plan.steps.iter().any(|step| step.key.page == name),
+            "{name} planned termless"
+        );
+    }
+    // Known popup courses plan termless too, right after the parent.
+    let mut inputs = SweepInputs::default();
+    inputs
+        .popup_courses
+        .insert("attendance", vec!["MOCK301".to_string()]);
+    inputs.popup_courses.insert("internal_marks", Vec::new());
+    let plan = super::plan(&req, &inputs);
+    assert_eq!(plan.steps.len(), 21);
+    assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
     assert!(plan.deferred_popups.is_empty());
+    let history_at = plan
+        .steps
+        .iter()
+        .position(|step| step.key.page == "attendance_history")
+        .unwrap();
+    assert_eq!(plan.steps[history_at].key.course_code(), Some("MOCK301"));
+    assert_eq!(plan.steps[history_at - 1].key.page, "attendance");
+}
+
+#[test]
+fn planner_term_label_absence_never_makes_a_fresh_stamp_stale() {
+    // Only two known, different labels mismatch (covered above).
+    // A fresh `~current` stamp under a labelled request, and a
+    // fresh labelled stamp under a termless request, both stay
+    // fresh: the label's absence is not staleness.
+    let attendance = page("attendance");
+    let mut unlabelled = stamp(&attendance, NOW, 1);
+    unlabelled.term = None;
+    let mut inputs = SweepInputs::default();
+    inputs.stamps.insert(
+        PageKey::plain("attendance"),
+        StampState::Present(unlabelled),
+    );
+    inputs.popup_courses.insert("attendance", Vec::new());
+    inputs.popup_courses.insert("internal_marks", Vec::new());
+    let labelled = plan(&request(NOW), &inputs);
+    assert!(
+        labelled.skipped.iter().any(|skipped| {
+            skipped.key.page == "attendance" && matches!(skipped.reason, SkipReason::Fresh { .. })
+        }),
+        "unlabelled fresh stamp refetched for its label alone"
+    );
+
+    let mut inputs = SweepInputs::default();
+    inputs.stamps.insert(
+        PageKey::plain("attendance"),
+        StampState::Present(stamp(&attendance, NOW, 1)),
+    );
+    inputs.popup_courses.insert("attendance", Vec::new());
+    inputs.popup_courses.insert("internal_marks", Vec::new());
+    let mut req = request(NOW);
+    req.term = None;
+    let termless = plan(&req, &inputs);
+    assert!(
+        termless.skipped.iter().any(|skipped| {
+            skipped.key.page == "attendance" && matches!(skipped.reason, SkipReason::Fresh { .. })
+        }),
+        "labelled fresh stamp refetched by a termless sweep"
+    );
 }
 
 #[test]
@@ -794,26 +841,52 @@ fn session_expired_aborts_the_sweep_without_replaying() {
 }
 
 #[test]
-fn sweep_without_term_fetches_globals_only() {
+fn sweep_without_term_stores_every_page_under_current() {
+    // Termless is not globals-only: every page fetches, term-scoped
+    // pages and popups file under `~current` (stamp term `None`),
+    // and a second termless sweep reads those stamps back fresh.
     let fs = InMemoryFs::new();
     let cache = cache(&fs);
     let mut transport = MockTransport::default();
     let mut req = request(NOW);
     req.term = None;
     let report = run_sweep(&cache, &mut transport, &req);
-    assert_eq!(report.stored_count(), 7);
-    assert_eq!(transport.calls.len(), 7);
-    assert!(
-        transport
-            .called_pages()
-            .iter()
-            .all(|name| !page(name).term_scoped)
-    );
+    assert_eq!(report.stored_count(), 26, "{:?}", report.outcomes);
+    assert_eq!(transport.calls.len(), 26);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert!(report.deferred_popups.is_empty());
+    let attendance = cache
+        .cache
+        .read(CacheNamespace::Real, &ATTENDANCE, &Query::NONE)
+        .unwrap()
+        .expect("termless attendance filed under ~current");
+    assert_eq!(attendance.stamp.term, None);
+    let history = cache
+        .cache
+        .read(
+            CacheNamespace::Real,
+            &ATTENDANCE_HISTORY,
+            &Query {
+                term: None,
+                args: &[("course_code", "MOCK301")],
+                discovered_href: None,
+            },
+        )
+        .unwrap()
+        .expect("termless popup filed under ~current");
+    assert_eq!(history.stamp.term, None);
+
+    transport.calls.clear();
+    let mut again = request(NOW + HOUR);
+    again.term = None;
+    let report = run_sweep(&cache, &mut transport, &again);
+    assert!(transport.calls.is_empty(), "all pages inside their TTL");
+    assert_eq!(report.skipped.len(), 26);
     assert!(
         report
             .skipped
             .iter()
-            .any(|skipped| skipped.reason == SkipReason::NoTerm)
+            .all(|skipped| matches!(skipped.reason, SkipReason::Fresh { .. }))
     );
 }
 

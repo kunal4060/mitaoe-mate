@@ -77,8 +77,9 @@ fun App() {
     // AlreadySignedIn challenge fetch): the signed-in screen itself comes
     // from the core phase transition below (SignedOut gives way to
     // Onboarding/Ready as Rust pushes — a real MITAOE account enters
-    // directly, its current term fixed by ERP; PickingSemester is only
-    // the demo/backup multi-option list), never from
+    // directly and never gates on a semester pick, even if an older
+    // core still surfaces PickingSemester for it; that phase renders
+    // the pick screen for the demo account only), never from
     // navigation here. This only resets the stack to the root tab, so a
     // FlowLog pushed over the login screen — or a restored deep stack —
     // does not resurface inside the new session.
@@ -243,31 +244,41 @@ fun App() {
                         action = { TextButton({ signOut() }) { Text(strings.signOut) } },
                     )
                     is AppPhase.PickingSemester -> {
-                        // Demo/backup multi-option list only: a real account
-                        // never gates here (direct entry, background term
-                        // discovery). Keyed on the account at the shell boundary too:
-                        // ChooseSemester keys its own choice/dismissal state,
-                        // and this keeps every other remembered/saveable
-                        // slot inside the gate (scroll, banner animation)
-                        // from carrying the previous student's pick screen
-                        // into the next account's, however the phase got here.
-                        key(s.user) { ChooseSemester() }
-                        // The problem banner's Details pushes FlowLog; render it here too,
-                        // or that tap is dead in this phase (as it was).
-                        (nav.top as? Route.FlowLog)?.let {
-                            host.HostBackHandler { nav.pop() }
-                            FlowScreen(it.flow)
+                        // The demo account alone picks a sample semester
+                        // here. A real account never gates on this phase:
+                        // it goes straight to the shell, exactly as in
+                        // Ready, however the phase got here. The demo
+                        // judgement is the guarded multi-identity one
+                        // above (demoExempt): any real named identity
+                        // wins, so a real student is never trapped on
+                        // the demo pick screen.
+                        if (demoExempt) {
+                            // Keyed on the account at the shell boundary too:
+                            // ChooseSemester keys its own choice/dismissal state,
+                            // and this keeps every other remembered/saveable
+                            // slot inside the gate (scroll, banner animation)
+                            // from carrying the previous account's pick screen
+                            // into the next one's.
+                            key(s.user) { ChooseSemester() }
+                            // The problem banner's Details pushes FlowLog; render it here too,
+                            // or that tap is dead in this phase (as it was).
+                            (nav.top as? Route.FlowLog)?.let {
+                                host.HostBackHandler { nav.pop() }
+                                FlowScreen(it.flow)
+                            }
+                        } else {
+                            Shell(nav)
                         }
                     }
                     is AppPhase.Onboarding -> {
-                        // As PickingSemester above: one setup page per
-                        // account, never the previous student's restored.
+                        // One setup page per account, never the
+                        // previous student's restored.
                         key(s.user) {
                             Onboarding {
                                 AppScope.launch { attempt { coreFlow("onboarding.done") { core, f -> core.onboardingDone(f) } } }
                             }
                         }
-                        // As in SignedOut/PickingSemester: a FlowLog on top of the
+                        // As in SignedOut: a FlowLog on top of the
                         // restored stack must render (and back must pop it), not
                         // sit invisible over onboarding with back exiting the app.
                         (nav.top as? Route.FlowLog)?.let {

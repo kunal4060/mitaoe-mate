@@ -219,6 +219,16 @@ fn script_discovery(transport: &ScriptedTransport, tabs_page: &str, pages: &[&st
     }
 }
 
+/// The termless answer: discovery named no term, so the list is
+/// empty with no selection — entry/pages proceed termless, and no
+/// term or pick is guessed or stored.
+fn assert_termless_answer(core: &Core, semesters: &erp_analytics::records::Semesters) {
+    assert!(semesters.items.is_empty(), "{semesters:?}");
+    assert_eq!(semesters.selected, None, "no pick invented");
+    assert!(core.erp_current_term().is_none(), "no term guessed/stored");
+    assert!(core.selected_semester().is_none(), "no pick invented");
+}
+
 fn assert_term_iii_december_2026(core: &Core) {
     let term = core.erp_current_term().expect("current term stored");
     assert_eq!(term.semester(), "III");
@@ -304,12 +314,13 @@ async fn decorated_tab_anchors_still_resolve_for_discovery() {
 }
 
 #[tokio::test]
-async fn postback_tab_anchors_refuse_honestly_without_a_guessed_post() {
+async fn postback_tab_anchors_answer_termless_without_a_guessed_post() {
     // Every SCD tab is an ASP.NET `__doPostBack` anchor: tab
     // mechanics are uncaptured (FIX H §4), so discovery must not
     // invent a postback POST or a term. Each tab hop fails
     // page-class, the label-free timetable completes nothing, and
-    // fetch_semesters refuses honestly with nothing stored.
+    // fetch_semesters answers termless (Ok, empty, unpicked) with
+    // nothing stored — the term is a label, never a gate.
     let postback_tabs = r#"<!DOCTYPE html><html><body>
 <form id="form1" method="post" action="./StudentCompleteDetail.aspx">
 <input type="hidden" name="__VIEWSTATE" value="mock-viewstate">
@@ -333,19 +344,8 @@ async fn postback_tab_anchors_refuse_honestly_without_a_guessed_post() {
     transport.push_html(postback_tabs);
     transport.push_html(DASHBOARD_PAGE);
     transport.push_html(ADMIT_CARD_PAST_ONLY);
-    let error = core
-        .fetch_semesters("f".into())
-        .await
-        .expect_err("postback tabs name no term");
-    let CoreError::Other { reason } = error else {
-        panic!("honest refusal expected, got {error:?}");
-    };
-    assert!(
-        reason.starts_with("Couldn't read the ERP pages that name your current term"),
-        "tab-label drift is a read failure, never \"unnamed\": {reason}"
-    );
-    assert!(core.erp_current_term().is_none(), "no term guessed/stored");
-    assert!(core.selected_semester().is_none(), "no pick invented");
+    let semesters = core.fetch_semesters("f".into()).await.unwrap();
+    assert_termless_answer(&core, &semesters);
     assert_eq!(
         request_paths(&transport)[before..],
         [
@@ -421,7 +421,7 @@ async fn all_panes_page_parses_each_tab_from_its_own_pane_only() {
 }
 
 #[tokio::test]
-async fn labels_missing_everywhere_is_an_honest_refusal_never_a_guess() {
+async fn labels_missing_everywhere_answers_termless_never_a_guess() {
     // Session missing: every page parses in its real shape but
     // none prints a session (course rows III, attendance with no
     // combobox selected, Shape B marks with no session column,
@@ -449,19 +449,8 @@ async fn labels_missing_everywhere_is_an_honest_refusal_never_a_guess() {
     );
     transport.push_html(DASHBOARD_PAGE);
     transport.push_html(ADMIT_CARD_PAST_ONLY);
-    let error = core
-        .fetch_semesters("f".into())
-        .await
-        .expect_err("no session printed anywhere");
-    let CoreError::Other { reason } = error else {
-        panic!("honest refusal expected, got {error:?}");
-    };
-    assert!(
-        reason.contains("didn't name your current semester"),
-        "{reason}"
-    );
-    assert!(core.erp_current_term().is_none(), "no term guessed/stored");
-    assert!(core.selected_semester().is_none(), "no pick invented");
+    let semesters = core.fetch_semesters("f".into()).await.unwrap();
+    assert_termless_answer(&core, &semesters);
     assert_eq!(transport.remaining(), 0, "every label source was tried");
     assert_no_payment_requested(&transport);
     let _ = fs::remove_dir_all(&dir);
@@ -485,22 +474,193 @@ async fn labels_missing_everywhere_is_an_honest_refusal_never_a_guess() {
     );
     transport.push_html(DASHBOARD_PAGE);
     transport.push_html(ADMIT_CARD_PAST_ONLY);
-    let error = core
-        .fetch_semesters("f".into())
-        .await
-        .expect_err("no semester printed anywhere");
-    // The drifted course page is a read failure with its own
-    // reason — distinct from labels simply being absent.
-    let CoreError::Other { reason } = error else {
-        panic!("honest refusal expected, got {error:?}");
-    };
-    assert!(
-        reason.starts_with("Couldn't read the ERP pages that name your current term"),
-        "{reason}"
+    // The drifted course page is a non-auth read failure: same
+    // termless answer, still no invented semester paired with the
+    // printed session.
+    let semesters = core.fetch_semesters("f".into()).await.unwrap();
+    assert_termless_answer(&core, &semesters);
+    assert_eq!(transport.remaining(), 0, "every label source was tried");
+    assert_no_payment_requested(&transport);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn discovery_none_still_fetches_and_caches_dashboard_timetable_attendance() {
+    // Acceptance (semester gate removed): discovery names no term
+    // (labels missing everywhere, as above), yet the three entry
+    // pages fetch and cache termless under `~current` and their
+    // cached reads serve — no picker, no guessed term, no payment.
+    let attendance_no_combobox = ATTENDANCE_TAB.replace(
+        "<option value=\"III\" selected>III</option>",
+        "<option value=\"III\">III</option>",
     );
+    let marks_shape_b = r#"<html><body>
+<h2>Internal Marks</h2>
+<table>
+<tr><th>Sr. No.</th><th>Subject Code</th><th>Subject Name</th>
+<th>Obtained Marks</th></tr>
+<tr><td>1</td><td>2310212T</td><td>Sample Programming</td><td>22</td></tr>
+</table>
+</body></html>"#;
+    let transport = Arc::new(ScriptedTransport::new());
+    let (core, dir) = core_with("discovery-none-pages", transport.clone());
+    sign_in(&core, &transport).await;
+
+    script_discovery(
+        &transport,
+        TABS_PAGE,
+        &[COURSE_TAB, &attendance_no_combobox, marks_shape_b],
+    );
+    transport.push_html(DASHBOARD_PAGE);
+    transport.push_html(ADMIT_CARD_PAST_ONLY);
+    let semesters = core.fetch_semesters("f".into()).await.unwrap();
+    assert_termless_answer(&core, &semesters);
+    assert_eq!(transport.remaining(), 0, "discovery script consumed");
+
+    // Dashboard and timetable both read the landing grid; attendance
+    // reads its tab (parent + tab). Each files termless.
+    transport.push_html(DASHBOARD_PAGE);
+    let dashboard = core.fetch_dashboard("f".into()).await.unwrap();
+    assert!(
+        core.cached_dashboard("f".into()).is_some(),
+        "dashboard cached termless: {dashboard:?}"
+    );
+    transport.push_html(DASHBOARD_PAGE);
+    let timetable = core.fetch_timetable("f".into()).await.unwrap();
+    assert!(!timetable.slots.is_empty(), "timetable slots served");
+    assert!(core.cached_timetable("f".into()).is_some());
+    transport.push_html(TABS_PAGE);
+    transport.push_html(ATTENDANCE_TAB);
+    let attendance = core.fetch_attendance("f".into()).await.unwrap();
+    assert!(!attendance.courses.is_empty(), "attendance courses served");
+    assert!(core.cached_attendance("f".into()).is_some());
+
+    for file in ["dashboard.json", "timetable.json", "attendance.json"] {
+        assert!(
+            dir.join(format!("erp-pages/real/~current/{file}")).exists(),
+            "{file} filed under the termless bucket"
+        );
+    }
     assert!(core.erp_current_term().is_none(), "no term guessed/stored");
     assert!(core.selected_semester().is_none(), "no pick invented");
-    assert_eq!(transport.remaining(), 0, "every label source was tried");
+    assert_eq!(transport.remaining(), 0, "script fully consumed");
+    assert_eq!(transport.count_method(Method::Post), 1, "login POST only");
+    assert_no_payment_requested(&transport);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Live shape captured 18:13 IST 23 Dec 2026 (sanitised): Student
+/// Complete Detail is ONE page — tab anchors are in-page fragments
+/// (`#tab_5` Course Registered, `#tab_6` Attendance, `#tab_13`
+/// Internal Marks) and every pane is already in the DOM; clicking
+/// does not navigate. The persistent summary prints Semester as
+/// plain text `III` and a Session combobox DISPLAYING
+/// `DECEMBER 2026` while its options are only Please Select /
+/// MAY 2026 / DECEMBER 2025 (current not in options, nothing
+/// selected). The attendance Semester/Year combobox likewise
+/// displays `III` with options Please Select / I / II only.
+/// Course rows print semester `III` (no select); marks rows print
+/// SESSION NAME `DECEMBER 2026`. Results/fees panes are traps.
+fn live_scd_page() -> String {
+    let attendance = ATTENDANCE_TAB.replace(
+        "<span>Semester</span>\n<select name=\"semester\">\n<option value=\"I\">I</option><option value=\"II\">II</option>\n<option value=\"III\" selected>III</option></select>",
+        "<span>Semester/Year</span>\n<select name=\"semesterYear\">\n<option value=\"\">Please Select</option><option value=\"I\">I</option><option value=\"II\">II</option></select>\n<span class=\"select2-selection__rendered\">III</span>",
+    );
+    format!(
+        r##"<!DOCTYPE html><html><body>
+<nav><a href="/Academic/Comprehensive_Stud_Report.aspx?pageno=76">Student Complete Detail</a></nav>
+<div class="summary">
+<div><span>Semester</span><span>III</span></div>
+<div><span>Session</span>
+<select name="session">
+<option value="">Please Select</option><option value="MAY 2026">MAY 2026</option>
+<option value="DECEMBER 2025">DECEMBER 2025</option></select>
+<span class="select2-selection__rendered">DECEMBER 2026</span></div>
+</div>
+<ul class="nav nav-tabs">
+<li><a href="#tab_5">Course Registered</a></li>
+<li><a href="#tab_6">Attendance Details</a></li>
+<li><a href="#tab_13">Internal Marks</a></li>
+<li><a href="#tab_9">Result Details</a></li>
+<li><a href="#tab_4">Fees Details</a></li>
+</ul>
+<div class="tab-content">
+<div class="tab-pane" id="tab_5">{COURSE_TAB}</div>
+<div class="tab-pane" id="tab_6">{attendance}</div>
+<div class="tab-pane" id="tab_13">{MARKS_TAB}</div>
+<div class="tab-pane" id="tab_9">
+<h2>Result Details</h2>
+<input type="radio" name="resultSemester" value="I">I
+<input type="radio" name="resultSemester" value="II" checked>II
+</div>
+<div class="tab-pane" id="tab_4">
+<table>
+<tr><th>Academic Year</th><th>Semester</th><th>Fees Type</th>
+<th>Receipt Date</th><th>Receipt No</th><th>Actual Fees</th><th>Paid</th>
+<th>Fees Outstanding</th><th>Excess Fees</th><th>Cancelled</th></tr>
+<tr><td>2026-27</td><td>III</td><td>Tuition Fee</td><td>01-08-2026</td>
+<td>RCPT-001</td><td>1,10,000.00</td><td>1,10,000.00</td><td>0.00</td><td>0.00</td><td>NO</td></tr>
+</table>
+</div>
+</div>
+</body></html>"##
+    )
+}
+
+#[tokio::test]
+async fn live_single_page_panes_and_displayed_labels_name_the_term() {
+    let page = live_scd_page();
+    let transport = Arc::new(ScriptedTransport::new());
+    let (core, dir) = core_with("live-scd", transport.clone());
+    sign_in(&core, &transport).await;
+    let before = transport.requests().len();
+
+    // Discovery: the persistent summary on the single page names
+    // both labels (plain-text Semester, displayed Session), so the
+    // first tab fetch — parent body only, no tab navigation —
+    // completes the term. Options never enumerate the current
+    // value and nothing is selected.
+    transport.push_html(&page);
+    let semesters = core.fetch_semesters("f".into()).await.unwrap();
+    assert_eq!(semesters.items.len(), 1, "{semesters:?}");
+    assert_eq!(semesters.items[0].name, "III (DECEMBER 2026)");
+    assert_term_iii_december_2026(&core);
+
+    // Each tab page then reads its own pane from the same single
+    // page (parent body again), with its displayed/plain labels.
+    transport.push_html(&page);
+    let attendance = core.fetch_attendance("f".into()).await.unwrap();
+    assert_eq!(attendance.semester.as_deref(), Some("III"));
+    assert_eq!(attendance.session.as_deref(), Some("DECEMBER 2026"));
+    assert_eq!(attendance.courses.len(), 2);
+    assert!(core.cached_attendance("f".into()).is_some());
+
+    transport.push_html(&page);
+    let marks = core.fetch_marks("f".into()).await.unwrap();
+    assert_eq!(marks.session.as_deref(), Some("DECEMBER 2026"));
+    assert_eq!(marks.courses.len(), 2);
+    assert!(core.cached_marks("f".into()).is_some());
+
+    transport.push_html(&page);
+    let courses = core.fetch_course_registered("f".into()).await.unwrap();
+    assert_eq!(courses.semester.as_deref(), Some("III"));
+    assert_eq!(courses.session.as_deref(), Some("DECEMBER 2026"));
+    assert_eq!(courses.courses.len(), 2);
+    assert!(core.cached_course_registered("f".into()).is_some());
+
+    // Only the parent page was ever requested: #tab fragments are
+    // in-page panes, never navigation targets.
+    assert_eq!(
+        request_paths(&transport)[before..],
+        [
+            "/enc-session-1/student-complete-detail",
+            "/enc-session-1/student-complete-detail",
+            "/enc-session-1/student-complete-detail",
+            "/enc-session-1/student-complete-detail",
+        ]
+    );
+    assert_eq!(transport.remaining(), 0, "script fully consumed");
+    assert_eq!(transport.count_method(Method::Post), 1, "login POST only");
     assert_no_payment_requested(&transport);
     let _ = fs::remove_dir_all(&dir);
 }

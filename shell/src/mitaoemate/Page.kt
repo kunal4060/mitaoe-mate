@@ -62,7 +62,6 @@ fun ShellPage(
                     title = { TabBarLead() },
                     actions = {
                         actions()
-                        SemesterButton()
                         if (tag != SETTINGS) AccountButton(featureById(tag)) { nav.push(Route.Screen(SETTINGS)) }
                     },
                     scrollBehavior = scroll,
@@ -82,7 +81,6 @@ fun ShellPage(
                     actions = {
                         actions()
                         if (feature) {
-                            SemesterButton()
                             AccountButton(featureById(tag)) { nav.push(Route.Screen(SETTINGS)) }
                         }
                     },

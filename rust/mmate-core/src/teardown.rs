@@ -170,12 +170,16 @@ impl Core {
     }
 
     /// The semester list or pick changed: the picker or the shell follows.
-    /// Only an actual choice (demo/backup list, [`crate::semester_choice::pickable`])
-    /// can move the phase onto the picker; a real account's sole fixed term
-    /// coming or going leaves the shell up (degraded until discovery re-picks).
+    /// Only demo/preview, whose bundle list is an actual choice
+    /// ([`crate::semester_choice::pickable_for`]), can move the phase
+    /// onto the picker; a real account never gates there — not on its
+    /// sole fixed term, and not on a multi-row legacy/backup list with
+    /// no pick either. Its shell stays up (degraded until discovery
+    /// labels/picks the term behind entry).
     pub(crate) fn pick_changed(&self, state: &SemesterState) {
         let picked = crate::semester_choice::picked(state);
-        let pickable = crate::semester_choice::pickable(state);
+        let pickable =
+            crate::semester_choice::pickable_for(state, self.is_demo() || self.is_demo_preview());
         // Setup is read under the phase lock, so the transition cannot act
         // on a value a concurrent `onboarding_done` has just replaced. In
         // the demo preview the pick is RAM-only: reading the real student's
@@ -259,7 +263,7 @@ impl Core {
                 self.step_phase(SessionEvent::AccountRead {
                     picked: crate::semester_choice::picked(&semesters),
                     // The demo bundle is a multi-option list: its picker stays.
-                    pickable: crate::semester_choice::pickable(&semesters),
+                    pickable: crate::semester_choice::pickable_for(&semesters, true),
                     setup: Setup::Done,
                 });
             }
@@ -306,9 +310,9 @@ impl Core {
     /// forwarding keep, optional background proof, and reads the saved semester pick to move
     /// `AppPhase` on. A real account enters directly (`Onboarding` / `Ready`) — MasterSoft
     /// fixes the current term, so there is no semester to choose; with no pick yet, term
-    /// discovery refreshes in the background and a failure leaves the degraded shell up
-    /// (the state carries the problem for Settings/pages), never a picker trap. Only a
-    /// demo/backup list with an actual choice and no pick lands on `PickingSemester`.
+    /// discovery refreshes in the background and its outcome leaves the degraded shell up,
+    /// never a picker trap. Only the demo account's bundle list, with an actual choice and
+    /// no pick, lands on `PickingSemester`; a real account's multi-row list never does.
     pub(crate) fn admit_account(self: &Arc<Self>, run_background_proof: bool) {
         // While the session is likely live; the address may have moved, so the app reads it again.
         let core = self.clone();
@@ -339,14 +343,18 @@ impl Core {
         let picked = crate::semester_choice::picked(&semesters);
         self.step_phase(SessionEvent::AccountRead {
             picked,
-            pickable: crate::semester_choice::pickable(&semesters),
+            pickable: crate::semester_choice::pickable_for(
+                &semesters,
+                self.is_demo() || self.is_demo_preview(),
+            ),
             setup: self.setup(),
         });
         // No pick on a real account: discover the fixed current term behind
         // entry (it auto-picks on success). Not the demo — its list is the
         // bundle's, refreshed by its picker/settings — and not when a pick
-        // is already held. A failure lands in the semester state as
-        // `Failed`/stale for the shell to show; the phase does not move.
+        // is already held. Naming no term answers empty (state settles,
+        // shell stays); only an auth failure lands as `Failed`/stale.
+        // Either way the phase does not move.
         if !picked && !self.is_demo() && !self.is_demo_preview() {
             let core = self.clone();
             let discover = mint_flow_id("semesters.discover");

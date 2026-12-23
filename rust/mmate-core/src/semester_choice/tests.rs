@@ -263,11 +263,47 @@ fn pickable_means_an_actual_choice_not_the_fixed_current_term() {
     assert!(!pickable(&state(&["SEM3"], Some("SEM3"))));
     // Blank/duplicate rows are not options.
     assert!(!pickable(&state(&["SEM3", "SEM3", "  "], None)));
-    // Demo/backup multi-option list: a real choice.
+    // A multi-option list is a choice in shape…
     assert!(pickable(&state(&["SEM3", "SEM4"], None)));
+    // …but only demo/preview may gate on it. A real account with a
+    // multi-row legacy/backup list and no pick is never pickable,
+    // so it can never land on PickingSemester.
+    assert!(!pickable_for(&state(&["SEM3", "SEM4"], None), false));
+    assert!(pickable_for(&state(&["SEM3", "SEM4"], None), true));
+    assert!(!pickable_for(&state(&["SEM3"], None), true));
+    assert!(!pickable_for(&S::None, true));
     assert!(picked(&state(&["SEM3"], Some("SEM3"))));
     assert!(!picked(&state(&["SEM3"], None)));
     assert!(!picked(&S::None));
+}
+
+#[test]
+fn an_empty_unpicked_refresh_never_wipes_the_shown_list_or_pick() {
+    // Discovery naming no term answers Ok(empty, unpicked): with a
+    // list already shown that settles over it, list and pick
+    // intact, however fresh its timestamp; with nothing shown it
+    // lands Ready-empty (degraded shell, nothing pickable).
+    let empty = Semesters {
+        items: Vec::new(),
+        selected: None,
+        updated_at: 999,
+    };
+    let mut inner = Inner::default();
+    let (seq, seq_gen) = inner.started();
+    inner.finished(seq, seq_gen, RefreshOutcome::Succeeded(list()));
+    let (seq, seq_gen) = inner.started();
+    assert_eq!(ready(list(), REFRESHING), inner.state);
+    inner.finished(seq, seq_gen, RefreshOutcome::Succeeded(empty.clone()));
+    assert_eq!(ready(list(), PageActivity::Idle), inner.state);
+    assert!(picked(&inner.state));
+
+    let mut inner = Inner::default();
+    let (seq, seq_gen) = inner.started();
+    inner.finished(seq, seq_gen, RefreshOutcome::Succeeded(empty.clone()));
+    assert_eq!(ready(empty, PageActivity::Idle), inner.state);
+    assert!(!picked(&inner.state));
+    assert!(!pickable_for(&inner.state, false));
+    assert!(!pickable_for(&inner.state, true));
 }
 
 #[test]
@@ -292,4 +328,46 @@ fn reconciled_term_list_shows_ready_and_clears_failure() {
     // reconciled list, settled.
     inner.finished(seq, seq_gen, RefreshOutcome::Cancelled);
     assert_eq!(ready(newer(), PageActivity::Idle), inner.state);
+}
+
+#[test]
+fn discovery_auth_failures_propagate_and_the_rest_answer_termless() {
+    // Auth-class: propagates from fetch_semesters (manual sign-in,
+    // never flattened to the empty termless answer).
+    for error in [
+        CoreError::InvalidCredentials,
+        CoreError::NotSignedIn,
+        CoreError::PasswordLocked,
+        CoreError::Other {
+            reason: "Your ERP sign-in expired. Sign in again to continue.".into(),
+        },
+        CoreError::Other {
+            reason: "ERP needs the captcha from its login page. Enter it to sign in.".into(),
+        },
+        CoreError::Other {
+            reason: "Your ERP account is locked. Try again later.".into(),
+        },
+    ] {
+        assert!(discovery_auth_failure(&error), "{error:?}");
+    }
+    // Non-auth discovery outcomes: Unnamed/Failed answer Ok(empty).
+    for error in [
+        CoreError::Offline,
+        CoreError::ErpUnavailable {
+            reason: "ERP can't be reached right now".into(),
+        },
+        CoreError::Other {
+            reason: "Couldn't read the ERP pages that name your current term — \
+                     their layout may have changed."
+                .into(),
+        },
+        CoreError::Other {
+            reason: "Couldn't fetch the ERP pages that name your current term.".into(),
+        },
+        CoreError::Other {
+            reason: "ERP pages disagree on the current semester.".into(),
+        },
+    ] {
+        assert!(!discovery_auth_failure(&error), "{error:?}");
+    }
 }

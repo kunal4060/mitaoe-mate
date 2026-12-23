@@ -777,11 +777,23 @@ fn cache_paths_are_term_and_arg_keyed() {
     assert_eq!(repeat_path, "pages/2027-28/Sem%205/attendance.json");
     assert_ne!(path, repeat_path);
 
-    // Term-scoped without a term is loud, not a shared fallback file.
-    assert!(matches!(
-        pagespec::ATTENDANCE.cache_path(&Query::NONE),
-        Err(ErpError::InvalidArgument(_))
-    ));
+    // Term-scoped without a term files under the reserved
+    // termless bucket: the semester is a filing label only and
+    // never gates real data. A real `~current` label escapes, so
+    // it can never collide with the bucket.
+    assert_eq!(
+        pagespec::ATTENDANCE
+            .cache_path(&Query::NONE)
+            .expect("termless path"),
+        "pages/~current/attendance.json"
+    );
+    let tilde = TermKey::new("~current", "Sem 5").expect("term");
+    assert_eq!(
+        pagespec::ATTENDANCE
+            .cache_path(&Query::for_term(&tilde))
+            .expect("tilde term path"),
+        "pages/%7Ecurrent/Sem%205/attendance.json"
+    );
 
     // Global pages need no term and ignore one if supplied.
     assert_eq!(

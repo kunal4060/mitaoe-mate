@@ -98,6 +98,12 @@
 //! overwriting a previous term is data loss. Only identity/cumulative/
 //! announcement pages (profile, student detail, mentor, notices,
 //! holidays, placement, fee ledgers spanning years) are global.
+//!
+//! The term is a cache-filing label only — it is never sent to the
+//! ERP — so it never gates fetching or reading real data. A
+//! term-scoped page queried without a discovered term files under
+//! the reserved [`TERMLESS_CACHE_BUCKET`] instead of refusing; the
+//! label is optional provenance, added when discovery proves it.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -604,7 +610,9 @@ impl NavSpec {
 }
 
 /// A page's arguments as they travel: the [`TermKey`] (session +
-/// semester; `None` only for global pages), [`PageSpec::args`] by
+/// semester; `None` for global pages and for a term-scoped page
+/// whose term is not discovered yet — see
+/// [`TERMLESS_CACHE_BUCKET`]), [`PageSpec::args`] by
 /// name, and the session's discovered href for the page's [`NavSpec`]
 /// label. There is deliberately no semester-only field: a semester
 /// label without its session is not an identity (RED-TEAM-2 P0-5).
@@ -722,6 +730,16 @@ impl<'a> Query<'a> {
 /// ([`crate::cache_guard::PageStamp`]).
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Reserved cache bucket for a term-scoped page fetched/read before
+/// its term is discovered: `pages/~current/<cache_file>` (popups:
+/// `pages/~current/<stem>/<arg>.json`), envelope stamp term `None`.
+/// A real label can never collide with it: `escape_cache_segment`
+/// percent-encodes `~` (a session literally named `~current` files
+/// as `%7Ecurrent/<semester>/…`). `term_scoped` stays true — once a
+/// term is known the page files under that term as before, and the
+/// termless envelope is only a fallback read.
+pub const TERMLESS_CACHE_BUCKET: &str = "~current";
+
 /// One read page of the ERP.
 pub struct PageSpec<T> {
     /// Stable page name (`attendance`, `od_records`, …).
@@ -742,7 +760,8 @@ pub struct PageSpec<T> {
     pub schema_version: u32,
     /// True when the payload belongs to one term and is cached under
     /// that term's directory (archived on rollover, never overwritten
-    /// by the next term). False for global pages cached once.
+    /// by the next term), or under [`TERMLESS_CACHE_BUCKET`] while no
+    /// term is discovered yet. False for global pages cached once.
     pub term_scoped: bool,
     /// Whether a first-fetch empty parse is a legitimate state or a
     /// suspect one (see [`crate::cache_guard`]). Either way, an empty
@@ -775,25 +794,28 @@ impl<T> PageSpec<T> {
 
     /// The exact cache path for this page under `query`:
     ///
-    /// - term-scoped: `pages/<session>/<semester>/<cache_file>`
+    /// - term-scoped with a term: `pages/<session>/<semester>/<cache_file>`
+    /// - term-scoped without one: `pages/~current/<cache_file>` (the
+    ///   reserved [`TERMLESS_CACHE_BUCKET`]; the term is a filing
+    ///   label, never sent to the ERP, so its absence must not gate
+    ///   real data)
     /// - global: `pages/<cache_file>`
     /// - with declared args (popups): each arg value becomes a path
     ///   segment before the file, e.g.
-    ///   `pages/2026-27/Sem%205/attendance_history/MOCK301.json` — one
-    ///   file per course, so popups never overwrite each other.
+    ///   `pages/2026-27/Sem%205/attendance_history/MOCK301.json` or
+    ///   termless `pages/~current/attendance_history/MOCK301.json` —
+    ///   one file per course, so popups never overwrite each other.
     ///
-    /// Loud, never guessed: a term-scoped page without a term, or a
-    /// missing declared arg, is [`ErpError::InvalidArgument`] before
+    /// A missing declared arg is [`ErpError::InvalidArgument`] before
     /// any file is touched. Extra undeclared args are ignored (they
     /// cannot widen the path).
     pub fn cache_path(&self, query: &Query) -> ErpResult<String> {
-        let mut path = if self.term_scoped {
-            let term = query.term.ok_or_else(|| {
-                ErpError::InvalidArgument(format!(
-                    "page {} is term-scoped but the query has no term",
-                    self.name
-                ))
-            })?;
+        let path = if self.term_scoped {
+            let Some(term) = query.term else {
+                // No discovered term yet: the reserved termless
+                // bucket, never a refusal and never a guessed term.
+                return self.cache_path_under(format!("pages/{TERMLESS_CACHE_BUCKET}"), query);
+            };
             // `TermKey` caps labels at 128 chars, but escaping
             // triples every non-ASCII byte: a 128-char multibyte
             // session/semester label escapes to a >700-byte segment,
@@ -813,6 +835,14 @@ impl<T> PageSpec<T> {
         } else {
             "pages".to_string()
         };
+        self.cache_path_under(path, query)
+    }
+
+    /// [`Self::cache_path`] below an already-derived base directory
+    /// (`pages`, a term's `pages/<session>/<semester>`, or the
+    /// termless `pages/~current`): the file, or for popup pages the
+    /// stem plus one escaped segment per declared arg.
+    fn cache_path_under(&self, mut path: String, query: &Query) -> ErpResult<String> {
         if self.args.is_empty() {
             path.push('/');
             path.push_str(self.cache_file);
@@ -1923,6 +1953,56 @@ mod tests {
         }
         let fits = TermKey::new("é".repeat(42), "Sem 5").expect("term");
         assert!(ATTENDANCE.cache_path(&Query::for_term(&fits)).is_ok());
+    }
+
+    #[test]
+    fn termless_term_scoped_pages_file_under_reserved_bucket() {
+        use crate::term::TermKey;
+
+        // No discovered term: the reserved bucket, not a refusal —
+        // the term is a filing label only, never sent to the ERP.
+        const { assert!(ATTENDANCE.term_scoped) };
+        assert_eq!(
+            ATTENDANCE.cache_path(&Query::NONE).expect("termless path"),
+            "pages/~current/attendance.json"
+        );
+        // Popups keep their arg segment under the bucket.
+        let args = [("course_code", "MOCK301")];
+        assert_eq!(
+            ATTENDANCE_HISTORY
+                .cache_path(&Query {
+                    term: None,
+                    args: &args,
+                    discovered_href: None,
+                })
+                .expect("termless popup path"),
+            "pages/~current/attendance_history/MOCK301.json"
+        );
+        // A missing popup arg still refuses, term or not.
+        assert!(matches!(
+            ATTENDANCE_HISTORY.cache_path(&Query::NONE),
+            Err(ErpError::InvalidArgument(_))
+        ));
+        // No real label collides with the bucket: `~` percent-
+        // encodes, in session, semester and popup-arg position.
+        let tilde = TermKey::new("~current", "~current").expect("term");
+        assert_eq!(
+            ATTENDANCE
+                .cache_path(&Query::for_term(&tilde))
+                .expect("tilde term path"),
+            "pages/%7Ecurrent/%7Ecurrent/attendance.json"
+        );
+        let tilde_args = [("course_code", "~current")];
+        assert_eq!(
+            ATTENDANCE_HISTORY
+                .cache_path(&Query {
+                    term: None,
+                    args: &tilde_args,
+                    discovered_href: None,
+                })
+                .expect("tilde arg path"),
+            "pages/~current/attendance_history/%7Ecurrent.json"
+        );
     }
 
     #[test]

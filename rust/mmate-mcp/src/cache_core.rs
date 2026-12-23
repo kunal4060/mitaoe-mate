@@ -8,8 +8,10 @@
 //!
 //! ```text
 //! <data_dir>/erp-pages/real/<session>/<semester>/<cache_file>   term-scoped
+//! <data_dir>/erp-pages/real/~current/<cache_file>               term-scoped, termless
 //! <data_dir>/erp-pages/real/<cache_file>                        global
 //! <data_dir>/erp-pages/real/<session>/<semester>/<stem>/<arg>.json  popups
+//! <data_dir>/erp-pages/real/~current/<stem>/<arg>.json          popups, termless
 //! <data_dir>/erp-pages/demo/…                                   demo mirror
 //! ```
 //!
@@ -34,21 +36,22 @@
 //!
 //! Honesty rules, same as the mock core's contract but with real data:
 //!
-//! - **Owner-verified, never account-blind.** This server knows no
-//!   username and holds no credential, so it binds every envelope
-//!   to the owner manifest: an envelope whose `owner` stamp differs
-//!   from `current-term.json`'s — or carries no stamp at all, as
-//!   pre-stamping orphans a failed sign-out teardown left do — is
-//!   `cache_unavailable`, exactly as the app refuses another
-//!   student's envelope. A missing, corrupt, unstamped or
-//!   wrong-version manifest verifies nobody, so every present
-//!   envelope is unavailable until the app syncs again: serving a
-//!   previous student's cache because the manifest went missing
-//!   would be the account-blind failure this rule exists to close.
-//!   The stamp itself is never emitted in any answer or error.
+//! - **Owner-stamped, term never a gate.** This server knows no
+//!   username and holds no credential. When the owner manifest
+//!   (`current-term.json`) is present, every envelope is bound to
+//!   it: a differing `owner` stamp is `cache_unavailable`, exactly
+//!   as the app refuses another student's envelope, and a corrupt,
+//!   unstamped or wrong-version manifest verifies nobody. When
+//!   the manifest is simply absent — discovery has not labelled
+//!   the term yet — the term must not gate the cache: global pages
+//!   and termless `~current` term-scoped pages stay readable,
+//!   bound to the envelope's own owner stamp, which must be
+//!   present and well-formed (an unstamped pre-stamping orphan
+//!   still refuses). The stamp itself is never emitted in any
+//!   answer or error.
 //! - **Absent cache is unavailable, never mock.** A page with no
-//!   envelope (not synced yet, corrupt, wrong page/schema/term,
-//!   unreadable, or a term-scoped page with no term configured) is a
+//!   envelope (not synced yet, corrupt, wrong page/schema, a
+//!   different known term, or unreadable) is a
 //!   structured `cache_unavailable` error. It is never replaced by
 //!   invented data, an empty list or zeroed numbers: "we do not know"
 //!   and "the ERP printed nothing" are different answers, and only a
@@ -270,13 +273,16 @@ fn system_now_unix() -> u64 {
 }
 
 /// The cache-backed core. Construct with the app's data directory
-/// (the folder containing `erp-pages/`) and the current term for
-/// term-scoped pages; global pages (fees, notices, profile,
-/// placements, holidays) read without one. The term is explicit,
-/// never guessed from the cache tree: archived terms sit beside the
-/// current one, and picking whichever envelope is newest would
-/// silently serve an archived term as current whenever the current
-/// term has not synced yet. The owner is never a constructor
+/// (the folder containing `erp-pages/`) and, when known, the
+/// current term for term-scoped pages; global pages (fees,
+/// notices, profile, placements, holidays) read without one, and
+/// term-scoped pages read termless from the `~current` bucket
+/// when no term is configured — the label never gates the cache.
+/// The term is explicit, never guessed from the cache tree:
+/// archived terms sit beside the current one, and picking
+/// whichever envelope is newest would silently serve an archived
+/// term as current whenever the current term has not synced yet.
+/// The owner is never a constructor
 /// argument either: it is read from the app's own manifest in
 /// the cache tree on every envelope read (module docs), so this
 /// core cannot be pointed at one student's tree while claiming
@@ -354,14 +360,9 @@ impl CacheCore {
                   data dir; it reads no file content and opens nothing"
     )]
     fn path_for<T>(&self, spec: &PageSpec<T>, query: &Query<'_>) -> Result<PathBuf, CoreError> {
-        if spec.term_scoped && self.term.is_none() {
-            return Err(unavailable(
-                spec.name,
-                "no current term is configured for this server, so the \
-                 term-scoped cache cannot be located; restart with the \
-                 student's session and semester",
-            ));
-        }
+        // No term gate: a term-scoped spec with no configured term
+        // addresses the registry's `~current` bucket, exactly where
+        // the app files it before discovery labels the term.
         let spec_path = spec.cache_path(query).map_err(|_| {
             // The registry refused the query (an argument too long for
             // a cache path segment, …). The argument value is never
@@ -430,18 +431,20 @@ impl CacheCore {
     /// `current-term.json` in the namespace root, read with the
     /// same discipline as an envelope (no symlink components
     /// below the data dir, regular file only, capped read).
-    /// Every failure — absent, symlinked, oversize, corrupt,
-    /// wrong version, unstamped — is `cache_unavailable` for
-    /// `page`: a manifest that cannot be read verifies nobody,
-    /// and an unverified cache is never served (module docs).
-    /// The stamp is returned for comparison only; it is never
-    /// put in an error, a log or an answer.
+    /// `Ok(None)` only when the manifest is absent — discovery
+    /// has not labelled the term yet, so the envelope's own
+    /// stamp binds it instead (module docs). A present but
+    /// symlinked, oversize, corrupt, wrong-version or unstamped
+    /// manifest is `cache_unavailable` for `page`: it verifies
+    /// nobody, and falling back past it would serve a cache the
+    /// app itself refuses. The stamp is returned for comparison
+    /// only; it is never put in an error, a log or an answer.
     #[allow(
         clippy::disallowed_methods,
         reason = "symlink_metadata only refuses a symlinked manifest path \
                   before the capped File::open; it reads no file content"
     )]
-    fn expected_owner(&self, page: &'static str) -> Result<String, CoreError> {
+    fn expected_owner(&self, page: &'static str) -> Result<Option<String>, CoreError> {
         let unverified = || {
             unavailable(
                 page,
@@ -459,6 +462,11 @@ impl CacheCore {
             component.push(segment);
             match std::fs::symlink_metadata(&component) {
                 Ok(meta) if !meta.file_type().is_symlink() => {}
+                // Absent manifest (or absent tree above it): the
+                // termless case, bound by the envelope's own stamp.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(None);
+                }
                 _ => return Err(unverified()),
             }
         }
@@ -468,7 +476,15 @@ impl CacheCore {
             Ok(meta) if meta.file_type().is_file() => {}
             _ => return Err(unverified()),
         }
-        let file = File::open(&component).map_err(|_| unverified())?;
+        let file = match File::open(&component) {
+            Ok(file) => file,
+            // Raced deletion between the metadata check and the
+            // open is the absent case, not a corrupt manifest.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(_) => return Err(unverified()),
+        };
         let mut bytes = Vec::new();
         // Capped read: one byte past the cap proves oversize
         // without allocating the whole tampered file.
@@ -480,21 +496,23 @@ impl CacheCore {
         {
             return Err(unverified());
         }
-        manifest_owner(&bytes).ok_or_else(unverified)
+        manifest_owner(&bytes).map(Some).ok_or_else(unverified)
     }
 
     /// Decodes one envelope's JSON for `spec`, refusing corrupt
-    /// bytes, a different page, a stale parser schema, another
-    /// term's payload, or another student's owner stamp — the
-    /// bridge `decode_cache_owned` rules, re-owned here (see
-    /// module docs). `expected_owner` is the manifest's stamp;
-    /// an unstamped envelope mismatches it by construction.
-    /// Pure: no filesystem, unit-tested.
+    /// bytes, a different page, a stale parser schema, a
+    /// different known term's payload, or another student's owner
+    /// stamp — the bridge `decode_cache_owned` rules, re-owned
+    /// here (see module docs). `expected_owner` is the manifest's
+    /// stamp when a manifest exists; `None` (manifest absent)
+    /// binds the envelope to its own stamp, which must then be
+    /// present and well-formed. An unstamped envelope refuses
+    /// either way. Pure: no filesystem, unit-tested.
     fn decode<T: DeserializeOwned>(
         &self,
         spec: &PageSpec<T>,
         json_text: &str,
-        expected_owner: &str,
+        expected_owner: Option<&str>,
     ) -> Result<Envelope<T>, CoreError> {
         let envelope: Envelope<T> = serde_json::from_str(json_text).map_err(|_| {
             unavailable(
@@ -520,7 +538,16 @@ impl CacheCore {
                 ),
             ));
         }
-        if spec.term_scoped && envelope.stamp.term.as_ref() != self.term.as_ref() {
+        // Only two known, different labels refuse: a `~current`
+        // envelope (stamp term `None`) read with a configured
+        // term, and a labelled envelope read termless, are both
+        // the current data with the label present or pending —
+        // the label never gates.
+        if spec.term_scoped
+            && let (Some(stamped), Some(configured)) =
+                (envelope.stamp.term.as_ref(), self.term.as_ref())
+            && stamped != configured
+        {
             return Err(unavailable(
                 spec.name,
                 "the cached envelope belongs to another term; sync the current \
@@ -529,8 +556,14 @@ impl CacheCore {
         }
         // Owner last, mirroring the bridge: page/schema/term say
         // what this envelope claims to be, the stamp says whose
-        // it is. Neither stamp value is echoed in the refusal.
-        if envelope.owner.as_deref() != Some(expected_owner) {
+        // it is. With a manifest, the stamp must match it; without
+        // one, the envelope's own stamp must be well-formed.
+        // Neither stamp value is echoed in the refusal.
+        let owner_ok = match expected_owner {
+            Some(expected) => envelope.owner.as_deref() == Some(expected),
+            None => envelope.owner.as_deref().is_some_and(is_owner_stamp),
+        };
+        if !owner_ok {
             return Err(unavailable(
                 spec.name,
                 "the cached envelope belongs to a different student account; \
@@ -595,7 +628,9 @@ impl CacheCore {
         // owner: the manifest is re-read for every envelope, so
         // a student switch landing mid-merge (popups, joined
         // pages) mismatches the next envelope instead of mixing
-        // two students into one answer. Absence above stays
+        // two students into one answer; an absent manifest binds
+        // each envelope to its own well-formed stamp instead.
+        // Absence above stays
         // `Ok(None)` — no envelope, nothing to verify, and the
         // optional-page absence semantics are unchanged.
         let expected_owner = self.expected_owner(spec.name)?;
@@ -642,7 +677,7 @@ impl CacheCore {
                  MITAOE Mate",
             )
         })?;
-        self.decode(spec, &json_text, &expected_owner)
+        self.decode(spec, &json_text, expected_owner.as_deref())
             .map(|envelope| Some((envelope, consumed)))
     }
 
@@ -1195,14 +1230,8 @@ impl CoreData for CacheCore {
             }
             envelopes.push(envelope);
         } else {
-            if self.term.is_none() {
-                return Err(unavailable(
-                    ATTENDANCE_HISTORY.name,
-                    "no current term is configured for this server, so the \
-                     term-scoped cache cannot be located; restart with the \
-                     student's session and semester",
-                ));
-            }
+            // Termless aggregates the `~current` popup directory:
+            // the label never gates the history either.
             // The popup directory is the spec path's parent; derive it
             // from a placeholder course so term escaping stays the
             // registry's, then list it. File names are never trusted
@@ -1862,7 +1891,7 @@ mod tests {
             json!({"session": "2026-27", "semester": "Sem 5"}),
         );
         let envelope = core()
-            .decode(&ATTENDANCE, &text, OWNER)
+            .decode(&ATTENDANCE, &text, Some(OWNER))
             .expect("well-formed envelope decodes");
         assert_eq!(envelope.stamp.generation, SyncGeneration(7));
         assert_eq!(envelope.payload.summary.total, 1);
@@ -1885,9 +1914,8 @@ mod tests {
                 ATTENDANCE.schema_version,
                 json!({"session": "2025-26", "semester": "Sem 5"}),
             ),
-            envelope_json("attendance", ATTENDANCE.schema_version, Value::Null),
         ] {
-            let Err(error) = core.decode(&ATTENDANCE, &text, OWNER) else {
+            let Err(error) = core.decode(&ATTENDANCE, &text, Some(OWNER)) else {
                 panic!("refused envelope: {text}");
             };
             assert_eq!(error.kind(), "cache_unavailable", "{text}");
@@ -1926,7 +1954,7 @@ mod tests {
             ),
             unstamped.to_string(),
         ] {
-            let Err(error) = core.decode(&ATTENDANCE, &text, OWNER) else {
+            let Err(error) = core.decode(&ATTENDANCE, &text, Some(OWNER)) else {
                 panic!("refused envelope: {text}");
             };
             assert_eq!(error.kind(), "cache_unavailable", "{text}");
@@ -1942,7 +1970,142 @@ mod tests {
             good_term,
             Some(OTHER_OWNER),
         );
-        assert!(core.decode(&ATTENDANCE, &text, OTHER_OWNER).is_ok());
+        assert!(core.decode(&ATTENDANCE, &text, Some(OTHER_OWNER)).is_ok());
+    }
+
+    #[test]
+    fn decode_termless_and_unlabelled_envelopes_never_gate_on_the_label() {
+        // A `~current` envelope (stamp term null) decodes with a
+        // configured term and termless alike; a labelled envelope
+        // decodes termless. Only two known, different labels
+        // refuse (covered above).
+        let unlabelled = envelope_json("attendance", ATTENDANCE.schema_version, Value::Null);
+        assert!(core().decode(&ATTENDANCE, &unlabelled, Some(OWNER)).is_ok());
+        let termless = CacheCore::new("/nonexistent-data-dir", None);
+        assert!(
+            termless
+                .decode(&ATTENDANCE, &unlabelled, Some(OWNER))
+                .is_ok()
+        );
+        let labelled = envelope_json(
+            "attendance",
+            ATTENDANCE.schema_version,
+            json!({"session": "2026-27", "semester": "Sem 5"}),
+        );
+        assert!(termless.decode(&ATTENDANCE, &labelled, Some(OWNER)).is_ok());
+        // Termless addressing is the `~current` bucket, popups too.
+        let path = termless
+            .path_for(&ATTENDANCE, &termless.query())
+            .expect("termless path");
+        assert!(
+            path.ends_with("erp-pages/real/~current/attendance.json"),
+            "{path:?}"
+        );
+        let popup_query = Query {
+            term: None,
+            args: &[("course_code", "MOCK301")],
+            discovered_href: None,
+        };
+        let popup_path = termless
+            .path_for(&ATTENDANCE_HISTORY, &popup_query)
+            .expect("termless popup path");
+        assert!(
+            popup_path.ends_with("erp-pages/real/~current/attendance_history/MOCK301.json"),
+            "{popup_path:?}"
+        );
+    }
+
+    #[test]
+    fn decode_without_a_manifest_binds_to_the_envelopes_own_stamp() {
+        // No current-term.json: the envelope's own well-formed
+        // stamp is the owner binding — any well-formed stamp
+        // decodes, unstamped/malformed still refuse, and no stamp
+        // value rides an error.
+        let termless = CacheCore::new("/nonexistent-data-dir", None);
+        for owner in [Some(OWNER), Some(OTHER_OWNER)] {
+            let text =
+                envelope_json_owned("attendance", ATTENDANCE.schema_version, Value::Null, owner);
+            assert!(
+                termless.decode(&ATTENDANCE, &text, None).is_ok(),
+                "{owner:?}"
+            );
+        }
+        for owner in [None, Some(""), Some("STUDENT1")] {
+            let text =
+                envelope_json_owned("attendance", ATTENDANCE.schema_version, Value::Null, owner);
+            let Err(error) = termless.decode(&ATTENDANCE, &text, None) else {
+                panic!("unstamped/malformed envelope decoded: {owner:?}");
+            };
+            assert_eq!(error.kind(), "cache_unavailable");
+            assert!(!error.message().contains(OWNER));
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        clippy::let_underscore_must_use,
+        reason = "test fixture tree in a temp dir; the reader under test stays read-only"
+    )]
+    fn global_and_current_pages_read_without_a_manifest() {
+        // End to end over a temp tree with no current-term.json:
+        // a global page and a termless `~current` term-scoped page
+        // both read, bound to their own stamps. A present but
+        // corrupt manifest still refuses both.
+        let dir =
+            std::env::temp_dir().join(format!("mmate-mcp-no-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("erp-pages").join("real");
+        std::fs::create_dir_all(root.join("~current")).unwrap();
+        let holidays = json!({
+            "page": "holidays",
+            "stamp": {"term": null, "generation": 7,
+                      "fetched_at_unix": 1_767_225_600_u64,
+                      "schema_version": HOLIDAYS.schema_version},
+            "owner": OWNER,
+            "payload": {"holidays": [], "fetched_at_unix": 1_767_225_600_u64},
+        });
+        std::fs::write(root.join("holidays.json"), holidays.to_string()).unwrap();
+        std::fs::write(
+            root.join("~current").join("attendance.json"),
+            envelope_json("attendance", ATTENDANCE.schema_version, Value::Null),
+        )
+        .unwrap();
+
+        let core = CacheCore::new(&dir, None);
+        assert_eq!(core.expected_owner("holidays").unwrap(), None);
+        let global = core
+            .read_required(&HOLIDAYS, &core.query())
+            .expect("global page readable without a manifest");
+        assert!(global.payload.holidays.is_empty());
+        let current = core
+            .read_required(&ATTENDANCE, &core.query())
+            .expect("~current page readable termless, no manifest");
+        assert_eq!(current.stamp.term, None);
+        assert_eq!(current.payload.summary.total, 1);
+
+        // A manifest that exists but vouches for nobody is not
+        // the absent case: no fallback past it.
+        std::fs::write(root.join(CURRENT_TERM_FILE), b"{not json").unwrap();
+        assert!(core.expected_owner("holidays").is_err());
+        assert!(core.read_required(&HOLIDAYS, &core.query()).is_err());
+        assert!(core.read_required(&ATTENDANCE, &core.query()).is_err());
+
+        // A valid manifest binds as before: matching stamp reads,
+        // and it is the manifest's stamp that is expected.
+        std::fs::write(
+            root.join(CURRENT_TERM_FILE),
+            json!({"version": 1, "session": "2026-27",
+                   "semester": "Sem 5", "owner": OWNER})
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            core.expected_owner("holidays").unwrap(),
+            Some(OWNER.to_string())
+        );
+        assert!(core.read_required(&HOLIDAYS, &core.query()).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

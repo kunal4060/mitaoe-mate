@@ -102,12 +102,11 @@
   <string name="couldnt_check">Couldn\'t check right now</string>
   <string name="couldnt_open_demo">Couldn\'t open demo</string>
   <string name="try_again_moment">Try again in a moment.</string>
-  <string name="choose_semester">Your current semester</string>
-  <string name="choose_semester_body">MITAOE Mate reads your current semester and session from your ERP account and shows that term\'s timetable, attendance and marks. There\'s nothing to choose.</string>
+  <string name="choose_semester">Choose a demo semester</string>
+  <string name="choose_semester_body">Pick a sample semester to explore the demo. This is sample data, not your ERP account.</string>
   <string name="demo_sample_label">Demo account · sample data</string>
-  <string name="no_semesters">Current term not found yet</string>
-  <string name="no_semesters_body">We couldn\'t read a current semester or session from your ERP account yet. The rest of the app still works — try again here, open the ERP to check your account, or sign out and use another account.</string>
-  <string name="current_term_loading">Finding your current term…</string>
+  <string name="no_semesters">No demo semesters available</string>
+  <string name="no_semesters_body">The demo account has no sample semesters right now. Try again in a moment, or sign out.</string>
   <string name="onboarding_title">Make it yours</string>
   <string name="onboarding_body">Turn on what you\'d like — you can change any of these later in Settings. Your timetable, attendance and marks follow the current term on your ERP account.</string>
   <string name="appearance">Appearance</string>

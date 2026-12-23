@@ -144,7 +144,12 @@ All new/adapted screens compose existing primitives; no new visual system.
   the Vitap Mate semester-picker model is retired for MITAOE.
   Screens use direct entry (current Sem III fixed text, session
   DECEMBER 2026); only attendance (dropdown III; I, II also offered)
-  and results (radios I, II) mirror a per-page ERP control.
+  and results (radios I, II) mirror a per-page ERP control. A term is
+  an optional printed label and **never a gate** (FIX E no-gate rule,
+  SEMESTER-SYSTEM-FIX-H-23DEC.md §0): missing/partial/mismatched
+  session/semester labels never block a screen, fetch or cache —
+  current data files termless (`~current`) and renders as-is; no
+  ChooseSemester step exists in MITAOE Mate.
 - **Chips & states** — `StatusChip` / `ToneBadge` for status, `EmptyView`
   (cookie-badged icon + title + optional action) for empty states,
   `SectionHeader` for list sections, skeleton lists while first-loading,
@@ -509,11 +514,11 @@ settings keys and saved routes migrate deliberately, not by find-replace.
 | Mentor + cabin + messages | profile mentor tab | Mentor-Mentee tab → Mentor screen #24, read as printed; no cabin/messages assumed |
 | Slot / section / venue | timetable, exams | Slot + CCode (timetable code-only, no faculty/room); Exam TT Slot/CCode/Course/Sem/Reg-Backlog |
 | Credits, GPA/CGPA | grades, planner | Credits from Course Registered; **CGPA printed 8.17** in the 23 Dec 2026 12:44 IST browser check (FIX H) — display ERP-printed CGPA verbatim, never hard-code/recompute; grade scale/formula still unsourced |
-| Semester (season names) | onboarding, wrapped (~~semester picker~~ retired, FIX H) | No global picker; current **Sem III fixed text**, session **DECEMBER 2026** (MAY 2026 / DECEMBER 2025 also offered); attendance dropdown III (I, II also offered), results radios I/II, course/fees/marks/dashboard no picker — direct entry (SEMESTER-SYSTEM-FIX-H-23DEC.md) |
+| Semester (season names) | onboarding, wrapped (~~semester picker~~ retired, FIX H) | No global picker and no gate (FIX E): term is an optional printed label, missing/mismatched labels never block a screen (termless `~current` filing); current **Sem III fixed text**, session **DECEMBER 2026** (MAY 2026 / DECEMBER 2025 also offered); attendance dropdown III (I, II also offered), results radios I/II, course/fees/marks/dashboard no picker — direct entry (SEMESTER-SYSTEM-FIX-H-23DEC.md §0) |
 | Course page | coursepage feature | **Subjects** |
 | Grades | grades feature | **Results** |
 | OTP login / Gmail forwarding | login, onboarding, settings | Presumed drop; keep only if MasterSoft login actually uses OTP (**verify**) |
-| Invite gate / demo | login | Demo stays (mock data, labelled); invite gate never carried over (PLAN §7/F23) |
+| Invite gate / demo | login | Demo stays (mock data, labelled, separate namespace); invite gate never carried over (PLAN §7/F23). Demo seeding is termless-tolerant (FIX E): missing timetable labels seed term-scoped pages under `~current`, and payload label mismatch never blocks demo attendance/timetable |
 
 Term sweep scale (word-boundary hits, `shell/src` + `features/*/src`,
 round-4 recount): erp 59, wrapped 80, mentor 31, OD/od 97, FAT 24,

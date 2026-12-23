@@ -105,18 +105,19 @@ internal fun AttendanceScreen(record: AttendanceRecord, demo: Boolean) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                // The per-page semester row rides even the empty
-                // state: "no attendance yet" is about the current
-                // semester, and the disabled selector says so.
-                AttendanceSemesterRow(
-                    attendanceSemesterChoice(record, demo),
-                    Modifier.padding(start = Space.sm, end = Space.sm, bottom = Space.md),
-                )
+                // The semester label rides even the empty state, but
+                // only when the ERP printed one (AttendanceSemester.kt).
+                attendanceSemesterLabel(record)?.let { label ->
+                    AttendanceSemesterRow(
+                        label,
+                        Modifier.padding(start = Space.sm, end = Space.sm, bottom = Space.md),
+                    )
+                }
                 EmptyView(
                     Lucide.ClipboardList,
                     "No attendance yet",
                     Modifier.testTag("attendance.empty"),
-                    message = "No attendance came back from ERP for this semester yet. Pull down to check again.",
+                    message = "No attendance came back from ERP yet. Pull down to check again.",
                 )
             }
             return
@@ -131,15 +132,15 @@ internal fun AttendanceScreen(record: AttendanceRecord, demo: Boolean) {
             ),
             verticalArrangement = Arrangement.spacedBy(Space.md),
         ) {
-            item("semester") {
-                // Per-page semester choice, where the ERP has it:
-                // current-only and disabled until the Attendance
-                // Details dropdown request is captured
-                // (AttendanceSemester.kt) — never a global picker.
-                AttendanceSemesterRow(
-                    attendanceSemesterChoice(record, demo),
-                    Modifier.animateItem(placementSpec = null),
-                )
+            // Plain semester label, only when the ERP printed one
+            // (AttendanceSemester.kt) — never a picker.
+            attendanceSemesterLabel(record)?.let { label ->
+                item("semester") {
+                    AttendanceSemesterRow(
+                        label,
+                        Modifier.animateItem(placementSpec = null),
+                    )
+                }
             }
             item("summary") {
                 OverallSummaryCard(bridge.summary, Modifier.animateItem(placementSpec = null))

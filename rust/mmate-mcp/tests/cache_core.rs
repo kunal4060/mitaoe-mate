@@ -378,7 +378,15 @@ fn corrupt_wrong_page_schema_and_term_envelopes_are_unavailable() {
 }
 
 #[test]
-fn term_scoped_pages_need_a_term_global_pages_do_not() {
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests seed/remove cache fixtures on disk; the crate itself is read-only"
+)]
+fn term_scoped_pages_read_termless_without_a_term() {
+    // The term is a label, never a gate: with no term known, a
+    // term-scoped page reads its termless `~current` envelope
+    // (and only that — a labelled envelope alone is not guessed
+    // into the current term), and global pages read as before.
     let dir = data_dir("no-term");
     seed_attendance(&dir);
     seed_real(
@@ -394,11 +402,27 @@ fn term_scoped_pages_need_a_term_global_pages_do_not() {
         }),
     );
     let core = CacheCore::new(dir.clone(), None).with_clock(|| NOW);
-    let error = core.attendance().expect_err("term-scoped without term");
+    // Labelled envelope only: not served termless by guessing.
+    let error = core.attendance().expect_err("labelled only, no term");
     assert_eq!(error.kind(), "cache_unavailable");
-    assert!(error.message().contains("no current term"), "{error}");
     let holidays = core.holidays().expect("global page reads without term");
     assert_eq!(holidays.data["holidays"][0]["title"], "Republic Day");
+
+    // The termless envelope serves with no term and no manifest:
+    // bound to its own well-formed owner stamp.
+    seed_real(
+        &dir,
+        "~current/attendance.json",
+        "attendance",
+        1,
+        false,
+        attendance_payload(),
+    );
+    std::fs::remove_file(dir.join("erp-pages/real/current-term.json")).expect("remove manifest");
+    let attendance = core
+        .attendance()
+        .expect("termless attendance reads without a term");
+    assert_eq!(attendance.data["courses"][0]["course_code"], "2310218T");
 }
 
 #[test]
@@ -1568,7 +1592,7 @@ fn another_students_and_unstamped_envelopes_are_unavailable() {
     clippy::disallowed_methods,
     reason = "tests seed cache fixtures on disk; the crate itself is read-only"
 )]
-fn missing_unstamped_or_corrupt_manifest_verifies_nobody() {
+fn absent_manifest_binds_to_envelope_stamp_unstamped_or_corrupt_refuses() {
     let dir = data_dir("owner-manifest");
     seed_attendance(&dir);
     // The seeded manifest + matching envelope reads normally.
@@ -1576,13 +1600,15 @@ fn missing_unstamped_or_corrupt_manifest_verifies_nobody() {
 
     let manifest = dir.join("erp-pages/real/current-term.json");
 
-    // Manifest deleted (teardown removed the record but an
-    // envelope survived): unverified, therefore unavailable.
+    // Manifest deleted (discovery has not labelled the term
+    // yet, or teardown removed the record): the envelope binds
+    // to its own well-formed owner stamp and stays readable —
+    // the term/manifest is a label, never a gate. A manifest
+    // that exists but vouches for nobody still refuses below.
     std::fs::remove_file(&manifest).expect("remove manifest");
-    assert_eq!(
-        core(&dir).attendance().expect_err("no manifest").kind(),
-        "cache_unavailable"
-    );
+    core(&dir)
+        .attendance()
+        .expect("absent manifest binds to the envelope stamp");
 
     // Unstamped manifest (pre-stamping record): vouches for
     // nobody, even though the envelope is stamped.

@@ -102,12 +102,11 @@
   <string name="couldnt_check">अभी जाँच नहीं हो पाई</string>
   <string name="couldnt_open_demo">डेमो नहीं खुल पाया</string>
   <string name="try_again_moment">थोड़ी देर में फिर कोशिश करें।</string>
-  <string name="choose_semester">आपका वर्तमान सेमेस्टर</string>
-  <string name="choose_semester_body">MITAOE Mate आपके ERP खाते से आपका वर्तमान सेमेस्टर और सत्र पढ़ता है और उसी अवधि की समय-सारणी, उपस्थिति और अंक दिखाता है। चुनने के लिए कुछ नहीं है।</string>
+  <string name="choose_semester">डेमो सेमेस्टर चुनें</string>
+  <string name="choose_semester_body">डेमो देखने के लिए एक नमूना सेमेस्टर चुनें। यह नमूना डेटा है, आपका ERP खाता नहीं।</string>
   <string name="demo_sample_label">डेमो खाता · नमूना डेटा</string>
-  <string name="no_semesters">वर्तमान अवधि अभी नहीं मिली</string>
-  <string name="no_semesters_body">हम अभी आपके ERP खाते से वर्तमान सेमेस्टर या सत्र नहीं पढ़ पाए। बाकी ऐप फिर भी काम करता है — यहाँ फिर कोशिश करें, अपना खाता जाँचने के लिए ERP खोलें, या साइन आउट करके दूसरा खाता इस्तेमाल करें।</string>
-  <string name="current_term_loading">आपकी वर्तमान अवधि खोजी जा रही है…</string>
+  <string name="no_semesters">कोई डेमो सेमेस्टर उपलब्ध नहीं</string>
+  <string name="no_semesters_body">डेमो खाते में अभी कोई नमूना सेमेस्टर नहीं है। थोड़ी देर में फिर कोशिश करें, या साइन आउट करें।</string>
   <string name="onboarding_title">इसे अपना बनाइए</string>
   <string name="onboarding_body">जो चाहें चालू करें — आप बाद में सेटिंग्स में इनमें से कुछ भी बदल सकते हैं। आपकी समय-सारणी, उपस्थिति और अंक आपके ERP खाते की वर्तमान अवधि के अनुसार चलते हैं।</string>
   <string name="appearance">रूप-रंग</string>

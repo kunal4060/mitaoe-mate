@@ -7,8 +7,10 @@
 //!
 //! ```text
 //! <data_dir>/erp-pages/real/<session>/<semester>/<cache_file>   term-scoped
+//! <data_dir>/erp-pages/real/~current/<cache_file>               termless
 //! <data_dir>/erp-pages/real/<cache_file>                        global
 //! <data_dir>/erp-pages/real/<session>/<semester>/<stem>/<arg>.json  popups
+//! <data_dir>/erp-pages/real/~current/<stem>/<arg>.json          termless popup
 //! <data_dir>/erp-pages/demo/…                                   demo mirror
 //! ```
 //!
@@ -41,9 +43,12 @@
 //!   overwrites, corrupt/absent never blocks.
 //! - **Term-scoped paths only from the spec.** Paths are derived from
 //!   `spec` + `query` here, never accepted as caller strings, so a
-//!   term-scoped page without a term (or a popup without its arg) is
-//!   refused before any file is touched, and no path can escape the
-//!   namespace root.
+//!   popup without its arg is refused before any file is touched,
+//!   and no path can escape the namespace root. A term-scoped page
+//!   without a term is not refused: the term is a cache-filing label
+//!   only (never sent to the ERP), so it files under the reserved
+//!   `~current` bucket (`erp_proto::pagespec::TERMLESS_CACHE_BUCKET`,
+//!   stamp term `None`) until discovery proves a label.
 //! - **Generation counter persists here.** The sweep's reserved/
 //!   observed generation lives in `sweep-generation.json` inside
 //!   each namespace root ([`ErpCache::generation_floor`] /
@@ -82,19 +87,18 @@
 //! through the cache guard, and files it owner-stamped in the real
 //! namespace. Mock/legacy-shaped data is never served to a real
 //! account, and demo data never leaves the demo namespace.
-//! Term-scoped pages take the caller's [`TermKey`] explicitly;
-//! without one a real fetch first discovers the current term from
-//! the ERP's own session/semester labels (course-registered, then
-//! attendance/internal-marks tab payloads, then the non-tab
-//! corroborating sources: the dashboard Exam Time Table widget's
-//! Regular-row semester and the admit card's session+semester
-//! rows matched against a label already known) and stores it, or
-//! refuses honestly — a term is never guessed, and another term's
-//! envelope is never served. The class timetable is not a source:
-//! its real grid prints no session/semester label. Partial
-//! evidence (one label known) persists owner-stamped beside the
-//! stored term, so the next discovery starts from it instead of
-//! from nothing. Global pages ignore the term.
+//! Term-scoped pages take the caller's [`TermKey`] when one is
+//! known; the semester never gates real data. Without one, a real
+//! fetch uses the stored current term if there is one and otherwise
+//! fetches termless (`Query::NONE`), filing under `~current` with a
+//! `None` stamp — auth/network/parse failures still surface as
+//! themselves. A cached read with a term falls back to the termless
+//! envelope when that term has none (the term envelope wins when
+//! present); a read without a term reads the termless bucket. Term
+//! discovery from the ERP's own labels
+//! ([`Core::discover_current_term_outcome`]) remains for the sweep
+//! and semester surfaces, but no page fetch or read waits on it,
+//! and a term is still never guessed. Global pages ignore the term.
 //!
 //! One exception: the attendance-history popup
 //! (`cached_attendance_detail` / `fetch_attendance_detail`) reads
@@ -295,8 +299,9 @@ impl CacheNamespace {
 /// these are filesystem, ordering and identity refusals.
 #[derive(Debug)]
 pub(crate) enum CacheIoError {
-    /// The spec refused the query (term-scoped page without a term,
-    /// missing popup arg, …) before any file was touched.
+    /// The spec refused the query (missing popup arg, …) before any
+    /// file was touched. A term-scoped page without a term is not
+    /// refused: it paths under the reserved `~current` bucket.
     Bridge(BridgeError),
     /// A filesystem operation failed. `page` is `None` for teardown
     /// and for the generation counter.
@@ -688,8 +693,9 @@ impl<'a> ErpCache<'a> {
 
     /// The stored current term in `namespace`; `None` when none was
     /// written or the file is corrupt/oversize/wrong-version (the
-    /// watch then reads term-scoped pages as absent — honest, never
-    /// another term's envelope). A genuine I/O failure is `Err`.
+    /// watch then reads term-scoped pages termless under
+    /// `~current` — honest, never a guessed term). A genuine I/O
+    /// failure is `Err`.
     pub(crate) fn current_term(
         &self,
         namespace: CacheNamespace,
@@ -715,7 +721,7 @@ impl<'a> ErpCache<'a> {
             .filter(|term| term.version == 1)
             // Another student's term (or an unstamped orphan) is no
             // term at all for this reader: term-scoped pages then
-            // read absent and discovery runs again for this student.
+            // read termless until discovery proves this student's.
             .filter(|term| {
                 self.owner
                     .as_deref()
@@ -1065,18 +1071,6 @@ pub(crate) fn is_fresh<T>(spec: &PageSpec<T>, stamp: &PageStamp, now_unix: u64) 
 fn transport_pending(page: &'static str) -> CoreError {
     CoreError::Other {
         reason: format!("erp page not verified yet: {page}"),
-    }
-}
-
-/// The honest refusal when a term-scoped fetch could not discover
-/// the current term from the ERP's own labels: no guessed term, no
-/// other term's envelope.
-fn term_undiscovered(page: &'static str) -> CoreError {
-    CoreError::Other {
-        reason: format!(
-            "ERP did not show the current session/semester for {page} yet. \
-             Open Course Registered in ERP once, then refresh."
-        ),
     }
 }
 
@@ -1436,9 +1430,9 @@ impl Core {
     /// This identity's stored current term, if one was written for
     /// its namespace (demo mirror only on the explicit demo
     /// account, real cache only for a real student, neither signed
-    /// out or in RAM-only demo preview). `None` is honest absence:
-    /// term-scoped watch rows then read as absent, never a guessed
-    /// term or another term's envelope.
+    /// out or in RAM-only demo preview). `None` is honest absence
+    /// of a label only: term-scoped rows then read/fetch termless
+    /// under `~current`, never a guessed term.
     pub(crate) fn erp_current_term(&self) -> Option<TermKey> {
         let namespace = self.erp_namespace()?;
         let epoch = self.erp_gate_epoch(namespace).ok()?;
@@ -1472,9 +1466,11 @@ impl Core {
     /// is stored: namespace from who is signed in (demo mirror only
     /// on the explicit demo account, real cache only for a real
     /// student, neither signed out or in RAM-only demo preview),
-    /// envelope stamp as the record's provenance. A term-scoped spec
-    /// without a term reads as absent — never another term's
-    /// envelope, never a guessed term; a global spec ignores `term`.
+    /// envelope stamp as the record's provenance. The term never
+    /// gates the read: a term-scoped spec without a term reads the
+    /// termless `~current` bucket, and with a term it falls back to
+    /// that bucket when the term has no envelope (the term envelope
+    /// wins when present); a global spec ignores `term`.
     fn read_erp_record<T, R>(
         &self,
         spec: &PageSpec<T>,
@@ -1485,17 +1481,20 @@ impl Core {
     where
         T: DeserializeOwned,
     {
-        let query = if spec.term_scoped {
-            Query::for_term(term?)
-        } else {
-            Query::NONE
+        let query = Query {
+            term: if spec.term_scoped { term } else { None },
+            args: &[],
+            discovered_href: None,
         };
         self.read_erp_record_query(spec, &query, convert, set_stamp)
     }
 
     /// [`Self::read_erp_record`] with the caller's full query: the
     /// popup pages carry a declared arg (the course code) beside
-    /// the term, and the envelope path keys on both.
+    /// the term, and the envelope path keys on both. Same termless
+    /// fallback: a term query whose envelope is absent retries the
+    /// `~current` bucket with the same args; a genuine I/O failure
+    /// is not absence and does not fall back.
     fn read_erp_record_query<T, R>(
         &self,
         spec: &PageSpec<T>,
@@ -1507,7 +1506,20 @@ impl Core {
         T: DeserializeOwned,
     {
         let namespace = self.erp_namespace()?;
-        let envelope = self.erp_cache_read(namespace, spec, query).ok().flatten()?;
+        let envelope = match self.erp_cache_read(namespace, spec, query) {
+            Ok(Some(envelope)) => envelope,
+            Ok(None) if spec.term_scoped && query.term.is_some() => {
+                let termless = Query {
+                    term: None,
+                    args: query.args,
+                    discovered_href: None,
+                };
+                self.erp_cache_read(namespace, spec, &termless)
+                    .ok()
+                    .flatten()?
+            }
+            _ => return None,
+        };
         let mut record = convert(&envelope.payload);
         // The envelope stamp is the provenance; the payload's own
         // fetched_at is whatever the parser was handed.
@@ -1571,34 +1583,20 @@ impl Core {
             let now = u64::try_from(self.shared.unix_now()).unwrap_or(0);
             // A restarted session has cookies but no menu map.
             self.ensure_erp_menu(&mut session, now).await?;
-            // Term-scoped page, no term handed in: the stored
-            // current term, else discover it from the ERP's own
-            // labels through this session (and store it), else
-            // refuse honestly. Never a guessed term.
-            let discovered;
+            // The semester never gates the fetch: the term is a
+            // cache-filing label only, never sent to the ERP. Use
+            // the caller's term, else the stored current term, else
+            // fetch termless and file under `~current` (stamp term
+            // `None`). No discovery runs here and nothing refuses
+            // for a missing label; auth/network/parse failures
+            // below surface as themselves.
+            let stored;
             let term = if spec.term_scoped && term.is_none() {
-                discovered = match self.erp_current_term() {
-                    Some(term) => Some(term),
-                    None => match self
-                        .discover_current_term_outcome(&mut session, epoch, now)
-                        .await?
-                    {
-                        TermDiscovery::Found(term) => Some(term),
-                        // Labels incomplete everywhere, no page failed:
-                        // the honest unnamed refusal below.
-                        TermDiscovery::Unnamed => None,
-                        // Label pages failed to fetch/parse: that
-                        // failure (its own slug/kind), not "unnamed".
-                        TermDiscovery::Failed(error) => return Err(error),
-                    },
-                };
-                discovered.as_ref()
+                stored = self.erp_current_term();
+                stored.as_ref()
             } else {
                 term
             };
-            if spec.term_scoped && term.is_none() {
-                return Err(term_undiscovered(spec.name));
-            }
             let query = match (spec.term_scoped, term) {
                 (true, Some(term)) => Query::for_term(term),
                 _ => Query::NONE,
@@ -1647,15 +1645,15 @@ impl Core {
                 }
                 // Drift / empty over good: the guard kept the
                 // existing envelope; that is the record to show.
-                IngestOutcome::KeepExisting { .. } => {
-                    cached(flow).ok_or_else(|| CoreError::Other {
+                IngestOutcome::KeepExisting { .. } => cached(flow)
+                    .or_else(|| self.read_erp_record(spec, term, &convert, &set_stamp))
+                    .ok_or_else(|| CoreError::Other {
                         reason: format!(
                             "ERP's {} page did not match the known layout; \
                              the saved copy was kept.",
                             spec.name
                         ),
-                    })
-                }
+                    }),
                 IngestOutcome::Reject { error } => Err(CoreError::Other {
                     reason: error.to_string(),
                 }),
@@ -1697,8 +1695,14 @@ impl Core {
     /// radios only for past semesters `I`/`II`), and no single
     /// page is guaranteed to print both labels: Course Registered
     /// prints the session in its heading parenthetical and
-    /// semester `III` on every row, Attendance Details selects
-    /// `III` in its semester combobox, Internal Marks prints
+    /// semester `III` on every row, Attendance Details displays
+    /// `III` in its Semester/Year combobox (live 18:13 IST,
+    /// 23 Dec 2026: one Student Complete Detail page, `#tab_5`/
+    /// `#tab_6`/`#tab_13` in-page panes, persistent summary
+    /// Semester plain text and Session combobox displaying the
+    /// current session with only past options — displayed/
+    /// summary labels are read, options never enumerated),
+    /// Internal Marks prints
     /// session `DECEMBER 2026` (heading + every row) and no
     /// semester. So each page contributes whichever label(s) it
     /// prints — a label on a parser-anchored page is term
@@ -1906,6 +1910,11 @@ impl Core {
     /// which sweeps global pages even when the term stays
     /// undiscovered: unnamed and label-page failures both read
     /// as no term there (discovery already logged why, by slug).
+    /// Page fetches/reads never wait on this: they go termless.
+    #[allow(
+        dead_code,
+        reason = "sweep-facing helper; page fetch/read no longer gates on discovery"
+    )]
     pub(crate) async fn discover_current_term(
         &self,
         session: &mut crate::Session,
@@ -1928,8 +1937,9 @@ impl Core {
 /// (auth, conflicting/unusable labels): the term, labels
 /// incomplete everywhere with every label page read, or label
 /// pages failing page-class so discovery could not complete.
-/// Callers that refuse a fetch surface `Failed` as itself —
-/// fetch vs parse, its own log slug — never as "unnamed".
+/// Discovery callers (sweep, semester surfaces) surface `Failed`
+/// as itself — fetch vs parse, its own log slug — never as
+/// "unnamed"; page fetches/reads do not call discovery at all.
 #[derive(Debug)]
 pub(crate) enum TermDiscovery {
     Found(TermKey),
@@ -2536,13 +2546,15 @@ erp_accessors!(
 impl Core {
     /// The saved attendance for the page watch: the bridge envelope
     /// under this identity's stored current term (see
-    /// [`Core::erp_current_term`]). No stored term reads as absent —
-    /// never a guessed term, never the legacy page cache. Planner
+    /// [`Core::erp_current_term`]), or the termless `~current`
+    /// bucket when no term is stored (a term with no envelope
+    /// falls back to it) — never a guessed term, never the legacy
+    /// page cache. Planner
     /// verdicts in the record stay withheld while MITAOE's threshold
     /// and OD rule are unmeasured (unknown rule, no verdict).
     pub fn cached_attendance(&self, flow: String) -> Option<ErpAttendance> {
-        let term = self.erp_current_term()?;
-        self.cached_erp_attendance(flow, Some(&term))
+        let term = self.erp_current_term();
+        self.cached_erp_attendance(flow, term.as_ref())
     }
 
     /// Fetch for the attendance page watch; see
@@ -2559,8 +2571,9 @@ impl Core {
 
     /// The saved class history for `course_code` in `term`, from
     /// the bridge cache envelope, if one is stored for this
-    /// identity. No term reads absent — never a guessed term,
-    /// never the legacy history cache — and an envelope whose
+    /// identity. No term reads the termless `~current` bucket (and
+    /// a term with no envelope falls back to it) — never a guessed
+    /// term, never the legacy history cache — and an envelope whose
     /// payload names a different course than the one asked for
     /// reads absent too: another course's history is never served
     /// under this course's name.
@@ -2570,11 +2583,10 @@ impl Core {
         term: Option<&TermKey>,
         course_code: &str,
     ) -> Option<ErpAttendanceDetail> {
-        let term = term?;
         let course_code = attendance_detail_course_code(course_code)?;
         traced_sync("cached_erp_attendance_detail", &flow, || {
             let query = Query {
-                term: Some(term),
+                term,
                 args: &[("course_code", course_code.as_str())],
                 discovered_href: None,
             };
@@ -2620,16 +2632,17 @@ impl Core {
     /// envelope under this identity's stored current term (see
     /// [`Core::erp_current_term`]), keyed by the course code in
     /// `course_key` (a legacy `<code>.theory`/`.lab` key is
-    /// normalised to its code). No stored term, no envelope, or
-    /// an unusable key reads absent — never the legacy history
+    /// normalised to its code). No stored term reads the termless
+    /// bucket; no envelope or an unusable key reads absent — never
+    /// the legacy history
     /// cache. The course key is not echoed anywhere.
     pub fn cached_attendance_detail(
         &self,
         flow: String,
         course_key: String,
     ) -> Option<ErpAttendanceDetail> {
-        let term = self.erp_current_term()?;
-        self.cached_erp_attendance_detail(flow, Some(&term), &course_key)
+        let term = self.erp_current_term();
+        self.cached_erp_attendance_detail(flow, term.as_ref(), &course_key)
     }
 
     /// Fetch for the class-history page; see
@@ -2678,11 +2691,13 @@ impl Core {
 impl Core {
     /// The saved exam schedule for the page watch: the bridge
     /// envelope under this identity's stored current term (see
-    /// [`Core::erp_current_term`]). No stored term reads as absent —
-    /// never a guessed term, never the legacy page cache.
+    /// [`Core::erp_current_term`]), or the termless `~current`
+    /// bucket when no term is stored (a term with no envelope
+    /// falls back to it) — never a guessed term, never the legacy
+    /// page cache.
     pub fn cached_exams(&self, flow: String) -> Option<ErpExamSchedule> {
-        let term = self.erp_current_term()?;
-        self.cached_erp_exam_schedule(flow, Some(&term))
+        let term = self.erp_current_term();
+        self.cached_erp_exam_schedule(flow, term.as_ref())
     }
 
     /// Fetch for the exams page watch; see [`Core::cached_exams`].
@@ -2695,11 +2710,13 @@ impl Core {
 
     /// The saved internal marks for the page watch: the bridge
     /// envelope under this identity's stored current term (see
-    /// [`Core::erp_current_term`]). No stored term reads as absent —
-    /// never a guessed term, never the legacy page cache.
+    /// [`Core::erp_current_term`]), or the termless `~current`
+    /// bucket when no term is stored (a term with no envelope
+    /// falls back to it) — never a guessed term, never the legacy
+    /// page cache.
     pub fn cached_marks(&self, flow: String) -> Option<ErpInternalMarks> {
-        let term = self.erp_current_term()?;
-        self.cached_erp_internal_marks(flow, Some(&term))
+        let term = self.erp_current_term();
+        self.cached_erp_internal_marks(flow, term.as_ref())
     }
 
     /// Fetch for the marks page watch; see [`Core::cached_marks`].
@@ -2712,14 +2729,15 @@ impl Core {
 
     /// The saved results for the page watch: the bridge envelope
     /// under this identity's stored current term (see
-    /// [`Core::erp_current_term`]). No stored term reads as absent —
-    /// never a guessed term, never the legacy grades cache. The
+    /// [`Core::erp_current_term`]), or the termless `~current`
+    /// bucket when no term is stored — never a guessed term, never
+    /// the legacy grades cache. The
     /// per-semester summaries are the history; SGPA/CGPA are the
     /// ERP's printed figures, display-only (no GPA planner while
     /// MITAOE's grade-point/CGPA rules are unverified).
     pub fn cached_results(&self, flow: String) -> Option<ErpResults> {
-        let term = self.erp_current_term()?;
-        self.cached_erp_results(flow, Some(&term))
+        let term = self.erp_current_term();
+        self.cached_erp_results(flow, term.as_ref())
     }
 
     /// Fetch for the grades page watch; see
@@ -2933,8 +2951,9 @@ erp_accessors!(
 /// The page-watch pair for one converter-increment page, on the
 /// attendance/marks (term) and profile (global) pattern: the
 /// cached read uses this identity's stored current term for a
-/// term-scoped page (no stored term reads absent — never a
-/// guessed term, never another term's envelope), and the fetch
+/// term-scoped page (no stored term reads the termless `~current`
+/// bucket, and a term with no envelope falls back to it — never a
+/// guessed term), and the fetch
 /// refuses first under a remote-config pause on the page (or all
 /// ERP), as the attendance/results/timetable fetches do; the
 /// cached envelope still renders, and the demo account (exempt
@@ -2944,8 +2963,8 @@ macro_rules! erp_watch_wrappers {
         impl Core {
             #[doc = $doc]
             pub fn $cached(&self, flow: String) -> Option<$record> {
-                let term = self.erp_current_term()?;
-                self.$cached_erp(flow, Some(&term))
+                let term = self.erp_current_term();
+                self.$cached_erp(flow, term.as_ref())
             }
 
             #[doc = concat!("Fetch for the page watch; see [`Core::", stringify!($cached), "`].")]
@@ -2973,7 +2992,7 @@ macro_rules! erp_watch_wrappers {
 }
 
 erp_watch_wrappers!(
-    "The saved dashboard for the page watch: the bridge envelope under this identity's stored current term. No stored term reads as absent.",
+    "The saved dashboard for the page watch: the bridge envelope under this identity's stored current term, or the termless `~current` bucket when none is stored.",
     cached_dashboard,
     fetch_dashboard,
     ErpDashboard,
@@ -2983,7 +3002,7 @@ erp_watch_wrappers!(
     term
 );
 erp_watch_wrappers!(
-    "The saved exam registration for the page watch: the bridge envelope under this identity's stored current term. No stored term reads as absent.",
+    "The saved exam registration for the page watch: the bridge envelope under this identity's stored current term, or the termless `~current` bucket when none is stored.",
     cached_exam_registration,
     fetch_exam_registration,
     ErpExamRegistration,
@@ -2993,7 +3012,7 @@ erp_watch_wrappers!(
     term
 );
 erp_watch_wrappers!(
-    "The saved admit card for the page watch: the bridge envelope under this identity's stored current term. No stored term reads as absent; an empty record with no download is the legitimate no-card-yet state.",
+    "The saved admit card for the page watch: the bridge envelope under this identity's stored current term, or the termless `~current` bucket when none is stored; an empty record with no download is the legitimate no-card-yet state.",
     cached_admit_card,
     fetch_admit_card,
     ErpAdmitCard,
@@ -3013,7 +3032,7 @@ erp_watch_wrappers!(
     global
 );
 erp_watch_wrappers!(
-    "The saved course-registered page for the page watch: the bridge envelope under this identity's stored current term. No stored term reads as absent; the Registration Slip is a flag only, never a URL.",
+    "The saved course-registered page for the page watch: the bridge envelope under this identity's stored current term, or the termless `~current` bucket when none is stored; the Registration Slip is a flag only, never a URL.",
     cached_course_registered,
     fetch_course_registered,
     ErpCourseRegistered,
@@ -3023,7 +3042,7 @@ erp_watch_wrappers!(
     term
 );
 erp_watch_wrappers!(
-    "The saved OD records for the page watch: the bridge envelope under this identity's stored current term. No stored term reads as absent; status stays verbatim and unclassified.",
+    "The saved OD records for the page watch: the bridge envelope under this identity's stored current term, or the termless `~current` bucket when none is stored; status stays verbatim and unclassified.",
     cached_od_records,
     fetch_od_records,
     ErpOdRecords,
@@ -3043,7 +3062,7 @@ erp_watch_wrappers!(
     global
 );
 erp_watch_wrappers!(
-    "The saved assignments count for the page watch: the bridge envelope under this identity's stored current term. No stored term reads as absent; an unshown count is `None`, never 0.",
+    "The saved assignments count for the page watch: the bridge envelope under this identity's stored current term, or the termless `~current` bucket when none is stored; an unshown count is `None`, never 0.",
     cached_assignments,
     fetch_assignments,
     ErpAssignments,
@@ -3063,7 +3082,7 @@ erp_watch_wrappers!(
     global
 );
 erp_watch_wrappers!(
-    "The saved feedback table for the page watch: the bridge envelope under this identity's stored current term. No stored term reads as absent; read side only.",
+    "The saved feedback table for the page watch: the bridge envelope under this identity's stored current term, or the termless `~current` bucket when none is stored; read side only.",
     cached_feedback,
     fetch_feedback,
     ErpFeedback,
@@ -3073,7 +3092,7 @@ erp_watch_wrappers!(
     term
 );
 erp_watch_wrappers!(
-    "The saved grievance history for the page watch: the bridge envelope under this identity's stored current term. No stored term reads as absent; read side only.",
+    "The saved grievance history for the page watch: the bridge envelope under this identity's stored current term, or the termless `~current` bucket when none is stored; read side only.",
     cached_grievance_history,
     fetch_grievance_history,
     ErpGrievanceHistory,
@@ -3148,11 +3167,13 @@ impl Core {
 
     /// The saved timetable for the page watch: the bridge envelope
     /// under this identity's stored current term (see
-    /// [`Core::erp_current_term`]). No stored term reads as absent —
-    /// never a guessed term, never the legacy page cache.
+    /// [`Core::erp_current_term`]), or the termless `~current`
+    /// bucket when no term is stored (a term with no envelope
+    /// falls back to it) — never a guessed term, never the legacy
+    /// page cache.
     pub fn cached_timetable(&self, flow: String) -> Option<ErpTimetable> {
-        let term = self.erp_current_term()?;
-        self.cached_erp_timetable(flow, Some(&term))
+        let term = self.erp_current_term();
+        self.cached_erp_timetable(flow, term.as_ref())
     }
 
     /// Fetch for the page watch; see [`Core::cached_timetable`]. The

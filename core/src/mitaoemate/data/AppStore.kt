@@ -82,14 +82,14 @@ object AppStore : ShellListener {
      * Transition detection must happen here, at publish time, not when the
      * main thread applies a view: applies read the newest view, so an
      * A -> B -> A burst that lands before the main queue drains would look
-     * like A -> A there and never clear B's page/history caches (the cache
-     * key carries the semester, not the username). Each accepted publish
-     * instead carries its own clear flag to its main-thread apply, in queue
-     * order, so a B page snapshot posted between the two shell posts is
-     * cleared by the second one.
+     * like A -> A there and never clear B's history/prefetch caches (the page
+     * mirror is account-keyed, but [Histories.arrived] and the timetable
+     * prefetch are not). Each accepted publish instead carries its own clear
+     * flag to its main-thread apply, in queue order, so a B page snapshot
+     * posted between the two shell posts is cleared by the second one.
+     * User only: a semester label change for the same student clears nothing.
      */
     private var publishedUser: String? = null
-    private var publishedSemester: String? = null
 
     /**
      * Newest settings Kotlin published before Rust's first push, guarded by
@@ -145,12 +145,8 @@ object AppStore : ShellListener {
                 } else {
                     next
                 }
-                val nextSemester = (toPublish.semesters as? SemesterState.Ready)?.semesters?.selected
-                clearHistories = historyClearNeeded(
-                    publishedUser, publishedSemester, toPublish.account.username, nextSemester,
-                )
+                clearHistories = historyClearNeeded(publishedUser, toPublish.account.username)
                 publishedUser = toPublish.account.username
-                publishedSemester = nextSemester
                 views.value = toPublish
                 if (fromRust) lastRustVersion = next.version
                 true
@@ -274,19 +270,15 @@ object AppStore : ShellListener {
 
 /**
  * Whether publishing an identity change must clear the page/history caches:
- * any change of user or selected semester away from a real previous
- * identity. The placeholder's (null, null) clears nothing — no cache can
- * hold a student's pages before the first identity lands, and a sign-out
- * transition has already cleared by the time the next sign-in arrives.
+ * any change of user away from a real previous identity — sign-out, a switch
+ * to another student, or demo <-> real (distinct usernames). The selected
+ * semester is not an input: it is a label, so learning/picking/changing it
+ * for the same student never clears. The placeholder's null clears nothing —
+ * no cache can hold a student's pages before the first identity lands, and a
+ * sign-out transition has already cleared by the time the next sign-in arrives.
  */
-internal fun historyClearNeeded(
-    previousUser: String?,
-    previousSemester: String?,
-    nextUser: String?,
-    nextSemester: String?,
-): Boolean =
-    (previousUser != null || previousSemester != null) &&
-        (previousUser != nextUser || previousSemester != nextSemester)
+internal fun historyClearNeeded(previousUser: String?, nextUser: String?): Boolean =
+    previousUser != null && previousUser != nextUser
 
 /**
  * [view] with Kotlin-published [settings] and the slices Rust derives from

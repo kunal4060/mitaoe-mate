@@ -12,11 +12,15 @@ import mitaoemate.observability.Log
 import mitaoemate.observability.flow
 
 /**
- * ERP's semesters and the one pages show, from Rust's shell ([AppStore]; Rust keeps the pick and
- * a cache per semester). Pages are keyed on [selected], so picking another semester reloads every
- * open page. A real account's current term is fixed by ERP and picked by background discovery —
- * [selected] being null means discovery has not landed (or failed: see [problem]), not a picker
- * gate; only a demo/backup list with more than one option gates on choosing.
+ * ERP's semester labels and the one to display, from Rust's shell ([AppStore]).
+ * [selected] is label-only: it names the term for headers/pickers and is never
+ * a precondition — no page load, cache key, watch, refresh or cache clear in
+ * the Kotlin core is keyed on it, and [selected] being null (label not learned
+ * yet, or learning it failed: see [problem]) gates nothing. Picking another
+ * label therefore reloads and clears nothing here; any screen that shows
+ * label-specific data owns that choice itself. [readCache]/[refresh]/[pick]
+ * exist for the explicit label surfaces (settings, picker, developer reset)
+ * only — page code must not call them as a pre-step.
  */
 object SemesterChoice {
     val state: SemesterState get() = AppStore.view.semesters
@@ -36,8 +40,9 @@ object SemesterChoice {
         }
 
     /**
-     * The cached list and pick (a page fetch caches the list too), without the network; returned
-     * too, since [state] shows it only once Rust's push lands.
+     * The cached label list and pick, without the network; returned too, since
+     * [state] shows it only once Rust's push lands. Explicit label surfaces
+     * only — never a page-load pre-step.
      */
     suspend fun readCache(flow: String): Semesters? =
         (offMain("ui.semesters", "read cache", flow) { AppCore.await().semesterReadCache(flow) } as? SemesterState.Ready)?.semesters
@@ -47,15 +52,17 @@ object SemesterChoice {
     }
 
     /**
-     * Picks [id]: null when it took (or was already the pick), else the [Problem] to show.
-     * Callers must surface it — a failed pick used to vanish into [AppScope]'s log, leaving
-     * ChooseSemester's Continue looking dead and the settings sheet dismissing as if the
-     * pick had worked.
+     * Picks the label [id]: null when it took (or was already the pick), else the
+     * [Problem] to show. Callers must surface it — a failed pick used to vanish
+     * into [AppScope]'s log, leaving ChooseSemester's Continue looking dead and
+     * the settings sheet dismissing as if the pick had worked. A successful pick
+     * clears no cache (page mirror, histories, timetable prefetch): those are
+     * account-scoped, and the label is not a partition of them.
      */
     suspend fun pick(id: String): Problem? = flow("semesters.select") { f ->
         // Throwable, not attempt's Exception: the contract is null-or-Problem,
         // and a native Error escaping left Continue looking dead again.
-        val failure = try {
+        try {
             withContext(Dispatchers.IO) { AppCore.await().semesterPick(f, id) }
             null
         } catch (e: CancellationException) {
@@ -64,12 +71,6 @@ object SemesterChoice {
             Log.warn("ui.semesters", "pick failed: ${e::class.simpleName}", f, mapOf("semester" to id))
             problemOf(e, f).copy(userInitiated = true)
         }
-        if (failure == null) {
-            // The cold-start timetable prefetch ran for the old pick (or before any
-            // pick); it must not seed the new semester's timetable screen.
-            TimetablePrefetch.clear()
-        }
-        failure
     }
 
 }

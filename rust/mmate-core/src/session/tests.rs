@@ -1358,33 +1358,35 @@ mod erp_login {
     }
 
     /// QUARANTINED mock-fixture assertion (FIX E, 23 Dec 2026):
-    /// `Sem 5` / `2026-27` below come from the invented
-    /// `data-mock-*` fixtures, not from any real MasterSoft page
-    /// (real current term: III / DECEMBER 2026, FIX H). This pins
-    /// discovery plumbing only and must never be cited as
-    /// real-shape semester proof — that is
+    /// the attendance rows below come from the invented
+    /// `data-mock-*` fixtures, not from any real MasterSoft page.
+    /// Fix A: with no term stored, the fetch does not run
+    /// discovery first and does not refuse — it fetches the page
+    /// itself and files termless under `~current` (stamp `None`),
+    /// and the cached read serves it with no term known. Real
+    /// discovery composition is pinned by
     /// `tests_fix_e::real_shape_discovery_course_attendance_marks_composes_iii_december_2026`.
     #[tokio::test]
-    async fn quarantined_mock_fixture_term_scoped_fetch_stores_mock_sem5() {
+    async fn quarantined_mock_fixture_termless_fetch_stores_and_serves() {
         let transport = Arc::new(ScriptedTransport::new());
-        let (core, dir) = core_with("term-discovery", transport.clone());
+        let (core, dir) = core_with("termless-fetch", transport.clone());
         sign_in_mock(&core, &transport, "MOCK0000001").await;
         assert!(core.erp_current_term().is_none(), "no term stored yet");
 
-        // Discovery reads Course Registered labels first (parent +
-        // fixture), then the attendance fetch itself (parent +
-        // fixture) files under the discovered term.
-        transport.push_html(TABS_PAGE);
-        transport.push_html(include_str!(
-            "../../../erp-proto/fixtures/course_registered.html"
-        ));
+        // Attendance tab only (parent + fixture): no Course
+        // Registered discovery fetch precedes it.
         transport.push_html(TABS_PAGE);
         transport.push_html(include_str!("../../../erp-proto/fixtures/attendance.html"));
         let attendance = core.fetch_attendance("f".into()).await.unwrap();
         assert!(!attendance.courses.is_empty());
-        let term = core.erp_current_term().expect("current term stored");
-        assert_eq!(term.session(), "2026-27");
-        assert_eq!(term.semester(), "Sem 5");
+        assert!(
+            core.erp_current_term().is_none(),
+            "label stays optional: no term guessed or stored"
+        );
+        assert!(
+            dir.join("erp-pages/real/~current/attendance.json").exists(),
+            "filed under the termless bucket"
+        );
         assert!(core.cached_attendance("f".into()).is_some());
         assert_eq!(transport.remaining(), 0);
         let _ = fs::remove_dir_all(&dir);

@@ -360,7 +360,9 @@ fn ingest_guard_keeps_good_cache_over_drift_and_empty() {
 }
 
 #[test]
-fn ingest_term_scoped_page_without_term_is_refused_before_parse() {
+fn ingest_term_scoped_page_without_term_files_termless() {
+    // The semester never gates: no discovered term ingests under
+    // the reserved `~current` bucket, stamp term `None`.
     let outcome = ingest(
         &ATTENDANCE,
         &Query::NONE,
@@ -368,8 +370,17 @@ fn ingest_term_scoped_page_without_term_is_refused_before_parse() {
         FETCHED_AT,
         None,
         ATTENDANCE_HTML,
-    );
-    assert!(matches!(outcome, Err(BridgeError::Query(_))));
+    )
+    .unwrap();
+    let IngestOutcome::Store {
+        cache_path, json, ..
+    } = outcome
+    else {
+        panic!("termless first fetch must store");
+    };
+    assert_eq!(cache_path, "pages/~current/attendance.json");
+    let envelope = decode_cache(&ATTENDANCE, None, &json).unwrap();
+    assert_eq!(envelope.stamp.term, None);
 }
 
 // ---------------------------------------------------------------------------

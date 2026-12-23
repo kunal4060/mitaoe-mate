@@ -21,12 +21,10 @@ import mitaoemate.core.ActivityRun
 import mitaoemate.core.Problem
 import mitaoemate.core.ProblemKind
 import mitaoemate.data.Activity
-import mitaoemate.data.SemesterChoice
 import mitaoemate.data.epochDayOf
 import mitaoemate.data.isRunning
 import mitaoemate.data.problem
 import mitaoemate.features.developer.ActivitySheet
-import mitaoemate.features.settings.SemesterPickerSheet
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.appStrings
 import mitaoemate.ui.Avatar
@@ -38,9 +36,6 @@ import mitaoemate.ui.formatDay
 import mitaoemate.ui.neutralTone
 import mitaoemate.ui.rememberHaptics
 import mitaoemate.ui.rememberNow
-import mitaoemate.ui.seasonIcon
-import mitaoemate.ui.semesterOptions
-import mitaoemate.ui.shortSemesterName
 
 /** "Refreshing attendance…" as "Attendance": the spinner next to it already says it is loading, and the bar is short. */
 internal fun thing(label: String): String {
@@ -210,49 +205,3 @@ fun AccountButton(feature: Feature?, onClick: () -> Unit) {
     }
 }
 
-@Composable
-fun SemesterButton() {
-    // Keyed on the account, like ChooseSemester's choice: saveable state
-    // outlives this button (sign-out leaves the shell, the registry keeps
-    // the value), so an unkeyed `open` restored the previous student's
-    // picker sheet over the next account's first screen, and an unkeyed
-    // `lastShown` could flash their semester name in the exit animation.
-    val user = LocalUser.current
-    var open by rememberSaveable(user) { mutableStateOf(false) }
-    val list = SemesterChoice.semesters
-    // The real ERP has no global semester picker: a single real option
-    // is fixed, so no pill and no sheet — Settings shows it as a label.
-    // Only more than one distinct option (demo/backup) can be "another"
-    // semester worth switching to from here.
-    val options = semesterOptions(list?.items.orEmpty())
-    val other = list?.takeIf { options.size > 1 && it.selected != null && options.firstOrNull()?.id != it.selected }
-        ?.let { options.firstOrNull { semester -> semester.id == it.selected } }
-    // Keep the last shown semester for the exit animation: reading `other`
-    // alone emptied the content the moment it flipped null, so the pill
-    // vanished instead of scaling/fading out.
-    var lastShown by remember(user) { mutableStateOf(other) }
-    SideEffect { if (other != null) lastShown = other }
-    AnimatedVisibility(other != null, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
-        val shown = other ?: lastShown ?: return@AnimatedVisibility
-        val warning = AppTheme.tones.warning
-        Row(
-            Modifier.minimumInteractiveComponentSize().testTag("bar.semester")
-                .semantics(mergeDescendants = true) { contentDescription = "Showing ${shortSemesterName(shown)}; a newer semester is out" }
-                .clip(CircleShape).background(warning.subtle).clickable(onClickLabel = "choose semester", role = Role.Button) { open = true }
-                .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(seasonIcon(shown.season), null, Modifier.size(18.dp), tint = warning.onSubtle)
-            Text(
-                shortSemesterName(shown),
-                Modifier.widthIn(max = 140.dp),
-                style = MaterialTheme.typography.labelLarge,
-                color = warning.onSubtle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-    if (open && options.size != 1) SemesterPickerSheet { open = false }
-}

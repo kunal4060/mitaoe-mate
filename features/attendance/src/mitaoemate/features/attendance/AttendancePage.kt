@@ -1,6 +1,5 @@
 package mitaoemate.features.attendance
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -20,15 +19,12 @@ import mitaoemate.ui.LocalUser
 import mitaoemate.ui.PageScaffold
 import mitaoemate.ui.SkeletonList
 import mitaoemate.ui.Space
-import mitaoemate.ui.TermLoadingLine
-import mitaoemate.ui.appStrings
-import mitaoemate.ui.termUnknownState
 
 /**
  * Attendance data source, on the Fees/Notices pattern
  * (`FeesPage.kt` / `NoticesPage.kt`): the bridge record over the
  * page watch (`rememberPage<ErpAttendance>` → Rust watch row →
- * bridge cache envelope under the stored current term), rendered
+ * bridge cache envelope), rendered
  * through the 1:1 adapter below. Fictional demo figures appear
  * only on the explicit demo account (identity first, as the shell
  * judges it — the account can name DEMO2026 before its standing
@@ -49,12 +45,10 @@ import mitaoemate.ui.termUnknownState
  * detail page below: the same watch pattern over
  * `ErpAttendanceDetail`, keyed by the raw course code.
  *
- * Semester choice is per-page, as in the ERP (no global picker):
- * the screen's semester row is local to Attendance and currently
- * current-only/disabled, because the attendance request builder
- * cannot yet ask the ERP for an earlier semester — see
+ * The screen's semester row is a plain label, shown only when the
+ * ERP record itself printed a semester — see
  * `AttendanceSemester.kt`. Nothing here reads or moves any
- * app-wide semester pick for the choice itself.
+ * app-wide semester pick.
  */
 
 /** Which bundle feeds the attendance screen; see the file doc. */
@@ -92,18 +86,14 @@ fun AttendancePage() {
         AttendanceDataSource.DemoBundle
     val page = rememberPage<ErpAttendance>(PageId.ATTENDANCE)
     PageScaffold(
-        // Term undiscovered degrades in place (inline retry), never a
-        // choose-a-semester gate: attendance opens on the ERP's
-        // current semester, and its per-page selector above is local
-        // to this screen (design TermState.kt).
-        termUnknownState(page.state, appStrings),
+        page.state,
         { page.refresh("pull") },
         // AttendanceScreen owns its empty state (a summary with no
         // course rows is still ERP data, and the demo label rides
         // along).
         isEmpty = { false },
         empty = {},
-        loading = { Column { TermLoadingLine(); SkeletonList(Modifier.padding(Space.page)) } },
+        loading = { SkeletonList(Modifier.padding(Space.page)) },
     ) { data ->
         AttendanceScreen(data.toAttendanceRecord(), demo = demoAccount)
     }
@@ -195,7 +185,7 @@ fun AttendanceDetailPage(item: String) {
     val demoAccount = attendanceDataSource(account.demo, account.username, LocalUser.current) ==
         AttendanceDataSource.DemoBundle
     val page = rememberPage<ErpAttendanceDetail>(PageId.ATTENDANCE_DETAIL, item)
-    val state = termUnknownState(attendanceDetailState(page.state, demoAccount), appStrings)
+    val state = attendanceDetailState(page.state, demoAccount)
     PageScaffold(
         state,
         { page.refresh("pull") },
