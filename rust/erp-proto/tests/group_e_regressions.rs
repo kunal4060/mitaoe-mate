@@ -1,7 +1,7 @@
 //! Group E audit regressions: each test pins one fixed finding so it
 //! cannot silently come back. Fixtures are MOCK (invented values).
 
-use erp_proto::auth::{AttemptGate, FailureKind, GateRefusal, LockState};
+use erp_proto::auth::{AttemptGate, FailureKind, GateRefusal, LockState, UNKNOWN_LOCKOUT_CAP_SECS};
 use erp_proto::error::ErpError;
 use erp_proto::http::Request;
 use erp_proto::pagespec::{self, Query};
@@ -152,10 +152,15 @@ fn absurd_lockout_wait_becomes_unknown_duration_with_an_exit() {
     let permit = gate.begin(true, 1_000).expect("attempt");
     gate.record_failure(permit, FailureKind::LockedOut, Some(u64::MAX), 1_000);
     assert_eq!(gate.lock_state(), LockState::UnknownDuration);
-    assert!(matches!(
-        gate.begin(true, 1_000),
-        Err(GateRefusal::LockedOut { until_unix: None })
-    ));
+    // Bounded by the unknown-duration cap, with the deadline
+    // shown — not an indefinite trap (the user-confirms exit has
+    // no app caller).
+    assert_eq!(
+        gate.begin(true, 1_000).err(),
+        Some(GateRefusal::LockedOut {
+            until_unix: Some(1_000 + UNKNOWN_LOCKOUT_CAP_SECS)
+        })
+    );
     gate.clear_lockout_after_user_confirms(1_000);
     assert!(gate.begin(true, 1_031).is_ok(), "exit works after cooldown");
 }

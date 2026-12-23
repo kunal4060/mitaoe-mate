@@ -9,7 +9,7 @@ use erp_client::{
     ChallengeFetch, ClientError, ErpClient, ErpClientConfig, LoginCredentials, SessionState,
     TransportError,
 };
-use erp_proto::auth::GateRefusal;
+use erp_proto::auth::{GateRefusal, LockState, UNKNOWN_LOCKOUT_CAP_SECS};
 use erp_proto::error::ErpError;
 use erp_proto::http::Method;
 use erp_proto::login_flow::{ChallengeOutcome, ManualReason};
@@ -301,6 +301,79 @@ async fn lockout_blocks_with_printed_wait() {
         })
     );
     assert_eq!(transport.count_method(Method::Post), 1);
+}
+
+#[tokio::test]
+async fn rate_limited_login_post_counts_budget_and_is_bounded() {
+    // A 429 to the login POST is lockout-class, not drift: it
+    // consumes the credential budget, cools down, and blocks
+    // for the bounded unknown-lockout cap — after which one
+    // attempt is allowed again (no indefinite trap).
+    let (transport, mut client) = setup();
+    script_challenge(&transport);
+    transport.push_response(
+        429,
+        vec![("Content-Type".to_string(), "text/html".to_string())],
+        Vec::new(),
+        b"<html><body>Too Many Requests</body></html>".to_vec(),
+    );
+    fetch_challenge(&mut client).await;
+    let error = client
+        .submit_login(&credentials("Ab3dE"), true, NOW)
+        .await
+        .expect_err("rate limited");
+    assert_eq!(
+        error,
+        ClientError::Erp(ErpError::LockedOut {
+            retry_after_secs: None
+        })
+    );
+    let gate = client.login_flow().gate();
+    assert_eq!(gate.consecutive_credential_failures(), 1);
+    assert_eq!(gate.cooldown_until_unix(), NOW + 30);
+    assert_eq!(gate.lock_state(), LockState::UnknownDuration);
+    assert_eq!(
+        gate.unknown_lock_retry_unix(),
+        Some(NOW + UNKNOWN_LOCKOUT_CAP_SECS)
+    );
+    // Inside the cap: refused by the gate, nothing sent.
+    script_challenge(&transport);
+    fetch_challenge(&mut client).await;
+    let error = client
+        .submit_login(&credentials("Ab3dE"), true, NOW + 60)
+        .await
+        .expect_err("still rate-limit locked");
+    assert_eq!(
+        error,
+        ClientError::Gate(GateRefusal::LockedOut {
+            until_unix: Some(NOW + UNKNOWN_LOCKOUT_CAP_SECS)
+        })
+    );
+    assert_eq!(transport.count_method(Method::Post), 1);
+    // Cap elapsed: a fresh challenge (the kept one has expired
+    // by then) submits the one allowed attempt, and success
+    // resets the gate.
+    script_challenge(&transport);
+    let fetch = client
+        .fetch_login_challenge_default_solver(NOW + UNKNOWN_LOCKOUT_CAP_SECS)
+        .await
+        .expect("challenge fetch after the cap");
+    assert!(matches!(fetch, ChallengeFetch::Challenge(_)));
+    transport.push_redirect(
+        "/enc-session-1/home",
+        vec!["sid=mock-session; Path=/; Secure; HttpOnly".to_string()],
+    );
+    transport.push_html(DASHBOARD_PAGE);
+    client
+        .submit_login(&credentials("Ab3dE"), true, NOW + UNKNOWN_LOCKOUT_CAP_SECS)
+        .await
+        .expect("one attempt after the cap succeeds");
+    assert_eq!(client.state(), SessionState::Active);
+    assert_eq!(
+        client.login_flow().gate().consecutive_credential_failures(),
+        0
+    );
+    assert_eq!(transport.count_method(Method::Post), 2);
 }
 
 #[tokio::test]

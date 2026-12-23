@@ -47,7 +47,15 @@
 //! rejection can never become a free replay channel (PHASE-F §5).
 //! The marker phrases are generic portal English, to be confirmed
 //! against captured wording in Phase E; they classify, they never
-//! echo page text into errors.
+//! echo page text into errors. Every rejection/drift outcome
+//! carries a [`LoginRejectionDiagnostic`] — category plus
+//! login-marker and menu-label counts, as a sanitised slug the
+//! host can log (`login_reject=invalid markers=3 menu=0`). The
+//! wording match is whole-page substring, so the counts are what
+//! lets a log line distinguish a real bounce-back login page
+//! (markers present, no menu) from a phrase that merely appears
+//! somewhere on a signed-in page; the slug carries no ERP text,
+//! URL or credential material.
 
 use std::fmt;
 
@@ -340,23 +348,38 @@ fn is_login_marker(value: &str) -> bool {
 /// captcha field `txtcaptcha` is. Disabled markers still
 /// count: the form is on the page even if a control is off.
 pub fn page_has_login_form(html: &str) -> bool {
-    scan(html).iter().any(|event| {
-        if !(event.is_start("input") || event.is_start("button") || event.is_start("a")) {
-            return false;
-        }
-        if ["name", "id"]
-            .iter()
-            .filter_map(|attr| event.attr(attr))
-            .any(is_login_marker)
-        {
-            return true;
-        }
-        event.is_start("a")
-            && event
-                .attr("href")
-                .and_then(parse_do_postback)
-                .is_some_and(|target| is_login_marker(&target))
-    })
+    login_marker_count(html) > 0
+}
+
+/// How many login-marker elements the page carries (one per
+/// input/button/anchor whose `name`/`id` is a captured marker,
+/// or per `__doPostBack('btnLogin','')` anchor — an element
+/// matching by several attributes still counts once). This is
+/// the count behind [`page_has_login_form`], exposed for the
+/// rejection diagnostic slug: a bounce-back login page carries
+/// the form's markers, a stray phrase on a dashboard carries
+/// none. Counts only — no attribute value is ever returned.
+pub fn login_marker_count(html: &str) -> usize {
+    scan(html)
+        .iter()
+        .filter(|event| {
+            if !(event.is_start("input") || event.is_start("button") || event.is_start("a")) {
+                return false;
+            }
+            if ["name", "id"]
+                .iter()
+                .filter_map(|attr| event.attr(attr))
+                .any(is_login_marker)
+            {
+                return true;
+            }
+            event.is_start("a")
+                && event
+                    .attr("href")
+                    .and_then(parse_do_postback)
+                    .is_some_and(|target| is_login_marker(&target))
+        })
+        .count()
 }
 
 /// Read the login form from a served page. `page_url` is the URL
@@ -1374,15 +1397,107 @@ fn parse_json_string(input: &str) -> Option<(String, &str)> {
     None
 }
 
+/// Which rejection wording matched, for diagnostics only. The
+/// typed [`ErpError`] stays the behaviour; this is the category
+/// a log line can carry. `None` means no rejection wording
+/// matched — an unrecognised rejection, a bare 401/403/5xx, or
+/// drift — never that the attempt succeeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginRejectionCategory {
+    Lockout,
+    Expired,
+    Captcha,
+    Invalid,
+    None,
+}
+
+impl LoginRejectionCategory {
+    /// Stable slug for logs/diagnostics.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Lockout => "lockout",
+            Self::Expired => "expired",
+            Self::Captcha => "captcha",
+            Self::Invalid => "invalid",
+            Self::None => "none",
+        }
+    }
+}
+
+/// Sanitised diagnostic for a rejected/drift login outcome:
+/// the rejection category plus how many login-marker elements
+/// and how many distinct discovered menu-item labels the final
+/// page carried. The wording classifier matches substrings
+/// over the whole page, so these counts are the evidence that
+/// separates a bounce-back login page (markers present, menu
+/// absent) from rejection wording that merely appears on a
+/// page carrying a menu. Counts and a fixed category only —
+/// the slug carries no ERP text, URL, field name or credential
+/// material, so it is safe to log verbatim. This crate has no
+/// log sink of its own; the client keeps the last diagnostic
+/// for the host to log (see
+/// `ErpClient::last_login_rejection_diagnostic`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginRejectionDiagnostic {
+    pub category: LoginRejectionCategory,
+    /// Login-marker elements on the final page
+    /// ([`login_marker_count`]).
+    pub login_marker_count: usize,
+    /// Distinct known menu-item labels discovered on the final
+    /// page ([`MenuMap::menu_item_label_count`]; navigable
+    /// anchors only, so a postback-only menu counts 0 here
+    /// even though it can still read as signed-in).
+    pub menu_label_count: usize,
+}
+
+impl LoginRejectionDiagnostic {
+    /// Stable one-line slug for logs, e.g.
+    /// `login_reject=invalid markers=3 menu=0`.
+    pub fn slug(&self) -> String {
+        format!(
+            "login_reject={} markers={} menu={}",
+            self.category.slug(),
+            self.login_marker_count,
+            self.menu_label_count
+        )
+    }
+
+    fn of_page(
+        category: LoginRejectionCategory,
+        html: &str,
+        page_url: &str,
+        origin: &Origin,
+    ) -> Self {
+        Self {
+            category,
+            login_marker_count: login_marker_count(html),
+            menu_label_count: MenuMap::discover(html, page_url, origin).menu_item_label_count(),
+        }
+    }
+}
+
+impl fmt::Display for LoginRejectionDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.slug())
+    }
+}
+
 /// What a login POST's final page means.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginOutcome {
     /// Signed-in menu present; the map is this session's.
     Success(MenuMap),
-    /// Rejected; the error classifies through `erp_proto::auth`.
-    Rejected(ErpError),
+    /// Rejected; the error classifies through `erp_proto::auth`
+    /// and the diagnostic is the sanitised slug for logs.
+    Rejected {
+        error: ErpError,
+        diagnostic: LoginRejectionDiagnostic,
+    },
     /// Neither menu nor login form: ERP changed/maintenance.
-    Drift,
+    /// The diagnostic's counts say what the page did carry.
+    Drift {
+        diagnostic: LoginRejectionDiagnostic,
+    },
 }
 
 /// Classify the final page after a login POST (redirects already
@@ -1393,22 +1508,44 @@ pub fn classify_login_response(
     page_url: &str,
     origin: &Origin,
 ) -> LoginOutcome {
+    let diagnostic = |category| LoginRejectionDiagnostic::of_page(category, html, page_url, origin);
     if (500..600).contains(&status) {
-        return LoginOutcome::Rejected(ErpError::ErpServerError(format!(
-            "ERP answered HTTP {status} to the login attempt"
-        )));
+        return LoginOutcome::Rejected {
+            error: ErpError::ErpServerError(format!(
+                "ERP answered HTTP {status} to the login attempt"
+            )),
+            diagnostic: diagnostic(LoginRejectionCategory::None),
+        };
+    }
+    if status == 429 {
+        // Rate-limited: the HTTP form of the "too many attempts"
+        // lockout wording below, so it takes the same existing
+        // kind — budget-counted with a cooldown, never Drift
+        // (which the gate lets retry immediately). No
+        // `Retry-After` reaches this classifier, so the duration
+        // is unknown and the gate's bounded unknown-lockout cap
+        // applies instead of an indefinite block.
+        return LoginOutcome::Rejected {
+            error: ErpError::LockedOut {
+                retry_after_secs: None,
+            },
+            diagnostic: diagnostic(LoginRejectionCategory::Lockout),
+        };
     }
     if status == 401 || status == 403 {
         // An auth rejection with no wording: budget-counted via
         // AuthenticationFailed, never a free replay.
-        return LoginOutcome::Rejected(ErpError::AuthenticationFailed(
-            "login rejected by the ERP".to_string(),
-        ));
+        return LoginOutcome::Rejected {
+            error: ErpError::AuthenticationFailed("login rejected by the ERP".to_string()),
+            diagnostic: diagnostic(LoginRejectionCategory::None),
+        };
     }
     if !(200..300).contains(&status) {
         // A redirect/4xx final page is not a signed-in page even
         // if its body carries menu labels.
-        return LoginOutcome::Drift;
+        return LoginOutcome::Drift {
+            diagnostic: diagnostic(LoginRejectionCategory::None),
+        };
     }
     // The veto is the actual login form (captured markers),
     // not any password input: a change-password modal on the
@@ -1419,16 +1556,25 @@ pub fn classify_login_response(
         return if MenuMap::page_looks_signed_in(html, page_url, origin) {
             LoginOutcome::Success(MenuMap::discover(html, page_url, origin))
         } else {
-            LoginOutcome::Drift
+            LoginOutcome::Drift {
+                diagnostic: diagnostic(LoginRejectionCategory::None),
+            }
         };
     }
     let text = visible_text(&scan(html)).to_ascii_lowercase();
-    LoginOutcome::Rejected(classify_rejection_text(&text))
+    let (error, category) = classify_rejection_text(&text);
+    LoginOutcome::Rejected {
+        error,
+        diagnostic: diagnostic(category),
+    }
 }
 
-/// Wording → error. Order matters: lockout and password-expired
-/// outrank the generic phrases they may be printed alongside.
-fn classify_rejection_text(text: &str) -> ErpError {
+/// Wording → (error, diagnostic category). Order matters:
+/// lockout and password-expired outrank the generic phrases
+/// they may be printed alongside. The category is the same
+/// decision, named for the log slug; it never feeds back into
+/// behaviour.
+fn classify_rejection_text(text: &str) -> (ErpError, LoginRejectionCategory) {
     let has = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
     if has(&[
         "account is locked",
@@ -1438,9 +1584,12 @@ fn classify_rejection_text(text: &str) -> ErpError {
         "too many failed",
         "maximum attempts",
     ]) {
-        return ErpError::LockedOut {
-            retry_after_secs: parse_retry_after_secs(text),
-        };
+        return (
+            ErpError::LockedOut {
+                retry_after_secs: parse_retry_after_secs(text),
+            },
+            LoginRejectionCategory::Lockout,
+        );
     }
     if has(&[
         "password has expired",
@@ -1449,7 +1598,7 @@ fn classify_rejection_text(text: &str) -> ErpError {
         "change your password",
         "must change your password",
     ]) {
-        return ErpError::PasswordExpired;
+        return (ErpError::PasswordExpired, LoginRejectionCategory::Expired);
     }
     if text.contains("captcha")
         && has(&[
@@ -1462,7 +1611,7 @@ fn classify_rejection_text(text: &str) -> ErpError {
             "failed",
         ])
     {
-        return ErpError::CaptchaWrong;
+        return (ErpError::CaptchaWrong, LoginRejectionCategory::Captcha);
     }
     if has(&[
         "invalid username",
@@ -1477,10 +1626,16 @@ fn classify_rejection_text(text: &str) -> ErpError {
         "authentication failed",
         "invalid password",
     ]) {
-        return ErpError::InvalidCredentials;
+        return (
+            ErpError::InvalidCredentials,
+            LoginRejectionCategory::Invalid,
+        );
     }
     // Unknown rejection wording: budget-counted, wording not echoed.
-    ErpError::AuthenticationFailed("login rejected by the ERP".to_string())
+    (
+        ErpError::AuthenticationFailed("login rejected by the ERP".to_string()),
+        LoginRejectionCategory::None,
+    )
 }
 
 /// "try again after 15 minutes" / "locked for 30 min" / "after
@@ -1635,42 +1790,152 @@ mod tests {
                  <a href=\"javascript:__doPostBack('btnLogin','')\">Sign In</a></form>"
             )
         };
-        let cases: [(&str, ErpError); 6] = [
-            ("Invalid username or password", ErpError::InvalidCredentials),
-            ("Captcha entered is incorrect", ErpError::CaptchaWrong),
+        let cases: [(&str, ErpError, LoginRejectionCategory); 6] = [
+            (
+                "Invalid username or password",
+                ErpError::InvalidCredentials,
+                LoginRejectionCategory::Invalid,
+            ),
+            (
+                "Captcha entered is incorrect",
+                ErpError::CaptchaWrong,
+                LoginRejectionCategory::Captcha,
+            ),
             (
                 "Your account is locked. Try again after 15 minutes.",
                 ErpError::LockedOut {
                     retry_after_secs: Some(900),
                 },
+                LoginRejectionCategory::Lockout,
             ),
             (
                 "Account locked due to too many attempts",
                 ErpError::LockedOut {
                     retry_after_secs: None,
                 },
+                LoginRejectionCategory::Lockout,
             ),
-            ("Your password has expired", ErpError::PasswordExpired),
+            (
+                "Your password has expired",
+                ErpError::PasswordExpired,
+                LoginRejectionCategory::Expired,
+            ),
             (
                 "Something unexpected happened",
                 ErpError::AuthenticationFailed("login rejected by the ERP".to_string()),
+                LoginRejectionCategory::None,
             ),
         ];
-        for (msg, expected) in cases {
+        for (msg, expected, category) in cases {
+            // The diagnostic rides along: this page carries the
+            // three login markers and no menu labels.
             assert_eq!(
                 classify_login_response(200, &page(msg), PAGE, &origin),
-                LoginOutcome::Rejected(expected),
+                LoginOutcome::Rejected {
+                    error: expected,
+                    diagnostic: LoginRejectionDiagnostic {
+                        category,
+                        login_marker_count: 3,
+                        menu_label_count: 0,
+                    },
+                },
                 "{msg}"
             );
         }
         assert_eq!(
             classify_login_response(200, "<p>maintenance</p>", PAGE, &origin),
-            LoginOutcome::Drift
+            LoginOutcome::Drift {
+                diagnostic: LoginRejectionDiagnostic {
+                    category: LoginRejectionCategory::None,
+                    login_marker_count: 0,
+                    menu_label_count: 0,
+                },
+            }
         );
         assert!(matches!(
             classify_login_response(503, "", PAGE, &origin),
-            LoginOutcome::Rejected(ErpError::ErpServerError(_))
+            LoginOutcome::Rejected {
+                error: ErpError::ErpServerError(_),
+                diagnostic: LoginRejectionDiagnostic {
+                    category: LoginRejectionCategory::None,
+                    login_marker_count: 0,
+                    menu_label_count: 0,
+                },
+            }
         ));
+        // A 429 is rate-limiting, not drift: lockout-class, so
+        // the gate counts it against the budget and cools down
+        // (bounded by the unknown-lockout cap) instead of
+        // allowing an immediate replay.
+        assert_eq!(
+            classify_login_response(429, "<p>Too Many Requests</p>", PAGE, &origin),
+            LoginOutcome::Rejected {
+                error: ErpError::LockedOut {
+                    retry_after_secs: None,
+                },
+                diagnostic: LoginRejectionDiagnostic {
+                    category: LoginRejectionCategory::Lockout,
+                    login_marker_count: 0,
+                    menu_label_count: 0,
+                },
+            }
+        );
+        // A bare 401/403 is a rejection with no wording matched.
+        assert!(matches!(
+            classify_login_response(403, &page("blocked"), PAGE, &origin),
+            LoginOutcome::Rejected {
+                error: ErpError::AuthenticationFailed(_),
+                diagnostic: LoginRejectionDiagnostic {
+                    category: LoginRejectionCategory::None,
+                    login_marker_count: 3,
+                    menu_label_count: 0,
+                },
+            }
+        ));
+    }
+
+    #[test]
+    fn rejection_diagnostic_slug_is_sanitised_and_counted() {
+        // Every category has a stable slug word.
+        for (category, word) in [
+            (LoginRejectionCategory::Lockout, "lockout"),
+            (LoginRejectionCategory::Expired, "expired"),
+            (LoginRejectionCategory::Captcha, "captcha"),
+            (LoginRejectionCategory::Invalid, "invalid"),
+            (LoginRejectionCategory::None, "none"),
+        ] {
+            let diagnostic = LoginRejectionDiagnostic {
+                category,
+                login_marker_count: 3,
+                menu_label_count: 1,
+            };
+            assert_eq!(
+                diagnostic.slug(),
+                format!("login_reject={word} markers=3 menu=1")
+            );
+            assert_eq!(diagnostic.to_string(), diagnostic.slug());
+        }
+        // Marker counting is per element: name+id on one input
+        // is one marker, and a btnLogin anchor matching by id
+        // and postback target is one marker.
+        let page = r#"<p>Invalid username or password for MOCK0000001</p>
+            <form method="post">
+            <input type="password" name="txt_password" id="txt_password">
+            <input name="txtcaptcha" id="txtcaptcha">
+            <a id="btnLogin" href="javascript:__doPostBack('btnLogin','')">Sign In</a>
+            </form>"#;
+        assert_eq!(login_marker_count(page), 3);
+        let LoginOutcome::Rejected { diagnostic, .. } =
+            classify_login_response(200, page, PAGE, &Origin::erp())
+        else {
+            panic!("rejected");
+        };
+        assert_eq!(diagnostic.slug(), "login_reject=invalid markers=3 menu=0");
+        // Nothing from the page rides along: no ERP wording, no
+        // identifier-shaped text, no field names.
+        for leaked in ["Invalid", "MOCK0000001", "txt_password", "btnLogin"] {
+            assert!(!diagnostic.slug().contains(leaked), "{leaked}");
+        }
     }
 
     #[test]
@@ -1731,9 +1996,19 @@ mod tests {
             <form method="post"><input name="txt_username">
             <input type="password" name="txt_password">
             <input name="txtcaptcha"></form>"#;
+        // The diagnostic shows both signals at once: login
+        // markers vetoing, menu labels present — exactly the
+        // whole-page-substring ambiguity the slug exists for.
         assert_eq!(
             classify_login_response(200, bounced, PAGE, &origin),
-            LoginOutcome::Rejected(ErpError::InvalidCredentials)
+            LoginOutcome::Rejected {
+                error: ErpError::InvalidCredentials,
+                diagnostic: LoginRejectionDiagnostic {
+                    category: LoginRejectionCategory::Invalid,
+                    login_marker_count: 2,
+                    menu_label_count: 2,
+                },
+            }
         );
     }
 

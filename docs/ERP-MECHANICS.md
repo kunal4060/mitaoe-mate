@@ -31,6 +31,20 @@
 > `Path=/`, `Secure`, `HttpOnly`). The post-login dashboard's size,
 > redirect chain and `Set-Cookie` are still **uncaptured**, pending a
 > browser sitting where Kunal reads the captcha himself.
+> **Update — 23 Dec 2026, 18:58 IST (§1.16):** the identifier question
+> is settled — a **bare numeric ID as username is rejected** by the ERP,
+> while the **email-form username is the browser-proven working
+> identifier**. The app now **normalises a bare numeric ID to the
+> college-email form** before submit; the **password is unchanged**
+> (same password, no transformation). A diff check showed the login
+> path had **no regression since `9baa8802`** — the failure was the
+> identifier form, not a code change. **Concurrent-session and lockout
+> wording remain unverified** (1.7/1.8): nothing in this finding proves
+> either, and rejection wording must not be read as lockout or
+> concurrent-session evidence. **Stop-attempts caution:** do not keep
+> retrying identifier/password variants against the live ERP — each
+> rejected attempt may count toward the unknown lockout budget (1.8);
+> one user-initiated attempt, then stop and reassess.
 > **Semester system — FIX H (23 Dec 2026, 12:44 IST, browser-proven;
 > [SEMESTER-SYSTEM-FIX-H-23DEC.md](SEMESTER-SYSTEM-FIX-H-23DEC.md)
 > governs):** MasterSoft has **no global semester picker**; current
@@ -89,7 +103,7 @@ verified.
 | 1.1 | Login form = username + password + **text captcha**, with a **Remember Me** option. **23 Dec 2026 live web check:** the ERP root serves "Sign In ERP Portal" with "User Name", "Password", "Forgot Password", "Remember Me" and "Sign In". The form has since been captured (1.4/1.14): the captcha sits on the login form as image `imgCaptcha`, delivered as a **data URI**, with answer field `txtcaptcha`. Captured presence on the form does **not** settle how often the captcha is required (1.5). | [V] labels + captured form/captcha; [O] captcha frequency (1.5) |
 | 1.2 | A login with the student's own credentials succeeded in recon and reached the dashboard/menu. | [V] |
 | 1.3 | Post-login URLs carry **session-encrypted path segments under the root**; a path from one session is meaningless in the next, so there are no stable deep links. | [V] |
-| 1.4 | **Captured form fields:** identifier `txt_username` (visible label "User Name", 1.1), password `txt_password`, captcha answer `txtcaptcha`, captcha image `imgCaptcha` (data URI), and hidden `hdnusername`/`hdnpassword` carrying the encrypted values (1.14). **Still open:** what identifier `txt_username` accepts (PRN vs roll no. vs email) — code/strings must not pick a term (PRN/roll) yet — plus any other hidden tokens, form action/method, the full POST shape beyond the captured fields/postback (1.14), and the redirect chain. | [V] label + captured field names; [O] identifier type, other tokens, action/method, full POST shape, redirect chain |
+| 1.4 | **Captured form fields:** identifier `txt_username` (visible label "User Name", 1.1), password `txt_password`, captcha answer `txtcaptcha`, captcha image `imgCaptcha` (data URI), and hidden `hdnusername`/`hdnpassword` carrying the encrypted values (1.14). **Identifier settled 23 Dec 2026, 18:58 IST (1.16):** `txt_username` takes the **email-form username** (browser-proven working); a **bare numeric ID is rejected**. The app normalises a bare numeric ID to the college-email form; the password is unchanged. **Still open:** any other hidden tokens, form action/method, the full POST shape beyond the captured fields/postback (1.14), and the redirect chain. | [V] label + captured field names; [V] email-form identifier, bare-ID rejection (1.16); [O] other tokens, action/method, full POST shape, redirect chain |
 | 1.5 | Whether the captcha is required on **every** login, only first login, or also on re-login after expiry. Recon saw it once and the captured form carries it (1.1/1.4); frequency is still unmeasured. The first 23 Dec 2026 app exercise failed **pre-captcha** (1.12); the 10:04 IST exercise **showed the captcha live** (1.15) — one showing, still no frequency evidence. | [O] |
 | 1.6 | What Remember Me actually does (cookie lifetime, whether it skips captcha, whether it survives password change). | [O] |
 | 1.7 | Session lifetime, idle-vs-absolute expiry, concurrent-session behaviour (does app login kick the portal session, or vice versa), and the expiry signal (login-page bounce vs 401/403 vs error text). | [O] |
@@ -98,9 +112,10 @@ verified.
 | 1.10 | Transport never follows redirects silently; each 3xx and `Set-Cookie` surfaces to the session machine (the `page-proto::http` shape), so the login dance is explicit and fixture-testable. | [I] |
 | 1.11 | Password, if saved at all, is opt-in, Keystore-sealed, plaintext only transiently in memory before the RSA-2048 encryption of 1.14 (only the encrypted `hdnpassword` value is submitted; `txt_password` goes empty), backup-excluded; the plaintext never leaves the phone. Default: not saved. | [I] design; [V] captured submission shape (1.14) |
 | 1.12 | **23 Dec 2026 — first live exercise:** the app's **Continue** step failed with `LayoutChanged` **pre-captcha**, before any captcha was shown or answered. The login form had not been captured at that point, which is consistent with the app not recognising the served layout; it has since been captured (1.4/1.14), the fix implemented in source, and the captcha shown live — with live login still unproven (1.15). The password was **not sent**, so no login attempt reached the ERP and **no attempt/lockout budget was consumed**; this failure is not evidence about credentials, captcha, lockout or session behaviour. | [V] |
-| 1.13 | **Still unverified** (capture/observe before coding as fact): identifier type behind the "User Name" label (1.4); any hidden tokens beyond `hdnusername`/`hdnpassword`, form action/method, and the full POST shape beyond the captured fields/postback (1.4/1.14); captcha frequency (1.5, §5) and whether a `GetLoginCaptcha` refresh invalidates the prior answer; Remember Me effect (1.6); session lifetime/expiry/concurrent-session behaviour (1.7); lockout policy (1.8); **post-login** cookie names/attributes (only the unauthenticated `ASP.NET_SessionId` attributes are captured, 1.15); failure wording per failure kind; the **post-login/dashboard** redirect chain and dashboard size/`Set-Cookie` (only the root `302` is captured, 1.15); logout shape; and live end-to-end login itself (1.14/1.15). | [O] |
+| 1.13 | **Still unverified** (capture/observe before coding as fact): any hidden tokens beyond `hdnusername`/`hdnpassword`, form action/method, and the full POST shape beyond the captured fields/postback (1.4/1.14); captcha frequency (1.5, §5) and whether a `GetLoginCaptcha` refresh invalidates the prior answer; Remember Me effect (1.6); session lifetime/expiry/concurrent-session behaviour **and its wording** (1.7); lockout policy **and its wording** (1.8) — the 18:58 IST identifier finding (1.16) verified neither; **post-login** cookie names/attributes (only the unauthenticated `ASP.NET_SessionId` attributes are captured, 1.15); failure wording per failure kind; the **post-login/dashboard** redirect chain and dashboard size/`Set-Cookie` (only the root `302` is captured, 1.15); logout shape; and live end-to-end login itself (1.14/1.15). | [O] |
 | 1.14 | **Captured login mechanics + fix status.** Sign-in is a `btnLogin` **postback** sent via `__EVENTTARGET`. Username and password are each encrypted with **RSA-2048** over `nonce\|value` and submitted in hidden `hdnusername`/`hdnpassword`; `txt_password` is submitted **empty**. Captcha refresh is the **`GetLoginCaptcha` PageMethod**; the refreshed image is `imgCaptcha` as a data URI, answered in `txtcaptcha` (1.4). No nonce or key values are recorded in this repo. The fix for the 1.12 `LayoutChanged` failure is **implemented in source** against this captured shape and the captcha now **shows live** (1.15), but **live login is still unproven** — the one submit so far ended `OutcomeUnknown` at transport level before any classification (1.15), which is not evidence the ERP accepted or rejected the login. | [V] captured mechanics; [V, repo] fix implemented; [V] captcha shows live (1.15); [O] live login proof |
 | 1.15 | **23 Dec 2026, 10:04 IST — captcha shows live; submit `OutcomeUnknown` (transport-level).** Continue now reaches and displays the captcha live, past the 1.12 pre-captcha `LayoutChanged`. The submit returned **`OutcomeUnknown` from the transport layer** (sent-unknown / unusable-answer class), i.e. it failed **before login-response classification ever ran** — so it must not be read as captcha-wrong, credentials-rejected, locked-out, or success, and whether the ERP counted the attempt is unknown (treat as possibly counted; no blind retry). The **2 s cooldown figure is app-side arithmetic, not an ERP wait**: an abandoned/unknown attempt sets the gate's cooldown to the 30 s base (`until = abandon_time + 30 s`) and the UI shows the remainder `until − now`, so "2 s" means ~28 s of that 30 s had already elapsed — it is not a 2 s ERP/policy cooldown and not lockout evidence. **Unauthenticated capture:** the root answers **`302` to a session-encrypted path segment** (~1.6 s observed; the segment value is never recorded), the login page was **63,127 B** as observed (a per-load observation, not a guaranteed invariant), and the pre-login cookie is **`ASP.NET_SessionId`, host-only (no `Domain` attribute), `Path=/`, `Secure`, `HttpOnly`** (value never recorded). **Still uncaptured:** the post-login **dashboard's size, redirect chain and `Set-Cookie`** — pending a browser sitting where **Kunal reads/types the captcha himself**; until then, and until a classified success returns real data matching the website, **do not claim login works**. | [V] captcha live + transport-level `OutcomeUnknown` + unauthenticated root/cookie/page-size facts; [V, repo] 30 s abandon-cooldown arithmetic; [O] dashboard size/redirect/`Set-Cookie`, live login proof |
+| 1.16 | **23 Dec 2026, 18:58 IST — identifier form settled; no login-path regression.** A **bare numeric ID** entered as the username is **rejected** by the ERP; the **email-form username is the browser-proven working identifier** (proven in the browser, not inferred from the "User Name" label). The app now **normalises a bare numeric ID to the college-email form** before submit, so either form typed by the student reaches the ERP as the email form; the **password is unchanged** — same password, no transformation, and no password change is implied by this finding. **No regression:** a diff check of the login path since **`9baa8802`** showed no login-path change that explains the failure — the cause was the identifier form being submitted, not a code regression. **Still unverified:** concurrent-session behaviour/wording (1.7) and lockout policy/wording (1.8) — this finding is not evidence for either, and a rejection must not be labelled lockout or concurrent-session in UI copy or error taxonomy until that wording is actually captured. **Stop-attempts caution:** stop after a rejected attempt; do not probe further identifier/password variants against the live ERP, since each rejection may consume the unknown lockout budget (1.8). No credential or personal values are recorded here. | [V] bare-ID rejection + email-form browser proof; [V, repo] normalisation + diff-no-regression since `9baa8802`; [O] concurrent-session/lockout wording (1.7/1.8) |
 
 ## 2. Navigation model: page-spec registry, not URLs
 
@@ -393,7 +408,9 @@ or measured [O]:
 ## 8. What remains unverified, and Phase 2 verification
 
 Everything [O] above, collected: login mechanics still open (identifier
-type behind the verified "User Name" label; hidden tokens beyond the
+type is settled — email-form username browser-proven, bare numeric ID
+rejected, app normalises bare ID to college email, password unchanged,
+no login-path regression since `9baa8802`, §1.16; hidden tokens beyond the
 captured `hdnusername`/`hdnpassword`; action/method and full POST shape
 beyond the captured `btnLogin`/`__EVENTTARGET` postback, §1.14; captcha
 frequency/format/failure and refresh invalidation; Remember Me effect;
@@ -405,8 +422,10 @@ Kunal-read captcha);
 live login itself, still unproven: captcha shows live since 23 Dec 2026
 10:04 IST but the submit ended transport-level `OutcomeUnknown` before
 classification, §1.15);
-session lifetime, idle/absolute expiry, concurrent-session behaviour,
-expiry signal; lockout policy; per-page request mechanics (form fields,
+session lifetime, idle/absolute expiry, concurrent-session behaviour
+and wording, expiry signal; lockout policy and wording (neither verified
+by the 18:58 IST identifier finding, §1.16 — and no further variant
+attempts against the live ERP to probe them); per-page request mechanics (form fields,
 popup endpoints, toggle posts, HTML-vs-JSON); SGPA/grade/credit schema
 (Result/Marks empty [V]); assignments detail; admit-card columns/download
 at first issue; generic-tab columns; whether attendance % counts OD;

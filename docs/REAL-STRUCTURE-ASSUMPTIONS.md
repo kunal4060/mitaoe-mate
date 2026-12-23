@@ -69,9 +69,9 @@ priority order for verification.
 ### Counts (after 22 Dec real-structure update)
 
 - Assumption checkboxes in this file: **166** (153 original + 5 profile-photo, §26, + 8 from splitting composite login boxes into captured vs open parts).
-- **Ticked CONFIRMED: 25 / 166.**
+- **Ticked CONFIRMED: 26 / 166** (25 at the 22 Dec update; +1 login identifier, 23 Dec 2026, 18:58 IST).
 - **CONTRADICTED — parser-fix pending: 45 / 166.**
-- **Still UNVERIFIED: 96 / 166** (89 original + 5 profile-photo + 2 login remainders/live-proof).
+- **Still UNVERIFIED: 95 / 166** (96 at the 22 Dec update — 89 original + 5 profile-photo + 2 login remainders/live-proof — minus the login identifier confirmed 23 Dec 2026, 18:58 IST).
 - Parsers fully verified against real structure: **0 / 26** (every parser
   still has contradicted and/or unverified checkboxes).
 - Parsers with at least one CONFIRMED checkbox: **13 / 26** (`dashboard`, `attendance`, `internal_marks`, `fees`, `results`, `admit_card`, `exam_schedule`, `exam_registration`, `course_registered`, `holidays`, `placement`, `assignments`, `notices`; 17 parser ticks, cross-cutting 0, login 8).
@@ -107,8 +107,8 @@ priority order for verification.
 | `assignments` | 2 | 0 | 2 | 4 |
 | `notices` | 1 | 3 | 2 | 6 |
 | `profile` | 0 | 1 | 4 | 5 |
-| Login | 8 | 1 | 13 | 22 |
-| **Total** | **25** | **45** | **91** | **161** |
+| Login | 9 | 1 | 12 | 22 |
+| **Total** | **26** | **45** | **90** | **161** |
 
 Payment is never in scope anywhere below: fee figures are read-only
 display, payment pages are never navigated/captured, and no checkbox here
@@ -506,7 +506,7 @@ never the student's photo, src, or any personal value:**
 | - [ ] **UNVERIFIED** — Exactly one non-chrome candidate, positioned in the profile block (relative to the heading and the label/value pairs), distinct from the institute logo | Candidate count per page + position relative to heading/labels + logo element's distinguishing signal | 🔴 SILENT: ambiguous candidates first-wins, or logo displayed as the student |
 
 
-## Login page / session assumptions — 8 ticked / 1 contradicted / 13 unverified (composite boxes split into captured vs open parts)
+## Login page / session assumptions — 9 ticked / 1 contradicted / 12 unverified (composite boxes split into captured vs open parts; identifier ticked 23 Dec 2026, 18:58 IST)
 
 Verified so far: login form = username + password + **text captcha** +
 **Remember Me** (`ERP-MECHANICS.md` §1.1 [V]); server-side session exists
@@ -527,9 +527,18 @@ hidden `hdnusername`/`hdnpassword` with `txt_password` submitted empty;
 captcha refresh via the `GetLoginCaptcha` PageMethod. No nonce or key
 values are recorded. **Live login is still unproven pending Kunal's
 retest** — captured shape + implemented fix are not evidence the ERP
-accepts the login. Composite boxes below are split: captured parts are
-ticked CONFIRMED, remainders stay UNVERIFIED/CONTRADICTED (identifier
-type, other hidden tokens, action/method, full POST shape, redirect
+accepts the login. **Update — 23 Dec 2026, 18:58 IST:** the identifier
+type is settled (box below): a **bare numeric ID username is rejected**,
+the **email-form username is the browser-proven working identifier**,
+the app now **normalises a bare numeric ID to the college-email form**,
+and the **password is unchanged**. A diff check showed **no login-path
+regression since `9baa8802`** — the failure was the identifier form, not
+a code change. **Concurrent-session and lockout wording remain
+unverified** (boxes below); this finding proves neither. **Stop-attempts
+caution:** do not retry identifier/password variants against the live
+ERP — each rejection may count toward the unknown lockout budget. Composite boxes below are split: captured parts are
+ticked CONFIRMED, remainders stay UNVERIFIED/CONTRADICTED (other
+hidden tokens, action/method, full POST shape, redirect
 chain, captcha frequency/refresh-invalidation, Remember Me effect,
 cookies, failure wording, lockout, session lifetime, live proof).
 Sources: `docs/PHASE-F-AUTH-DESIGN.md`, `docs/ERP-MECHANICS.md`
@@ -544,7 +553,7 @@ newer order; the solver still declines every challenge until calibrated.
 | ☐ Assumption | Evidence needed | Risk if wrong |
 |---|---|---|
 | - [x] **CONFIRMED** — Identifier field: visible label "User Name" (23 Dec 2026; root also serves "Sign In ERP Portal", "Password", "Forgot Password", "Remember Me", "Sign In") and captured field name `txt_username` | **Evidence:** 23 Dec 2026 live check (labels) + captured login form (`txt_username`); fix implemented in source against it | drift: label/field rename breaks login loudly (`LayoutChanged`) |
-| - [ ] **UNVERIFIED** — Identifier type: `txt_username` accepts PRN vs roll no. vs email — code/docs deliberately pick no term yet; the captured label/field name do not settle which identifier type it accepts | **Still capture needed:** what the "User Name" field accepts (PRN vs roll vs email) — placeholder/help text or student-confirmed identifier kind | 🔴 SILENT: UI asks for the wrong identifier; failed logins burn lockout budget |
+| - [x] **CONFIRMED** — Identifier type: `txt_username` takes the **email-form username**; a **bare numeric ID is rejected**. The app **normalises a bare numeric ID to the college-email form** before submit; the **password is unchanged** (same password, no transformation). No login-path regression since `9baa8802` (diff-checked) — the earlier failure was the identifier form, not a code change | **Evidence:** 23 Dec 2026, 18:58 IST — email-form identifier browser-proven working, bare-ID form rejected; normalisation implemented in the app; login-path diff since `9baa8802` clean. No credential/personal values recorded | 🔴 SILENT if normalisation is removed/bypassed: bare-ID submits are rejected and burn the unknown lockout budget — stop after a rejection, never probe variants |
 | - [x] **CONFIRMED** — Form field names: `txt_username`, `txt_password`, captcha answer `txtcaptcha`, captcha image `imgCaptcha` delivered as a **data URI**, hidden `hdnusername`/`hdnpassword`. (The app's first live Continue exercise, 23 Dec 2026, failed `LayoutChanged` pre-captcha with the password not sent and no budget consumed, before this capture.) | **Evidence:** captured login form (names/shape only, no values); fix implemented in source against these names | drift: a renamed field/image breaks login loudly (`LayoutChanged`) |
 | - [x] **CONFIRMED** — Submit mechanics: `btnLogin` **postback** via `__EVENTTARGET`; username/password each RSA-2048-encrypted over `nonce\|value` into `hdnusername`/`hdnpassword`; `txt_password` submitted **empty** | **Evidence:** captured login mechanics; implemented in source (`login.rs`/`login_crypto.rs`). No nonce or key values recorded | 🔴 SILENT if the encryption/postback shape drifts and a wrong-shaped submit burns lockout budget — live proof still pending (below) |
 | - [ ] **UNVERIFIED** — Form remainder: any hidden tokens beyond `hdnusername`/`hdnpassword` (`__VIEWSTATE`/`__EVENTVALIDATION`-style ASP.NET fields were assumed), form action/method, and the full POST body shape beyond the captured fields/postback above | **Still capture needed:** remaining hidden input names + action/method + full POST shape (names/shape only, values never recorded) | drift; guessing the remainder = failed attempts against unknown lockout |
@@ -559,8 +568,8 @@ newer order; the solver still declines every challenge until calibrated.
 | - [x] **CONFIRMED** — Post-login landing page = dashboard with widgets+menu | **Evidence (REAL-STRUCTURE-ANALYSIS-22DEC):** post-login landing is the dashboard with widgets+menu | 🔴 SILENT: failure page read as success (empty cache overwrite) or success read as drift |
 | - [ ] **UNVERIFIED** — Post-login redirect chain (3xx hops assumed, never auto-followed) and success-vs-failure signal distinction for the implemented login submit | **Still capture needed:** redirect chain shape + success/failure signals, from Kunal's live retest / a genuine manual login. Original evidence needed: Redirect chain shape | 🔴 SILENT: failure page read as success (empty cache overwrite) or success read as drift |
 | - [ ] **UNVERIFIED** — Failure wording: wrong-password vs wrong-captcha vs locked-out vs password-expired messages are distinguishable — `auth.rs` taxonomy (CaptchaRequired/CaptchaWrong/LockedOut/SessionExpired/InvalidCredentials/PasswordExpired) assumes each is separately recognisable; until captured, unknown rejections count as InvalidCredentials for budget | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: failure wording only from a genuine mistype or published policy — never by probing. Original evidence needed: Error text per failure kind — **never by probing**: only from a genuine user mistype or published policy | 🔴 SILENT: captcha-wrong treated as password-wrong (or reverse) ⇒ wrong next step, budget burn |
-| - [ ] **UNVERIFIED** — Lockout policy: attempts allowed, lock duration, unlock route — assumed unknown and never probed; gate assumes wrong captcha counts toward lockout | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: published lockout policy / college office answer — never probed. Original evidence needed: Published policy / college office answer | 🔴 SILENT: account lockout from retry behaviour designed on a guess |
-| - [ ] **UNVERIFIED** — Session lifetime: idle vs absolute expiry, concurrent-session behaviour (app login kicking portal session or vice versa), expiry signal (login bounce vs 401/403 vs error text) | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: timed session-lifetime observation + expiry response shape. Original evidence needed: Timed observation over days + expiry response shape | 🔴 SILENT: sync design + re-login cadence wrong; student kicked out of portal by app |
+| - [ ] **UNVERIFIED** — Lockout policy **and wording**: attempts allowed, lock duration, unlock route — assumed unknown and never probed; gate assumes wrong captcha counts toward lockout. The 23 Dec 2026, 18:58 IST bare-ID rejection (identifier box above) is **not** lockout evidence and verified no lockout wording | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: published lockout policy / college office answer — never probed. Original evidence needed: Published policy / college office answer | 🔴 SILENT: account lockout from retry behaviour designed on a guess |
+| - [ ] **UNVERIFIED** — Session lifetime: idle vs absolute expiry, concurrent-session behaviour **and wording** (app login kicking portal session or vice versa), expiry signal (login bounce vs 401/403 vs error text). The 23 Dec 2026, 18:58 IST identifier finding verified none of this | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: timed session-lifetime observation + expiry response shape. Original evidence needed: Timed observation over days + expiry response shape | 🔴 SILENT: sync design + re-login cadence wrong; student kicked out of portal by app |
 | - [x] **CONFIRMED** — No OTP/2FA step exists (docs design OTP handling only "if capture finds one") | **Evidence (REAL-STRUCTURE-ANALYSIS-22DEC):** Observed login sequence is username+password+text captcha to dashboard — no OTP step. Original evidence needed: Full login sequence | drift (login flow missing a step) |
 | - [ ] **UNVERIFIED** — Transport caps fit reality: page ≤16 MiB (raised from 4 MiB 23 Dec after the dashboard exceeded it), download ≤16 MiB, captcha ≤512 KiB (captcha now known to arrive as an `imgCaptcha` data URI; its size is not recorded), ≤128 headers | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: largest real page/download/captcha sizes. Original evidence needed: Largest real page/download sizes | drift (oversized page rejected as layout error) |
 | - [ ] **UNVERIFIED** — Logout endpoint/shape and whether logout invalidates the server session | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: logout control shape + session invalidation effect. Original evidence needed: Logout control + effect on cookie validity | 🔴 SILENT: "signed out" app still holding a live session |
@@ -613,8 +622,11 @@ labels/structure only, redacted before entering the repo.
    RSA-2048 `nonce|value` into `hdnusername`/`hdnpassword` with
    `txt_password` empty, `GetLoginCaptcha` refresh — no nonce/key values
    recorded; the 23 Dec 2026 pre-captcha `LayoutChanged` failure sent no
-   password and consumed no budget). Still to capture/observe: identifier
-   type behind the verified "User Name" label; hidden inputs beyond
+   password and consumed no budget; identifier type settled 23 Dec 2026,
+   18:58 IST — email-form username browser-proven, bare numeric ID
+   rejected, app normalises bare ID to college email, password unchanged,
+   no login-path regression since `9baa8802`; stop after a rejected
+   attempt, never probe variants). Still to capture/observe: hidden inputs beyond
    `hdnusername`/`hdnpassword` + action/method + full POST shape; captcha
    frequency (fresh/expiry/Remember Me) and refresh invalidation;
    labelled 4-char samples with consent for solver calibration; cookie

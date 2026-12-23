@@ -8,6 +8,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
+import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.NoRouteToHostException
@@ -90,10 +91,14 @@ internal class InvalidHttpStatusException : IOException("invalid HTTP status")
 
 /** What one hop had seen when it failed: the status once headers arrived, and the
  * body bytes read so far. Written by the IO thread / engine callbacks, read by
- * whichever thread settles the failure (including the whole-hop timeout). */
+ * whichever thread settles the failure (including the whole-hop timeout).
+ * [requestMayHaveBeenSent] flips only once [AndroidHttp]'s explicit connect phase
+ * has succeeded and request bytes are about to go out; while it is still false a
+ * socket failure provably happened before sending (see [urlConnectionFailure]). */
 internal class HopProgress {
     @Volatile var status: Int? = null
     @Volatile var bytesRead: Long = 0
+    @Volatile var requestMayHaveBeenSent: Boolean = false
 }
 
 /**
@@ -137,10 +142,20 @@ internal fun transportReason(kind: String, stack: String, e: Throwable, progress
 /**
  * [AndroidHttp]'s failure classification, as a [transportReason] slug. Mirrors
  * reqwest's `is_timeout` / `is_connect`; oversize and a garbage status stay distinct
- * instead of collapsing into the generic bucket. A SocketException (a pooled
- * connection dropped while backgrounded: "connection abort", "reset") is a connect
- * failure so Rust retries it once unless the request is non-idempotent — the slug's
- * bytes/status still show when it actually dropped mid-body.
+ * instead of collapsing into the generic bucket.
+ *
+ * [TransportError.Connect] is Rust's never-sent: no request bytes left the device,
+ * so a login POST may be retried without consuming an attempt. Only failures
+ * provably before sending earn it. DNS ([UnknownHostException]) and TLS
+ * ([SSLException]) failures, and the connect-phase refusals [ConnectException] /
+ * [NoRouteToHostException], cannot happen once bytes are on the wire. A generic
+ * [SocketException] ("connection abort", "reset") proves nothing by itself — the
+ * same exception fires while connecting, while writing the POST body, while
+ * awaiting the response on a dropped pooled connection, and mid-body — so it is
+ * Connect only while [HopProgress.requestMayHaveBeenSent] is still false (the
+ * explicit connect phase in `blocking` had not completed). Once sending may have
+ * started it is [TransportError.Other] (sent-unknown): the ERP may have counted
+ * the attempt, and Rust must not treat it as a free retry.
  */
 internal fun urlConnectionFailure(e: IOException, progress: HopProgress): TransportError = when (e) {
     is ResponseTooLargeException ->
@@ -148,16 +163,22 @@ internal fun urlConnectionFailure(e: IOException, progress: HopProgress): Transp
     is InvalidHttpStatusException ->
         TransportError.Other(transportReason("invalid_status", "urlconnection", e, progress.copyStatus(null)))
     is InterruptedIOException -> TransportError.Timeout(transportReason("timeout", "urlconnection", e, progress))
-    is SocketException, is UnknownHostException, is NoRouteToHostException, is SSLException ->
+    is ConnectException, is NoRouteToHostException, is UnknownHostException, is SSLException ->
         TransportError.Connect(transportReason("connect", "urlconnection", e, progress))
+    is SocketException ->
+        if (progress.requestMayHaveBeenSent) {
+            TransportError.Other(transportReason("io", "urlconnection", e, progress))
+        } else {
+            TransportError.Connect(transportReason("connect", "urlconnection", e, progress))
+        }
     else -> TransportError.Other(transportReason("io", "urlconnection", e, progress))
 }
 
 private fun HopProgress.copyBytes(bytes: Long): HopProgress =
-    HopProgress().also { it.status = status; it.bytesRead = bytes }
+    HopProgress().also { it.status = status; it.bytesRead = bytes; it.requestMayHaveBeenSent = requestMayHaveBeenSent }
 
 private fun HopProgress.copyStatus(newStatus: Int?): HopProgress =
-    HopProgress().also { it.status = newStatus; it.bytesRead = bytesRead }
+    HopProgress().also { it.status = newStatus; it.bytesRead = bytesRead; it.requestMayHaveBeenSent = requestMayHaveBeenSent }
 
 /**
  * An in-memory body read under the cap: [bytes] is the whole body, or — when the cap
@@ -357,12 +378,21 @@ class AndroidHttp(
         if (request.headers.none { it.name.equals("user-agent", ignoreCase = true) }) {
             conn.setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
         }
-        request.body.takeUnless { request.method == "GET" || request.method == "HEAD" }?.let { body ->
-            if (!isActive()) throw InterruptedIOException("cancelled")
+        val body = request.body.takeUnless { request.method == "GET" || request.method == "HEAD" }
+        if (body != null) {
             conn.doOutput = true
             conn.setFixedLengthStreamingMode(body.size)
-            conn.outputStream.use { it.write(body) }
         }
+        if (!isActive()) throw InterruptedIOException("cancelled")
+        // Explicit connect phase (TCP + TLS handshake, or a pooled connection
+        // handed back): no request bytes go out here, so a socket failure up to
+        // this line is provably never-sent. Without it the platform merges
+        // connect and send into the output-stream / response-code calls below
+        // and a reset after the POST was written is indistinguishable from one
+        // while connecting. Everything after this line may have sent.
+        conn.connect()
+        progress.requestMayHaveBeenSent = true
+        body?.let { bytes -> conn.outputStream.use { out -> out.write(bytes) } }
         val code = conn.responseCode
         if (!isValidHttpStatus(code)) throw InvalidHttpStatusException()
         progress.status = code

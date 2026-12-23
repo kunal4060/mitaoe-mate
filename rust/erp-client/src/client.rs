@@ -46,8 +46,8 @@ use crate::improvement_exam::{
     validate_and_build,
 };
 use crate::login::{
-    CaptchaImageSource, LoginForm, LoginOutcome, classify_login_response, discover_login_form,
-    page_has_login_form, parse_captcha_refresh_response,
+    CaptchaImageSource, LoginForm, LoginOutcome, LoginRejectionDiagnostic, classify_login_response,
+    discover_login_form, page_has_login_form, parse_captcha_refresh_response,
 };
 use crate::menu::{MenuMap, TabNavigation, discover_row_href, discover_tab_navigation};
 use crate::od_apply::{
@@ -77,6 +77,21 @@ const LOGIN_TIMEOUTS: HopTimeouts = HopTimeouts {
     connect: LOGIN_CONNECT_TIMEOUT,
     whole: LOGIN_HOP_TIMEOUT,
 };
+
+/// How long a fetched login challenge stays submittable. The
+/// captcha (and the form's session-scoped hidden fields) are
+/// issued for one sitting; a student who fetches the challenge
+/// and submits minutes later — app backgrounded, captcha read
+/// slowly — would otherwise burn a gated credential attempt on
+/// a challenge the ERP may already have rotated or dropped.
+/// Past this age [`ErpClient::submit_login`] refuses before the
+/// gate, sends nothing, and tells the student to fetch a fresh
+/// challenge; it never silently re-fetches and resubmits the
+/// typed answer against a captcha they never saw. A successful
+/// captcha refresh re-stamps the challenge (the ERP just issued
+/// that captcha); a refresh that provably never sent keeps the
+/// original stamp, so the age keeps running.
+pub const LOGIN_CHALLENGE_TTL_SECS: u64 = 5 * 60;
 
 /// Wall-clock completion time of an attempt that started at
 /// `start_unix`, read from the caller's `clock` (this crate is
@@ -286,6 +301,24 @@ impl fmt::Debug for LoginCredentials<'_> {
 struct PendingChallenge {
     form: LoginForm,
     page_url: String,
+    /// Caller's `now_unix` when this challenge was fetched (or
+    /// its captcha last successfully refreshed). The crate is
+    /// clock-free, so the stamp is the fetch call's reading —
+    /// conservative by however long the fetch itself took.
+    /// Compared against the submit call's `now_unix` for the
+    /// [`LOGIN_CHALLENGE_TTL_SECS`] stale check.
+    fetched_at_unix: u64,
+}
+
+impl PendingChallenge {
+    /// True when the challenge is older than the TTL at
+    /// `now_unix`. Exactly TTL old is still submittable ("older
+    /// than 5 minutes" refuses); a clock that moved backwards
+    /// (`now_unix` before the stamp) reads as age zero, never
+    /// as a stale challenge.
+    fn is_stale(&self, now_unix: u64) -> bool {
+        now_unix.saturating_sub(self.fetched_at_unix) > LOGIN_CHALLENGE_TTL_SECS
+    }
 }
 
 /// How a captcha-refresh failure relates to the wire. A refresh
@@ -420,6 +453,11 @@ pub struct ErpClient<T: Transport> {
     landing_url: Option<String>,
     pending: Option<PendingChallenge>,
     next_challenge_id: u64,
+    /// Sanitised diagnostic of the last rejected/drift login
+    /// outcome, for the host to log (`diagnostic.slug()`).
+    /// Category + marker/menu counts only; cleared on success
+    /// and local sign-out.
+    last_login_rejection: Option<LoginRejectionDiagnostic>,
     /// The one Improvement Exam Registration form this session
     /// fetched, plus its prepared confirmation when present.
     /// Re-fetching replaces it and invalidates any token;
@@ -457,6 +495,10 @@ impl<T: Transport> fmt::Debug for ErpClient<T> {
             .field("jar", &self.jar)
             .field("menu_labels", &self.menu.len())
             .field("challenge_pending", &self.pending.is_some())
+            .field(
+                "last_login_rejection",
+                &self.last_login_rejection.map(|d| d.slug()),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -475,6 +517,7 @@ impl<T: Transport> ErpClient<T> {
             landing_url: None,
             pending: None,
             next_challenge_id: 1,
+            last_login_rejection: None,
             pending_improvement: None,
             next_improvement_id: 1,
             od_gate: OdSubmitGate::new(),
@@ -518,6 +561,7 @@ impl<T: Transport> ErpClient<T> {
             landing_url: None,
             pending: None,
             next_challenge_id: 1,
+            last_login_rejection: None,
             pending_improvement: None,
             next_improvement_id: 1,
             od_gate: OdSubmitGate::new(),
@@ -581,6 +625,19 @@ impl<T: Transport> ErpClient<T> {
         &mut self.login_flow
     }
 
+    /// Sanitised diagnostic of the last rejected/drift login
+    /// attempt, for the host to log: `diagnostic.slug()` is
+    /// `login_reject=<category> markers=<n> menu=<n>` and
+    /// carries no ERP text, URL or credential material. This
+    /// crate has no log sink of its own (no `tracing`/`log`
+    /// dependency, printing is denied), so the slug is kept
+    /// here for the host's logger instead of being dropped.
+    /// `None` before any rejection, and cleared on a
+    /// successful sign-in and on local sign-out.
+    pub fn last_login_rejection_diagnostic(&self) -> Option<LoginRejectionDiagnostic> {
+        self.last_login_rejection
+    }
+
     /// Local sign-out: jar, menu, landing and pending challenge
     /// dropped. The attempt gate deliberately survives — sign-out
     /// must not become a budget-reset button (PHASE-F §3.2.6).
@@ -596,6 +653,7 @@ impl<T: Transport> ErpClient<T> {
         // tokens are session-scoped); the OD gate deliberately
         // survives, like the login gate's budget.
         self.pending_od = None;
+        self.last_login_rejection = None;
         self.state = SessionState::SignedOut;
         self.login_flow.reset_for_new_login();
     }
@@ -875,7 +933,12 @@ impl<T: Transport> ErpClient<T> {
             return Ok(ChallengeFetch::AlreadySignedIn);
         }
         let form = discover_login_form(&html, &page_url, &self.config.origin)?;
-        self.present_challenge(form, page_url, solver, now_unix, false)
+        let pending = PendingChallenge {
+            form,
+            page_url,
+            fetched_at_unix: now_unix,
+        };
+        self.present_challenge(pending, solver, now_unix, false)
             .await
             .map(ChallengeFetch::Challenge)
     }
@@ -890,22 +953,25 @@ impl<T: Transport> ErpClient<T> {
         self.fetch_login_challenge(&solver, now_unix).await
     }
 
-    /// Present `form` as the pending challenge, fetching its
+    /// Present `pending` as the pending challenge, fetching its
     /// URL captcha image first when it has one. `is_refresh`
     /// marks the captcha-refresh path: there, a failed image
     /// fetch restores the previous challenge only when the
     /// fetch provably never sent (see [`CaptchaRefreshFailure`]);
     /// a sent failure clears it and forces a fresh fetch. On a
     /// fresh fetch there is no previous challenge to restore.
+    /// A presented challenge is stamped `now_unix` (fresh fetch
+    /// and successful refresh alike — the ERP just issued that
+    /// captcha); a never-sent refresh restores the challenge
+    /// with its original stamp, so its TTL age keeps running.
     async fn present_challenge(
         &mut self,
-        form: LoginForm,
-        page_url: String,
+        mut pending: PendingChallenge,
         solver: &dyn CaptchaSolver,
         now_unix: u64,
         is_refresh: bool,
     ) -> Result<LoginChallenge, ClientError> {
-        let (captcha_image, captcha_content_type) = match &form.captcha_image {
+        let (captcha_image, captcha_content_type) = match &pending.form.captcha_image {
             // Inline captcha: bytes were decoded and validated
             // at discovery; presenting them fetches nothing.
             Some(CaptchaImageSource::Inline {
@@ -925,8 +991,9 @@ impl<T: Transport> ErpClient<T> {
                                     // Provably never sent: the old
                                     // captcha still matches the ERP,
                                     // so the challenge the student
-                                    // was answering stays pending.
-                                    self.pending = Some(PendingChallenge { form, page_url });
+                                    // was answering stays pending,
+                                    // original fetch stamp included.
+                                    self.pending = Some(pending);
                                 }
                                 error
                             }
@@ -998,13 +1065,14 @@ impl<T: Transport> ErpClient<T> {
         };
         let challenge = LoginChallenge {
             id,
-            has_captcha: form.captcha_field.is_some(),
-            has_remember_me: form.remember_field.is_some(),
+            has_captcha: pending.form.captcha_field.is_some(),
+            has_remember_me: pending.form.remember_field.is_some(),
             captcha_image,
             captcha_content_type,
             outcome,
         };
-        self.pending = Some(PendingChallenge { form, page_url });
+        pending.fetched_at_unix = now_unix;
+        self.pending = Some(pending);
         Ok(challenge)
     }
 
@@ -1037,7 +1105,9 @@ impl<T: Transport> ErpClient<T> {
     /// rather than letting the student burn a credential
     /// attempt answering a possibly stale captcha. Either way
     /// no credential budget is spent: the gate is never touched
-    /// on a refresh failure.
+    /// on a refresh failure. A successful refresh re-stamps
+    /// the challenge for [`LOGIN_CHALLENGE_TTL_SECS`]; a
+    /// never-sent one keeps the original stamp.
     pub async fn refresh_captcha_image(
         &mut self,
         solver: &dyn CaptchaSolver,
@@ -1056,7 +1126,7 @@ impl<T: Transport> ErpClient<T> {
                 )))
             }
             Some(CaptchaImageSource::Url(_)) => {
-                self.present_challenge(pending.form, pending.page_url, solver, now_unix, true)
+                self.present_challenge(pending, solver, now_unix, true)
                     .await
             }
             Some(CaptchaImageSource::Inline { .. }) => {
@@ -1067,14 +1137,8 @@ impl<T: Transport> ErpClient<T> {
                     Ok(image) => {
                         let mut pending = pending;
                         pending.form.captcha_image = Some(image);
-                        self.present_challenge(
-                            pending.form,
-                            pending.page_url,
-                            solver,
-                            now_unix,
-                            true,
-                        )
-                        .await
+                        self.present_challenge(pending, solver, now_unix, true)
+                            .await
                     }
                     Err(CaptchaRefreshFailure::NeverSent(error)) => {
                         // Provably never sent: the old image
@@ -1183,7 +1247,12 @@ impl<T: Transport> ErpClient<T> {
     /// Submit the one gated login attempt. `user_initiated` must
     /// be true (the student's tap); the gate refuses otherwise and
     /// nothing is sent. Exactly one POST per permit; the outcome
-    /// is recorded on the gate exactly once.
+    /// is recorded on the gate exactly once. A challenge older
+    /// than [`LOGIN_CHALLENGE_TTL_SECS`] at submit is refused
+    /// before the gate — nothing sent, no budget spent, the
+    /// stale challenge dropped — and the error tells the
+    /// student to fetch a fresh challenge; the typed answer is
+    /// never silently resubmitted against a new captcha.
     pub async fn submit_login(
         &mut self,
         credentials: &LoginCredentials<'_>,
@@ -1212,6 +1281,21 @@ impl<T: Transport> ErpClient<T> {
                 "no login challenge; fetch one before submitting".to_string(),
             ))
         })?;
+        // Stale-challenge TTL, checked before credentials, RSA
+        // and the gate: submitting a challenge fetched more
+        // than LOGIN_CHALLENGE_TTL_SECS ago would burn a gated
+        // attempt on a captcha/form the ERP may have rotated.
+        // The challenge is dropped (not restored), nothing is
+        // sent, no permit is consumed, and the error is the
+        // honest retry path — fetch a fresh challenge and
+        // answer the captcha actually shown. Never a silent
+        // re-fetch-and-resubmit of the typed answer.
+        if pending.is_stale(now_unix) {
+            return Err(ClientError::Erp(ErpError::InvalidArgument(
+                "login challenge expired; fetch a fresh login challenge before submitting"
+                    .to_string(),
+            )));
+        }
         let identifier = normalise_identifier(credentials.identifier);
         if identifier.is_empty() || credentials.password.is_empty() {
             self.pending = Some(pending);
@@ -1228,7 +1312,7 @@ impl<T: Transport> ErpClient<T> {
         // failure aborts pre-permit, sends nothing, consumes no
         // budget, and never falls back to a plaintext password.
         let encrypted =
-            match encrypt_login_credentials(&pending.form, identifier, credentials.password) {
+            match encrypt_login_credentials(&pending.form, &identifier, credentials.password) {
                 Ok(encrypted) => encrypted,
                 Err(error) => {
                     self.pending = Some(pending);
@@ -1251,7 +1335,7 @@ impl<T: Transport> ErpClient<T> {
             };
         self.send_login_post(
             pending,
-            identifier,
+            &identifier,
             credentials,
             encrypted,
             permit,
@@ -1450,9 +1534,13 @@ impl<T: Transport> ErpClient<T> {
                 self.menu = menu;
                 self.landing_url = Some(final_url);
                 self.state = SessionState::Active;
+                self.last_login_rejection = None;
                 Ok(())
             }
-            LoginOutcome::Rejected(error) => {
+            LoginOutcome::Rejected { error, diagnostic } => {
+                // Sanitised slug for the host's log; see
+                // `last_login_rejection_diagnostic`.
+                self.last_login_rejection = Some(diagnostic);
                 let retry_after = match &error {
                     ErpError::LockedOut { retry_after_secs } => *retry_after_secs,
                     _ => None,
@@ -1465,7 +1553,8 @@ impl<T: Transport> ErpClient<T> {
                 }
                 Err(ClientError::Erp(error))
             }
-            LoginOutcome::Drift => {
+            LoginOutcome::Drift { diagnostic } => {
+                self.last_login_rejection = Some(diagnostic);
                 self.login_flow
                     .record_failure(permit, FailureKind::Drift, None, now_unix);
                 Err(ClientError::Erp(ErpError::layout(
@@ -2519,5 +2608,243 @@ impl<T: Transport> ErpClient<T> {
             self.state = SessionState::Active;
         }
         Ok(outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::login::LoginRejectionCategory;
+
+    const NOW: u64 = 1_800_000_000;
+
+    #[test]
+    fn pending_challenge_stale_boundary() {
+        let form = discover_login_form(
+            r#"<form action="/login" method="post">
+                 <input name="u"><input type="password" name="p">
+               </form>"#,
+            "https://mitaoe.mastersofterp.in/login",
+            &Origin::erp(),
+        )
+        .expect("form");
+        let pending = PendingChallenge {
+            form,
+            page_url: "https://mitaoe.mastersofterp.in/login".to_string(),
+            fetched_at_unix: NOW,
+        };
+        assert!(!pending.is_stale(NOW));
+        // Exactly TTL old is still submittable; older refuses.
+        assert!(!pending.is_stale(NOW + LOGIN_CHALLENGE_TTL_SECS));
+        assert!(pending.is_stale(NOW + LOGIN_CHALLENGE_TTL_SECS + 1));
+        // A clock that moved backwards is age zero, not stale.
+        assert!(!pending.is_stale(NOW - 1));
+    }
+
+    #[cfg(feature = "test-util")]
+    mod challenge_ttl {
+        use std::sync::Arc;
+
+        use erp_proto::http::Method;
+
+        use super::*;
+        use crate::mock::ScriptedTransport;
+        use crate::transport::TransportError;
+
+        const LOGIN_PAGE: &str = r#"<!DOCTYPE html><html><body>
+        <form action="/authenticate" method="post">
+          <input type="hidden" name="_token" value="mock-token">
+          <input type="text" name="txtUserId">
+          <input type="password" name="txtPassword">
+          <img src="/captcha.png" alt="Captcha">
+          <input type="text" name="txtCaptcha">
+          <input type="submit" name="btnLogin" value="Login">
+        </form>
+        </body></html>"#;
+
+        /// Bounce-back rejection page: the three captured login
+        /// markers, no menu labels.
+        const REJECTED_PAGE: &str = r#"<!DOCTYPE html><html><body>
+        <p>Invalid username or password</p>
+        <form action="/authenticate" method="post">
+          <input type="text" name="txt_username">
+          <input type="password" name="txt_password">
+          <input type="text" name="txtcaptcha">
+          <a href="javascript:__doPostBack('btnLogin','')">Sign In</a>
+        </form>
+        </body></html>"#;
+
+        type Client = ErpClient<Arc<ScriptedTransport>>;
+
+        fn setup() -> (Arc<ScriptedTransport>, Client) {
+            let transport = Arc::new(ScriptedTransport::new());
+            let client = ErpClient::new(Arc::clone(&transport), ErpClientConfig::default());
+            (transport, client)
+        }
+
+        fn script_challenge(transport: &ScriptedTransport) {
+            transport.push_html(LOGIN_PAGE);
+            transport.push_response(
+                200,
+                vec![("Content-Type".to_string(), "image/png".to_string())],
+                Vec::new(),
+                b"\x89PNG-mock-captcha".to_vec(),
+            );
+        }
+
+        fn credentials() -> LoginCredentials<'static> {
+            LoginCredentials {
+                identifier: "MOCK0000001",
+                password: "mock-password",
+                captcha_answer: "Ab3dE",
+                remember_me: false,
+            }
+        }
+
+        async fn fetch(client: &mut Client, now_unix: u64) {
+            let fetch = client
+                .fetch_login_challenge_default_solver(now_unix)
+                .await
+                .expect("challenge fetch");
+            assert!(matches!(fetch, ChallengeFetch::Challenge(_)));
+        }
+
+        #[tokio::test]
+        async fn stale_challenge_submit_refuses_before_gate_and_sends_nothing() {
+            let (transport, mut client) = setup();
+            script_challenge(&transport);
+            fetch(&mut client, NOW).await;
+
+            let error = client
+                .submit_login(&credentials(), true, NOW + LOGIN_CHALLENGE_TTL_SECS + 1)
+                .await
+                .expect_err("stale challenge must refuse");
+            assert!(
+                matches!(
+                    &error,
+                    ClientError::Erp(ErpError::InvalidArgument(message))
+                        if message.contains("fetch a fresh login challenge")
+                ),
+                "{error:?}"
+            );
+            // Nothing was sent and no credential budget spent:
+            // the refusal is pre-gate, not a counted attempt.
+            assert_eq!(transport.count_method(Method::Post), 0);
+            assert_eq!(
+                client.login_flow().gate().consecutive_credential_failures(),
+                0
+            );
+            assert_eq!(client.last_login_rejection_diagnostic(), None);
+            // The stale challenge is dropped, not restored: a
+            // second submit cannot resurrect it, it must fetch.
+            let error = client
+                .submit_login(&credentials(), true, NOW + LOGIN_CHALLENGE_TTL_SECS + 2)
+                .await
+                .expect_err("stale challenge stays dropped");
+            assert!(
+                matches!(
+                    &error,
+                    ClientError::Erp(ErpError::InvalidArgument(message))
+                        if message.contains("no login challenge")
+                ),
+                "{error:?}"
+            );
+            assert_eq!(transport.count_method(Method::Post), 0);
+            assert_eq!(transport.remaining(), 0);
+        }
+
+        #[tokio::test]
+        async fn challenge_at_exactly_ttl_submits_and_diagnostic_is_kept() {
+            let (transport, mut client) = setup();
+            script_challenge(&transport);
+            transport.push_html(REJECTED_PAGE);
+            fetch(&mut client, NOW).await;
+
+            let error = client
+                .submit_login(&credentials(), true, NOW + LOGIN_CHALLENGE_TTL_SECS)
+                .await
+                .expect_err("ERP rejects the credentials");
+            assert!(matches!(
+                error,
+                ClientError::Erp(ErpError::InvalidCredentials)
+            ));
+            assert_eq!(transport.count_method(Method::Post), 1);
+            // The sanitised diagnostic slug is kept for the
+            // host to log: category + marker/menu counts, no
+            // ERP text or credentials.
+            let diagnostic = client
+                .last_login_rejection_diagnostic()
+                .expect("diagnostic kept");
+            assert_eq!(diagnostic.category, LoginRejectionCategory::Invalid);
+            assert_eq!(diagnostic.slug(), "login_reject=invalid markers=3 menu=0");
+            assert_eq!(transport.remaining(), 0);
+        }
+
+        #[tokio::test]
+        async fn successful_captcha_refresh_restamps_challenge() {
+            let (transport, mut client) = setup();
+            script_challenge(&transport);
+            fetch(&mut client, NOW).await;
+            // Refresh near the TTL edge: the ERP issues a new
+            // captcha, so the challenge age restarts there.
+            transport.push_response(
+                200,
+                vec![("Content-Type".to_string(), "image/png".to_string())],
+                Vec::new(),
+                b"\x89PNG-mock-captcha-2".to_vec(),
+            );
+            let solver = TemplateCaptchaSolver::uncalibrated();
+            client
+                .refresh_captcha_image(&solver, NOW + LOGIN_CHALLENGE_TTL_SECS - 10)
+                .await
+                .expect("refresh");
+            // TTL after the refresh (well past TTL after the
+            // original fetch): still submittable, one POST.
+            transport.push_html(REJECTED_PAGE);
+            let error = client
+                .submit_login(
+                    &credentials(),
+                    true,
+                    NOW + 2 * LOGIN_CHALLENGE_TTL_SECS - 10,
+                )
+                .await
+                .expect_err("ERP rejects the credentials");
+            assert!(matches!(
+                error,
+                ClientError::Erp(ErpError::InvalidCredentials)
+            ));
+            assert_eq!(transport.count_method(Method::Post), 1);
+            assert_eq!(transport.remaining(), 0);
+        }
+
+        #[tokio::test]
+        async fn never_sent_refresh_keeps_original_stamp() {
+            let (transport, mut client) = setup();
+            script_challenge(&transport);
+            fetch(&mut client, NOW).await;
+            // Refresh provably never sent: the old challenge is
+            // restored with its original fetch stamp, so the
+            // TTL age keeps running from the fetch.
+            transport.push_error(TransportError::never_sent("mock connect failure"));
+            let solver = TemplateCaptchaSolver::uncalibrated();
+            client
+                .refresh_captcha_image(&solver, NOW + LOGIN_CHALLENGE_TTL_SECS - 10)
+                .await
+                .expect_err("refresh never sent");
+            let error = client
+                .submit_login(&credentials(), true, NOW + LOGIN_CHALLENGE_TTL_SECS + 1)
+                .await
+                .expect_err("original stamp makes it stale");
+            assert!(
+                matches!(
+                    &error,
+                    ClientError::Erp(ErpError::InvalidArgument(message))
+                        if message.contains("fetch a fresh login challenge")
+                ),
+                "{error:?}"
+            );
+            assert_eq!(transport.count_method(Method::Post), 0);
+            assert_eq!(transport.remaining(), 0);
+        }
     }
 }

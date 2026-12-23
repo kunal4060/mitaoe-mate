@@ -76,7 +76,7 @@ internal fun loginStrings(language: AppLanguage): LoginStrings = when (language)
 }
 
 private val EnglishLoginStrings = LoginStrings(
-    erpUsername = "ERP username",
+    erpUsername = "Student ID or college email",
     erpPassword = "ERP password",
     signingInAs = "Signing in as %1\$s",
     rememberMe = "Remember me on this phone",
@@ -123,7 +123,7 @@ private val EnglishLoginStrings = LoginStrings(
 )
 
 private val HindiLoginStrings = LoginStrings(
-    erpUsername = "ERP यूज़रनेम",
+    erpUsername = "स्टूडेंट ID या कॉलेज ईमेल",
     erpPassword = "ERP पासवर्ड",
     signingInAs = "%1\$s के रूप में साइन इन हो रहा है",
     rememberMe = "इस फ़ोन पर मुझे याद रखें",
@@ -170,7 +170,7 @@ private val HindiLoginStrings = LoginStrings(
 )
 
 private val MarathiLoginStrings = LoginStrings(
-    erpUsername = "ERP युजरनेम",
+    erpUsername = "विद्यार्थी ID किंवा कॉलेज ईमेल",
     erpPassword = "ERP पासवर्ड",
     signingInAs = "%1\$s म्हणून साइन इन होत आहे",
     rememberMe = "या फोनवर मला लक्षात ठेवा",

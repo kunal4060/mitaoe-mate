@@ -494,6 +494,14 @@ impl Core {
                 Ok(SignIn::Done)
             }
             Err(error) => {
+                // Sanitised rejection diagnostic (category + marker/menu
+                // counts only, no ERP text or credential material): the
+                // evidence that separates a bounce-back login page from
+                // rejection wording on a signed-in page. Safe to log
+                // verbatim; this is its only host emit site.
+                if let Some(diagnostic) = erp.last_login_rejection_diagnostic() {
+                    warn!(diagnostic = %diagnostic.slug(), "ERP sign-in rejected");
+                }
                 if matches!(
                     error,
                     ClientError::Erp(erp_proto::error::ErpError::InvalidCredentials)

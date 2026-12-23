@@ -5,9 +5,13 @@ import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -372,6 +376,32 @@ class AndroidHttpTest {
             "kind=connect stack=urlconnection exc=ConnectException bytes=0 status=-",
             (connect as TransportError.Connect).reason,
         )
+        // A generic SocketException is never-sent only while the connect
+        // phase had not completed: the same "reset" after the POST went out
+        // (or mid-body, status already seen) is sent-unknown, never a free
+        // retry. DNS/TLS and the connect-phase refusals stay never-sent.
+        val connectPhaseReset = urlConnectionFailure(SocketException("reset secret"), HopProgress())
+        assertTrue(connectPhaseReset is TransportError.Connect)
+        assertEquals(
+            "kind=connect stack=urlconnection exc=SocketException bytes=0 status=-",
+            (connectPhaseReset as TransportError.Connect).reason,
+        )
+        val sent = HopProgress().also { it.requestMayHaveBeenSent = true }
+        val postSendReset = urlConnectionFailure(SocketException("reset secret"), sent)
+        assertTrue(postSendReset is TransportError.Other)
+        assertEquals(
+            "kind=io stack=urlconnection exc=SocketException bytes=0 status=-",
+            (postSendReset as TransportError.Other).reason,
+        )
+        val midBodyReset = urlConnectionFailure(
+            SocketException("reset secret"),
+            HopProgress().also { it.status = 200; it.bytesRead = 4096; it.requestMayHaveBeenSent = true },
+        )
+        assertTrue(midBodyReset is TransportError.Other)
+        assertTrue(urlConnectionFailure(UnknownHostException("dns secret"), sent) is TransportError.Connect)
+        assertTrue(urlConnectionFailure(SSLException("tls secret"), sent) is TransportError.Connect)
+        assertTrue(urlConnectionFailure(NoRouteToHostException("route secret"), sent) is TransportError.Connect)
+        assertTrue(urlConnectionFailure(ConnectException("refused secret"), sent) is TransportError.Connect)
         val io = urlConnectionFailure(IOException("dropped secret"), progress)
         assertTrue(io is TransportError.Other)
         assertEquals(
@@ -397,6 +427,69 @@ class AndroidHttpTest {
             "kind=other stack=httpengine exc=BadClass bytes=- status=- code=-105",
             transportReason("other", "httpengine", "Bad Class/../secret", null, 99999, -105),
         )
+    }
+
+    @Test
+    fun `socket reset after the POST was written is sent-unknown, not never-sent`() {
+        // The server reads the whole POST, then resets without answering:
+        // the ERP may have counted the attempt, so this must surface as
+        // Other (sent-unknown), never Connect (never-sent / free retry).
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            server.soTimeout = 5_000
+            val workerError = AtomicReference<Throwable?>(null)
+            val received = AtomicReference<String?>(null)
+            val worker = thread(isDaemon = true) {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5_000
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                        var contentLength = 0
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                contentLength = line.substringAfter(':').trim().toInt()
+                            }
+                        }
+                        val body = CharArray(contentLength)
+                        var read = 0
+                        while (read < contentLength) {
+                            val n = reader.read(body, read, contentLength - read)
+                            if (n < 0) break
+                            read += n
+                        }
+                        received.set(String(body, 0, read))
+                        // RST, not a clean FIN: the client sees a reset while
+                        // awaiting the response to a request fully sent.
+                        socket.setSoLinger(true, 0)
+                    }
+                } catch (e: Throwable) {
+                    workerError.set(e)
+                }
+            }
+            val client = AndroidHttp(inspectProxy = null, inspectCas = emptyList())
+            assertFailsWith<TransportError.Other> {
+                runBlocking {
+                    withTimeout(10_000) {
+                        client.send(
+                            HttpRequest(
+                                "POST",
+                                "http://127.0.0.1:${server.localPort}/erp/login",
+                                emptyList(),
+                                "user=x".encodeToByteArray(),
+                                5_000u,
+                                5_000u,
+                                null,
+                            ),
+                        )
+                    }
+                }
+            }
+            worker.join(5_000)
+            assertFalse(worker.isAlive, "reset worker did not finish")
+            assertNull(workerError.get(), "reset worker failed: ${workerError.get()}")
+            assertEquals("user=x", received.get(), "server must have received the full POST body")
+        }
     }
 
     @Test

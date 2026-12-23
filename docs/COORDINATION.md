@@ -419,8 +419,15 @@ unproven (blocker 5), P0-2/4/5/6 open as above.
     Gate: token isolation, erp-proto lockfile + deny coverage (docs/CI.md).
   - [ ] **P0-4 No auth failure taxonomy.** Captcha/lockout/expired/
     wrong-format collapse into "retry" that replays the same credentials;
-    no attempt budget/cooldown; username format (email vs numeric ID)
-    unguarded, Rust upper-cases it. Gate: distinct states + copy,
+    no attempt budget/cooldown. Username format settled 23 Dec 2026,
+    18:58 IST: bare numeric ID is rejected by the ERP, email-form
+    username is browser-proven working, and the app now normalises a
+    bare numeric ID to the college-email form (password unchanged; no
+    login-path regression since `9baa8802`, diff-checked) — see
+    `docs/ERP-MECHANICS.md` §1.16. Concurrent-session/lockout wording
+    is still unverified, so no UI/taxonomy copy may label a rejection
+    as either; stop after a rejected attempt, never probe variants
+    (unknown lockout budget). Gate: distinct states + copy,
     non-replay exits, attempt budget before any real login.
   - [ ] **P0-5 Choose-semester dead-end + semester identity.** Empty list
     = infinite spinner or banner + disabled Continue with no escape;
@@ -646,7 +653,10 @@ status, this section wins and the older entry is history.
      bar ≥95% exact-match / ≥99% submitted accuracy;
      `AUTO_CAPTCHA_CALIBRATED = false`, manual fallback permanent;
      ToS/Play reading (F22) before auto-fill ships.
-  10. Session lifetime / lockout / identifier (PRN vs roll)
+  10. Session lifetime / lockout (incl. concurrent-session and lockout
+      wording — still unverified after the 23 Dec 2026, 18:58 IST
+      identifier finding, ERP-MECHANICS §1.16; identifier itself is
+      settled: email-form, bare ID rejected/normalised)
       measurement; assignment detail beyond dashboard count (E17);
       verified non-payment hostel-fees read source (E8);
       Result/Marks shapes once the ERP posts them (E6).

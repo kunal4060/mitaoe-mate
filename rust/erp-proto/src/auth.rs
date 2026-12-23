@@ -25,6 +25,8 @@
 //! - Gate state is `Serialize`/`Deserialize` so the host persists it
 //!   across process death; a restart must not reset the budget.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::ErpError;
@@ -39,9 +41,21 @@ pub const AUTOMATIC_CREDENTIAL_REPLAY: bool = false;
 /// Longest lockout wait the gate will treat as a known duration.
 /// A longer printed/persisted wait (unit mix-up, corrupt capture or
 /// cache file) becomes unknown-duration instead: still blocked, but
-/// with the student-confirms-unlocked exit rather than a lock with
+/// bounded by [`UNKNOWN_LOCKOUT_CAP_SECS`] rather than a lock with
 /// no way out.
 const MAX_KNOWN_LOCKOUT_SECS: u64 = 31 * 24 * 60 * 60;
+
+/// Longest an unknown-duration lockout blocks login: 30 minutes,
+/// the same ceiling as the auth cooldown ([`Backoff::AUTH`]). The
+/// ERP printing no wait must not trap the student forever — the
+/// student-confirms-unlocked exit
+/// ([`AttemptGate::clear_lockout_after_user_confirms`]) has no
+/// caller in the app, so without this cap a recognised lockout
+/// with no printed duration blocked every later attempt
+/// indefinitely. When the cap elapses exactly one user-initiated
+/// attempt is allowed; if the ERP still reports a lockout, that
+/// outcome re-locks the gate for another bounded wait.
+pub const UNKNOWN_LOCKOUT_CAP_SECS: u64 = 30 * 60;
 
 /// What kind of failure happened, at the granularity the UI and the
 /// attempt gate need. The seven RED-TEAM-2 P0-4 kinds come first;
@@ -223,9 +237,12 @@ impl Backoff {
 }
 
 /// Lockout state as the gate knows it. `UnknownDuration` is the honest
-/// state when the ERP prints no wait: login stays blocked until the
-/// student confirms the account is unlocked
-/// ([`AttemptGate::clear_lockout_after_user_confirms`]).
+/// state when the ERP prints no wait: login stays blocked for at most
+/// [`UNKNOWN_LOCKOUT_CAP_SECS`] (see
+/// [`AttemptGate::unknown_lock_retry_unix`]), or until the student
+/// confirms the account is unlocked
+/// ([`AttemptGate::clear_lockout_after_user_confirms`]), whichever
+/// comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LockState {
     NotLocked,
@@ -244,8 +261,12 @@ pub enum GateRefusal {
     UserActionRequired,
     /// Credential-failure cooldown is running until this time.
     CoolingDown { until_unix: u64 },
-    /// Account locked out; `until_unix` is `None` when the ERP gave no
-    /// duration.
+    /// Account locked out until `until_unix`: the ERP-printed wait
+    /// when it gave one, otherwise the bounded unknown-duration cap
+    /// deadline ([`UNKNOWN_LOCKOUT_CAP_SECS`]). `None` is retained
+    /// for compatibility but the gate no longer refuses with it —
+    /// an unknown-duration lock always carries its cap deadline, so
+    /// the UI can always show a wait.
     LockedOut { until_unix: Option<u64> },
 }
 
@@ -281,6 +302,14 @@ pub struct AttemptGate {
     consecutive_credential_failures: u32,
     cooldown_until_unix: u64,
     lock: LockState,
+    /// Cap deadline for an unknown-duration lock: the time one
+    /// attempt becomes allowed again. 0 when there is no such lock,
+    /// or when a gate persisted before this field existed is
+    /// restored — [`AttemptGate::begin`] stamps the deadline on
+    /// the first user-initiated attempt against such a legacy lock,
+    /// so even an already-trapped student gets a bounded wait.
+    #[serde(default)]
+    unknown_lock_retry_unix: u64,
     in_flight: bool,
     /// Instance identity binding permits to this gate; not persisted, so a
     /// permit issued before a restart can never record on the restored gate.
@@ -305,6 +334,7 @@ impl AttemptGate {
             consecutive_credential_failures: 0,
             cooldown_until_unix: 0,
             lock: LockState::NotLocked,
+            unknown_lock_retry_unix: 0,
             in_flight: false,
             gate_id: next_gate_id(),
             in_flight_seq: 0,
@@ -324,25 +354,57 @@ impl AttemptGate {
         self.lock
     }
 
+    /// When one attempt becomes allowed again despite an
+    /// unknown-duration lock, if that deadline is known. `None`
+    /// when not unknown-locked, or for a legacy persisted lock
+    /// whose cap deadline [`AttemptGate::begin`] has not stamped
+    /// yet.
+    pub fn unknown_lock_retry_unix(&self) -> Option<u64> {
+        if self.lock == LockState::UnknownDuration && self.unknown_lock_retry_unix != 0 {
+            Some(self.unknown_lock_retry_unix)
+        } else {
+            None
+        }
+    }
+
     pub fn attempt_in_flight(&self) -> bool {
         self.in_flight
     }
 
     /// Bounds state that could only come from a corrupt/tampered
     /// persisted gate: `record_failure` never writes a cooldown
-    /// longer than [`Backoff::AUTH`]'s cap or a known lockout longer
-    /// than [`MAX_KNOWN_LOCKOUT_SECS`], so anything beyond those
-    /// horizons from `now_unix` is not a state this gate produced.
-    /// Without this, a persisted `cooldown_until_unix = u64::MAX`
-    /// (or a lock until then) blocks login permanently with no exit
-    /// — `clear_lockout_after_user_confirms` only exits
-    /// unknown-duration locks. Clamping keeps the block (a full cap
-    /// of cooldown; an unknown-duration lock) and restores the exit.
+    /// longer than [`Backoff::AUTH`]'s cap, a known lockout longer
+    /// than [`MAX_KNOWN_LOCKOUT_SECS`], or an unknown-duration cap
+    /// deadline beyond [`UNKNOWN_LOCKOUT_CAP_SECS`], so anything
+    /// beyond those horizons from `now_unix` is not a state this
+    /// gate produced. Without this, a persisted
+    /// `cooldown_until_unix = u64::MAX` (or a lock until then)
+    /// blocks login permanently with no exit. Clamping keeps the
+    /// block (a full cap of cooldown; an unknown-duration lock
+    /// bounded by its cap) and restores the exit.
+    ///
+    /// Deliberately does not stamp a missing cap deadline (legacy
+    /// persisted lock, or an absurd known lock just converted):
+    /// this also runs on restart recovery, and stamping here would
+    /// let repeated restarts push the deadline out. `begin`
+    /// stamps it on the first user-initiated attempt instead, and
+    /// the host persists the gate after that attempt.
     fn sanitize_absurd_state(&mut self, now_unix: u64) {
         if let LockState::Until { until_unix } = self.lock
             && until_unix > now_unix.saturating_add(MAX_KNOWN_LOCKOUT_SECS)
         {
             self.lock = LockState::UnknownDuration;
+            self.unknown_lock_retry_unix = 0;
+        }
+        if self.lock == LockState::UnknownDuration {
+            let horizon = now_unix.saturating_add(UNKNOWN_LOCKOUT_CAP_SECS);
+            if self.unknown_lock_retry_unix > horizon {
+                self.unknown_lock_retry_unix = horizon;
+            }
+        } else {
+            // A cap deadline beside any other lock state is not a
+            // state this gate writes; it must not block or linger.
+            self.unknown_lock_retry_unix = 0;
         }
         let horizon = now_unix.saturating_add(Backoff::AUTH.cap_secs);
         if self.cooldown_until_unix > horizon {
@@ -379,7 +441,28 @@ impl AttemptGate {
                 self.lock = LockState::NotLocked;
             }
             LockState::UnknownDuration => {
-                return Err(GateRefusal::LockedOut { until_unix: None });
+                // Bounded wait, never an indefinite trap. A legacy
+                // lock persisted before the cap deadline existed
+                // (or an absurd known lock just converted by
+                // sanitize) has no deadline yet: stamp one now, on
+                // this user-initiated attempt, so the wait is at
+                // most the cap from here and the refusal can show it.
+                if self.unknown_lock_retry_unix == 0 {
+                    self.unknown_lock_retry_unix =
+                        now_unix.saturating_add(UNKNOWN_LOCKOUT_CAP_SECS);
+                }
+                if now_unix < self.unknown_lock_retry_unix {
+                    return Err(GateRefusal::LockedOut {
+                        until_unix: Some(self.unknown_lock_retry_unix),
+                    });
+                }
+                // The cap has elapsed: allow exactly one attempt
+                // (the permit/in-flight machinery enforces the
+                // one). The failure count is kept, and a still-
+                // locked outcome recorded against this permit
+                // re-locks for another bounded wait.
+                self.lock = LockState::NotLocked;
+                self.unknown_lock_retry_unix = 0;
             }
             LockState::NotLocked => {}
         }
@@ -429,6 +512,7 @@ impl AttemptGate {
         self.consecutive_credential_failures = 0;
         self.cooldown_until_unix = 0;
         self.lock = LockState::NotLocked;
+        self.unknown_lock_retry_unix = 0;
     }
 
     /// Records a failed attempt. Credential-budget failures escalate
@@ -448,13 +532,22 @@ impl AttemptGate {
         self.in_flight_seq = 0;
         if kind == FailureKind::LockedOut {
             // An absurd printed wait must not lock the gate for
-            // centuries with no exit (see MAX_KNOWN_LOCKOUT_SECS).
-            self.lock = match retry_after_secs {
-                Some(secs) if secs <= MAX_KNOWN_LOCKOUT_SECS => LockState::Until {
-                    until_unix: now_unix.saturating_add(secs),
-                },
-                _ => LockState::UnknownDuration,
-            };
+            // centuries with no exit (see MAX_KNOWN_LOCKOUT_SECS);
+            // an unknown/absurd duration gets the bounded cap
+            // deadline instead of blocking indefinitely.
+            match retry_after_secs {
+                Some(secs) if secs <= MAX_KNOWN_LOCKOUT_SECS => {
+                    self.lock = LockState::Until {
+                        until_unix: now_unix.saturating_add(secs),
+                    };
+                    self.unknown_lock_retry_unix = 0;
+                }
+                _ => {
+                    self.lock = LockState::UnknownDuration;
+                    self.unknown_lock_retry_unix =
+                        now_unix.saturating_add(UNKNOWN_LOCKOUT_CAP_SECS);
+                }
+            }
         }
         if kind.consumes_credential_budget() {
             self.consecutive_credential_failures =
@@ -466,16 +559,19 @@ impl AttemptGate {
         }
     }
 
-    /// The only exit from an unknown-duration lockout: the student
+    /// The early exit from an unknown-duration lockout: the student
     /// confirms (on the ERP / at the office) that the account is
-    /// unlocked. Starts a fresh auth cooldown so confirmation cannot
-    /// become an instant replay either.
+    /// unlocked, before the [`UNKNOWN_LOCKOUT_CAP_SECS`] cap
+    /// elapses. Starts a fresh auth cooldown so confirmation cannot
+    /// become an instant replay either. (No app caller wires this
+    /// up yet; the cap is what guarantees an exit regardless.)
     pub fn clear_lockout_after_user_confirms(&mut self, now_unix: u64) {
         // Also the exit for an absurd persisted known-duration lock:
         // sanitize first so it becomes unknown-duration, then clear.
         self.sanitize_absurd_state(now_unix);
         if self.lock == LockState::UnknownDuration {
             self.lock = LockState::NotLocked;
+            self.unknown_lock_retry_unix = 0;
             // Never shorten a longer cooldown already running.
             let until = now_unix.saturating_add(Backoff::AUTH.base_secs);
             self.cooldown_until_unix = self.cooldown_until_unix.max(until);
@@ -499,17 +595,18 @@ impl AttemptGate {
     }
 }
 
-/// Pre-flight check on the typed identifier. The identifier type (PRN vs
-/// roll no. vs email) is unverified \[O\] and the recon failure was
-/// exactly a wrong-format identifier, so this warns — it never rejects
-/// on a guessed format and never transforms the value.
+/// Pre-flight check on the typed identifier. Both accepted forms pass:
+/// a bare numeric student ID and the college email built from it (see
+/// [`normalise_identifier`]). This never rejects on a guessed format
+/// and never transforms the value; it only flags emptiness and paste
+/// artefacts the form should warn about before submit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdentifierCheck {
     Ok,
     Empty,
-    /// Contains `@`: looks like an email address. If the ERP wants a
-    /// numeric ID this will fail as invalid credentials and burn budget,
-    /// so the form warns before submit.
+    /// Contains `@`: the college-email form, posted verbatim. Kept as
+    /// a distinct classification so callers can tell the two accepted
+    /// forms apart; it is not a warning.
     LooksLikeEmail,
     /// Internal whitespace (paste artefact); warn before submit.
     ContainsWhitespace,
@@ -538,11 +635,42 @@ pub fn check_identifier(raw: &str) -> IdentifierCheck {
     }
 }
 
-/// The only normalisation ever applied to an identifier: trim.
-/// Case is preserved verbatim — upper-casing (as the copied ERP code
-/// does) breaks case-sensitive IDs.
-pub fn normalise_identifier(raw: &str) -> &str {
-    raw.trim()
+/// College email domain appended to a bare numeric student ID.
+const COLLEGE_EMAIL_DOMAIN: &str = "@mitaoe.ac.in";
+
+/// Length window (in digits) for a bare numeric student ID. Outside
+/// it a digits-only value is left verbatim: too short is not a student
+/// ID, and an over-long digit string is more likely a paste artefact
+/// than an ID, so neither gets a domain guessed onto it.
+const BARE_ID_MIN_DIGITS: usize = 5;
+const BARE_ID_MAX_DIGITS: usize = 15;
+
+/// Normalises the typed login identifier into the form the ERP
+/// accepts. The ERP login that succeeds uses the college-email form
+/// (`<id>@mitaoe.ac.in`); a student typing only their numeric ID was
+/// posted verbatim and rejected, so:
+///
+/// - surrounding whitespace is trimmed;
+/// - a bare numeric ID (ASCII digits only, [`BARE_ID_MIN_DIGITS`] to
+///   [`BARE_ID_MAX_DIGITS`] of them) gets [`COLLEGE_EMAIL_DOMAIN`]
+///   appended;
+/// - anything else — an email address (contains `@`), an alphanumeric
+///   ID, an out-of-window digit string — is returned verbatim.
+///
+/// Case is always preserved, including the email local part:
+/// upper-casing (as the copied ERP code does) or lower-casing breaks
+/// case-sensitive IDs, and the ERP, not this function, decides whether
+/// case matters. The password is never passed through here and is
+/// never transformed anywhere.
+pub fn normalise_identifier(raw: &str) -> Cow<'_, str> {
+    let trimmed = raw.trim();
+    if (BARE_ID_MIN_DIGITS..=BARE_ID_MAX_DIGITS).contains(&trimmed.len())
+        && trimmed.bytes().all(|b| b.is_ascii_digit())
+    {
+        Cow::Owned(format!("{trimmed}{COLLEGE_EMAIL_DOMAIN}"))
+    } else {
+        Cow::Borrowed(trimmed)
+    }
 }
 
 #[cfg(test)]
@@ -719,27 +847,118 @@ mod tests {
     }
 
     #[test]
-    fn unknown_duration_lockout_needs_user_confirmation() {
+    fn unknown_duration_lockout_is_capped_then_allows_one_attempt() {
         let mut gate = AttemptGate::new();
         let permit = gate.begin(true, 1_000).expect("attempt");
         gate.record_failure(permit, FailureKind::LockedOut, None, 1_000);
         assert_eq!(gate.lock_state(), LockState::UnknownDuration);
-        // No amount of waiting guesses the lock away.
+        let retry = 1_000 + UNKNOWN_LOCKOUT_CAP_SECS;
+        assert_eq!(gate.unknown_lock_retry_unix(), Some(retry));
+        // Blocked for the bounded wait, with the deadline shown —
+        // never indefinitely (clear_lockout_after_user_confirms has
+        // no app caller, so the cap is the guaranteed exit).
         assert_eq!(
-            gate.begin(true, 999_999).err(),
-            Some(GateRefusal::LockedOut { until_unix: None })
+            gate.begin(true, retry - 1).err(),
+            Some(GateRefusal::LockedOut {
+                until_unix: Some(retry)
+            })
         );
-        gate.clear_lockout_after_user_confirms(999_999);
+        // Cap elapsed: exactly one user-initiated attempt.
+        let permit = gate.begin(true, retry).expect("one attempt after the cap");
         assert_eq!(gate.lock_state(), LockState::NotLocked);
+        assert_eq!(gate.unknown_lock_retry_unix(), None);
         assert_eq!(
-            gate.begin(true, 999_999).err(),
-            Some(GateRefusal::CoolingDown {
-                until_unix: 999_999 + 30
-            }),
+            gate.begin(true, retry).err(),
+            Some(GateRefusal::AttemptInFlight),
+            "the post-cap allowance is one attempt, not a reopened gate"
+        );
+        // Still locked on the ERP: that outcome re-locks for
+        // another bounded wait, budget kept and escalated.
+        gate.record_failure(permit, FailureKind::LockedOut, None, retry);
+        assert_eq!(gate.consecutive_credential_failures(), 2);
+        assert_eq!(
+            gate.begin(true, retry).err(),
+            Some(GateRefusal::LockedOut {
+                until_unix: Some(retry + UNKNOWN_LOCKOUT_CAP_SECS)
+            })
+        );
+        let permit = gate
+            .begin(true, retry + UNKNOWN_LOCKOUT_CAP_SECS)
+            .expect("second bounded wait elapses too");
+        gate.record_success(permit);
+        assert_eq!(gate.lock_state(), LockState::NotLocked);
+        assert_eq!(gate.consecutive_credential_failures(), 0);
+    }
+
+    #[test]
+    fn unknown_duration_lockout_can_be_cleared_early_by_user_confirmation() {
+        let mut gate = AttemptGate::new();
+        let permit = gate.begin(true, 1_000).expect("attempt");
+        gate.record_failure(permit, FailureKind::LockedOut, None, 1_000);
+        gate.clear_lockout_after_user_confirms(1_100);
+        assert_eq!(gate.lock_state(), LockState::NotLocked);
+        assert_eq!(gate.unknown_lock_retry_unix(), None);
+        assert_eq!(
+            gate.begin(true, 1_100).err(),
+            Some(GateRefusal::CoolingDown { until_unix: 1_130 }),
             "confirmation starts a cooldown, not an instant replay"
         );
-        let permit = gate.begin(true, 999_999 + 30).expect("after cooldown");
+        let permit = gate.begin(true, 1_130).expect("after cooldown");
         gate.record_success(permit);
+    }
+
+    #[test]
+    fn legacy_persisted_unknown_lock_gets_a_bounded_wait() {
+        // A gate persisted before the cap deadline field existed:
+        // unknown-duration lock, no deadline. Restoring must not
+        // trap the student — the first user-initiated attempt
+        // stamps a cap deadline, and one attempt follows it.
+        let json = r#"{
+            "consecutive_credential_failures": 3,
+            "cooldown_until_unix": 0,
+            "lock": "UnknownDuration",
+            "in_flight": false
+        }"#;
+        let mut gate: AttemptGate = serde_json::from_str(json).expect("legacy gate restores");
+        assert_eq!(gate.lock_state(), LockState::UnknownDuration);
+        assert_eq!(gate.unknown_lock_retry_unix(), None);
+        // Restart recovery alone must not stamp (repeated restarts
+        // would push the deadline out).
+        gate.recover_after_restart(5_000);
+        assert_eq!(gate.unknown_lock_retry_unix(), None);
+        assert_eq!(
+            gate.begin(true, 5_000).err(),
+            Some(GateRefusal::LockedOut {
+                until_unix: Some(5_000 + UNKNOWN_LOCKOUT_CAP_SECS)
+            })
+        );
+        // The stamped deadline persists across a restart.
+        let saved = serde_json::to_string(&gate).expect("serializes");
+        let mut restored: AttemptGate = serde_json::from_str(&saved).expect("deserializes");
+        restored.recover_after_restart(5_100);
+        assert_eq!(
+            restored.unknown_lock_retry_unix(),
+            Some(5_000 + UNKNOWN_LOCKOUT_CAP_SECS)
+        );
+        let permit = restored
+            .begin(true, 5_000 + UNKNOWN_LOCKOUT_CAP_SECS)
+            .expect("legacy trap opens after the bounded wait");
+        restored.record_success(permit);
+    }
+
+    #[test]
+    fn absurd_unknown_lock_deadline_is_clamped_to_the_cap() {
+        let mut gate = AttemptGate::new();
+        let permit = gate.begin(true, 1_000).expect("attempt");
+        gate.record_failure(permit, FailureKind::LockedOut, None, 1_000);
+        gate.unknown_lock_retry_unix = u64::MAX;
+        assert_eq!(
+            gate.begin(true, 1_000).err(),
+            Some(GateRefusal::LockedOut {
+                until_unix: Some(1_000 + UNKNOWN_LOCKOUT_CAP_SECS)
+            }),
+            "tampered cap deadline clamps instead of trapping"
+        );
     }
 
     #[test]
@@ -820,8 +1039,10 @@ mod tests {
         };
         assert_eq!(
             gate.begin(true, 1_000).err(),
-            Some(GateRefusal::LockedOut { until_unix: None }),
-            "absurd known lock becomes unknown-duration (has an exit)"
+            Some(GateRefusal::LockedOut {
+                until_unix: Some(1_000 + UNKNOWN_LOCKOUT_CAP_SECS)
+            }),
+            "absurd known lock becomes unknown-duration, bounded by the cap"
         );
         assert_eq!(gate.cooldown_until_unix(), 1_000 + Backoff::AUTH.cap_secs);
         gate.clear_lockout_after_user_confirms(1_000);
@@ -863,6 +1084,62 @@ mod tests {
             IdentifierCheck::ContainsWhitespace
         );
         // Case preserved: never upper-cased like the copied ERP code.
-        assert_eq!(normalise_identifier("  MockId42 "), "MockId42");
+        assert_eq!(&*normalise_identifier("  MockId42 "), "MockId42");
+    }
+
+    #[test]
+    fn normalise_expands_bare_numeric_id_to_college_email() {
+        // The failing case: bare ID typed, email form is what the ERP
+        // accepts. Surrounding whitespace is trimmed first.
+        assert_eq!(
+            &*normalise_identifier("1234567890"),
+            "1234567890@mitaoe.ac.in"
+        );
+        assert_eq!(
+            &*normalise_identifier("  1234567890 \n"),
+            "1234567890@mitaoe.ac.in"
+        );
+        // Length-window boundaries expand; outside them, verbatim.
+        assert_eq!(&*normalise_identifier("12345"), "12345@mitaoe.ac.in");
+        assert_eq!(
+            &*normalise_identifier("123456789012345"),
+            "123456789012345@mitaoe.ac.in"
+        );
+        assert_eq!(&*normalise_identifier("1234"), "1234");
+        assert_eq!(
+            &*normalise_identifier("1234567890123456"),
+            "1234567890123456"
+        );
+        // Idempotent: the expanded form contains `@`, so a second pass
+        // (e.g. a saved login re-submitted) changes nothing.
+        let once = normalise_identifier("1234567890");
+        assert_eq!(&*normalise_identifier(&once), "1234567890@mitaoe.ac.in");
+    }
+
+    #[test]
+    fn normalise_leaves_email_and_other_forms_verbatim() {
+        // Email form posted exactly as typed, case included — local
+        // part and domain alike.
+        assert_eq!(
+            &*normalise_identifier("  1234567890@mitaoe.ac.in "),
+            "1234567890@mitaoe.ac.in"
+        );
+        assert_eq!(
+            &*normalise_identifier("Mock.Student@MITAOE.ac.in"),
+            "Mock.Student@MITAOE.ac.in"
+        );
+        // Alphanumeric IDs (demo account included) are not expanded.
+        assert_eq!(&*normalise_identifier("DEMO2026"), "DEMO2026");
+        assert_eq!(&*normalise_identifier("MockId42"), "MockId42");
+        // Internal whitespace is a paste artefact for
+        // `check_identifier` to warn about, not something to repair
+        // into an email here.
+        assert_eq!(&*normalise_identifier("12345 67890"), "12345 67890");
+        // Non-ASCII digits are not a bare numeric ID.
+        assert_eq!(&*normalise_identifier("१२३४५६७८९०"), "१२३४५६७८९०");
+        // Empty stays empty, so the caller's required-field check
+        // still fires.
+        assert_eq!(&*normalise_identifier(""), "");
+        assert_eq!(&*normalise_identifier("   "), "");
     }
 }

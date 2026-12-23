@@ -40,8 +40,10 @@ pub enum ErpError {
     /// The account is locked out (too many failed attempts, or an
     /// administrative lock). `retry_after_secs` is the ERP-printed wait
     /// when it prints one; `None` means the duration is unknown and the
-    /// app must not guess one — login stays blocked until the student
-    /// confirms the account is unlocked. Lockout policy itself is
+    /// app must not guess one — the attempt gate blocks login for a
+    /// bounded cap ([`crate::auth::UNKNOWN_LOCKOUT_CAP_SECS`], 30
+    /// minutes) and then allows exactly one user-initiated attempt.
+    /// Lockout policy itself is
     /// unverified and must be sourced by asking, never by probing with
     /// failed logins (docs/ERP-MECHANICS.md §1.8).
     #[error("Your ERP account is locked. Try again later or contact the college office.")]
