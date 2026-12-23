@@ -34,7 +34,12 @@ import mitaoemate.core.Header
 import mitaoemate.core.HttpRequest
 import mitaoemate.observability.Log
 
-/** Cap on in-memory HTTP responses (when not streaming to `downloadTo`) to prevent OOM. */
+/** Cap on in-memory HTTP responses (when not streaming to `downloadTo`) to prevent OOM.
+ * Past it the hop still answers — status, every header (`Set-Cookie` above all) and the
+ * body's first [MAX_IN_MEMORY_BODY_BYTES] bytes, with `savedSize` set to how many bytes
+ * were seen when the cap was passed (a lower bound on the true size) as the typed
+ * over-cap signal; see [BoundedBody]. Throwing instead discarded the session cookies
+ * with the body, so a login ERP had accepted surfaced as outcome-unknown. */
 internal const val MAX_IN_MEMORY_BODY_BYTES = 16 * 1024 * 1024
 
 /** Default per-read socket timeout when Rust leaves `timeoutMs == 0u`. */
@@ -68,6 +73,128 @@ internal fun isValidHttpStatus(code: Int): Boolean = code in 100..999
  * transport sees it, with no URL in the reason (it can carry a query secret). */
 internal fun isWebUrl(url: String): Boolean =
     runCatching { URL(url).protocol }.getOrNull().let { it == "http" || it == "https" }
+
+/**
+ * The in-memory cap was passed while streaming; [bytesRead] is how far the read got
+ * (past [MAX_IN_MEMORY_BODY_BYTES]), so the failure slug can name it. Distinct from a
+ * plain [IOException] so neither transport collapses oversize into a generic failure:
+ * Rust maps it to its `too_large` kind, never `sent_unknown`. Neither Android
+ * transport throws it for the in-memory cap any more — an over-cap hop answers with
+ * its status/headers and a truncated body ([BoundedBody]) so the cookies survive;
+ * this stays as the classification for any other oversize failure shape.
+ */
+internal class ResponseTooLargeException(val bytesRead: Long) : IOException("response body over cap")
+
+/** The status line was not three digits (see [isValidHttpStatus]). */
+internal class InvalidHttpStatusException : IOException("invalid HTTP status")
+
+/** What one hop had seen when it failed: the status once headers arrived, and the
+ * body bytes read so far. Written by the IO thread / engine callbacks, read by
+ * whichever thread settles the failure (including the whole-hop timeout). */
+internal class HopProgress {
+    @Volatile var status: Int? = null
+    @Volatile var bytesRead: Long = 0
+}
+
+/**
+ * The one failure-reason shape both Android transports hand Rust:
+ * `kind=<timeout|connect|oversize|io|other|invalid_status> stack=<urlconnection|httpengine>
+ * exc=<exception class> bytes=<n|-> status=<code|-> [code=<n>]`.
+ * Sanitized by construction — the exception *message* never rides along (it can embed
+ * the URL, host or a server echo), only its class name, filtered to identifier
+ * characters; no URL, header, body or credential material. Rust re-validates every
+ * field against an allowlist before logging it, so a malformed reason degrades to
+ * "unknown", never to raw text in the log.
+ */
+internal fun transportReason(
+    kind: String,
+    stack: String,
+    exc: String,
+    bytesRead: Long?,
+    status: Int?,
+    code: Int? = null,
+): String {
+    val safeExc = exc.filter { it.isLetterOrDigit() || it == '_' || it == '$' }.take(64).ifEmpty { "unknown" }
+    val safeStatus = status?.takeIf(::isValidHttpStatus)
+    return buildString {
+        append("kind=").append(kind)
+        append(" stack=").append(stack)
+        append(" exc=").append(safeExc)
+        append(" bytes=").append(bytesRead?.coerceAtLeast(0)?.toString() ?: "-")
+        append(" status=").append(safeStatus?.toString() ?: "-")
+        if (code != null) append(" code=").append(code)
+    }
+}
+
+/** [transportReason] for a thrown [e]: class name only, never its message. */
+internal fun transportReason(kind: String, stack: String, e: Throwable, progress: HopProgress, code: Int? = null): String =
+    transportReason(kind, stack, e::class.java.simpleName, progress.bytesRead, progress.status, code)
+
+/**
+ * [AndroidHttp]'s failure classification, as a [transportReason] slug. Mirrors
+ * reqwest's `is_timeout` / `is_connect`; oversize and a garbage status stay distinct
+ * instead of collapsing into the generic bucket. A SocketException (a pooled
+ * connection dropped while backgrounded: "connection abort", "reset") is a connect
+ * failure so Rust retries it once unless the request is non-idempotent — the slug's
+ * bytes/status still show when it actually dropped mid-body.
+ */
+internal fun urlConnectionFailure(e: IOException, progress: HopProgress): TransportError = when (e) {
+    is ResponseTooLargeException ->
+        TransportError.Other(transportReason("oversize", "urlconnection", e, progress.copyBytes(e.bytesRead)))
+    is InvalidHttpStatusException ->
+        TransportError.Other(transportReason("invalid_status", "urlconnection", e, progress.copyStatus(null)))
+    is InterruptedIOException -> TransportError.Timeout(transportReason("timeout", "urlconnection", e, progress))
+    is SocketException, is UnknownHostException, is NoRouteToHostException, is SSLException ->
+        TransportError.Connect(transportReason("connect", "urlconnection", e, progress))
+    else -> TransportError.Other(transportReason("io", "urlconnection", e, progress))
+}
+
+private fun HopProgress.copyBytes(bytes: Long): HopProgress =
+    HopProgress().also { it.status = status; it.bytesRead = bytes }
+
+private fun HopProgress.copyStatus(newStatus: Int?): HopProgress =
+    HopProgress().also { it.status = newStatus; it.bytesRead = bytesRead }
+
+/**
+ * An in-memory body read under the cap: [bytes] is the whole body, or — when the cap
+ * was passed — its first `maxBytes` bytes with [overCapBytes] set to how many bytes
+ * had been seen when the read stopped (past the cap; a lower bound on the true size,
+ * which is never drained just to count it). The transports hand [overCapBytes] to
+ * Rust as `HttpResponse.savedSize` on a hop that did not ask for `downloadTo`: that
+ * pairing is the typed over-cap signal (a download's `savedSize` is the file's size),
+ * and Rust preserves the status/headers/`Set-Cookie` before rejecting the body.
+ */
+internal class BoundedBody(val bytes: ByteArray, val overCapBytes: Long?)
+
+/** Appends `buf[off, off+len)` to [out] under [maxBytes]: fills [out] to exactly the
+ * cap and returns the total bytes seen (past the cap) when this chunk crosses it, or
+ * null when the whole chunk fit. Shared by both transports so the truncation point
+ * and the signal value cannot drift between stacks. */
+internal fun appendBounded(out: ByteArrayOutputStream, buf: ByteArray, off: Int, len: Int, maxBytes: Int): Long? {
+    val room = maxBytes - out.size()
+    if (len <= room) {
+        out.write(buf, off, len)
+        return null
+    }
+    if (room > 0) out.write(buf, off, room)
+    return out.size().toLong() + (len - room)
+}
+
+/** Reads at most [maxBytes] into memory, tracking [progress]; past the cap the read
+ * stops at once and answers the truncated prefix ([BoundedBody]) instead of throwing
+ * the hop — status, headers and cookies included — away. */
+internal fun readBounded(input: InputStream, maxBytes: Int, progress: HopProgress): BoundedBody {
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(8 * 1024)
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        val overCapBytes = appendBounded(out, buf, 0, n, maxBytes)
+        progress.bytesRead = overCapBytes ?: out.size().toLong()
+        if (overCapBytes != null) return BoundedBody(out.toByteArray(), overCapBytes)
+    }
+    return BoundedBody(out.toByteArray(), null)
+}
 
 /** Connect timeout for [request]: 0 means unset (bounded like the idle read timeout,
  * never infinite — a black-holed connect must not hang a no-deadline download), and
@@ -134,10 +261,15 @@ internal fun androidHttpFor(context: Context, inspectTraffic: Boolean): AndroidH
  * never resends them. Downloads stream directly to `downloadTo`, never whole in memory or across
  * FFI. TLS is the platform's (system CAs only, per `network_security_config.xml`; no bundled
  * intermediate is shipped for MITAOE's ERP); only with Developer → Inspect Traffic's user CAs
- * ([inspectCas]) is a custom trust manager built, alongside [inspectProxy]. Logs nothing:
- * Rust logs each request without secrets.
+ * ([inspectCas]) is a custom trust manager built, alongside [inspectProxy]. Logs nothing itself: failures carry only a sanitized
+ * [transportReason] slug (kind/stack/exception class/bytes/status), and Rust logs that.
  */
-class AndroidHttp(private val inspectProxy: String?, private val inspectCas: List<String>) : HttpClient {
+class AndroidHttp(
+    private val inspectProxy: String?,
+    private val inspectCas: List<String>,
+    // Injectable only so tests can pass the cap without moving 16 MiB over loopback.
+    private val maxInMemoryBodyBytes: Int = MAX_IN_MEMORY_BODY_BYTES,
+) : HttpClient {
     init {
         // ERP drops a connection idle for 60 s; the platform's pool keeps them 5 min by default.
         System.setProperty("http.keepAliveDuration", "50000")
@@ -161,10 +293,13 @@ class AndroidHttp(private val inspectProxy: String?, private val inspectCas: Lis
         if (!isWebUrl(request.url)) {
             throw TransportError.Other("unsupported or malformed URL")
         }
-        val hop = suspend { exchange(request) }
+        val progress = HopProgress()
+        val hop = suspend { exchange(request, progress) }
         if (request.timeoutMs == 0u) return hop()
         return withTimeoutOrNull(request.timeoutMs.toLong()) { hop() }
-            ?: throw TransportError.Timeout("timed out after ${request.timeoutMs} ms")
+            ?: throw TransportError.Timeout(
+                transportReason("timeout", "urlconnection", "WholeHopTimeout", progress.bytesRead, progress.status),
+            )
     }
 
     /**
@@ -172,7 +307,7 @@ class AndroidHttp(private val inspectProxy: String?, private val inspectCas: Lis
      * platform asks for gzip itself, so the body comes inflated and Content-Encoding / Content-Length
      * are gone from the headers.
      */
-    private suspend fun exchange(request: HttpRequest): HttpResponse = suspendCancellableCoroutine { continuation ->
+    private suspend fun exchange(request: HttpRequest, progress: HopProgress): HttpResponse = suspendCancellableCoroutine { continuation ->
         val conn = URL(request.url).openConnection(proxy) as HttpURLConnection
         continuation.invokeOnCancellation {
             Dispatchers.IO.asExecutor().execute { runCatching { conn.disconnect() } }
@@ -184,14 +319,18 @@ class AndroidHttp(private val inspectProxy: String?, private val inspectCas: Lis
             // likewise leaves downloadTo alone: the caller may already have
             // reused the path, and its own cleanup owns the file.
             if (!continuation.isActive) return@execute
-            runCatching { blocking(conn, request) { continuation.isActive } }.fold(
+            runCatching { blocking(conn, request, progress) { continuation.isActive } }.fold(
                 onSuccess = { response ->
                     if (continuation.isActive) continuation.resume(response)
                 },
                 onFailure = { e ->
                     if (continuation.isActive) {
                         continuation.resumeWithException(
-                            if (e is IOException) failure(e) else TransportError.Other(e::class.java.simpleName),
+                            if (e is IOException) {
+                                urlConnectionFailure(e, progress)
+                            } else {
+                                TransportError.Other(transportReason("other", "urlconnection", e, progress))
+                            },
                         )
                     }
                 },
@@ -199,7 +338,7 @@ class AndroidHttp(private val inspectProxy: String?, private val inspectCas: Lis
         }
     }
 
-    private fun blocking(conn: HttpURLConnection, request: HttpRequest, isActive: () -> Boolean): HttpResponse {
+    private fun blocking(conn: HttpURLConnection, request: HttpRequest, progress: HopProgress, isActive: () -> Boolean): HttpResponse {
         tls?.let { factory -> (conn as? HttpsURLConnection)?.sslSocketFactory = factory }
         conn.instanceFollowRedirects = false
         conn.useCaches = false
@@ -221,7 +360,8 @@ class AndroidHttp(private val inspectProxy: String?, private val inspectCas: Lis
             conn.outputStream.use { it.write(body) }
         }
         val code = conn.responseCode
-        if (!isValidHttpStatus(code)) throw IOException("invalid HTTP status")
+        if (!isValidHttpStatus(code)) throw InvalidHttpStatusException()
+        progress.status = code
         val headers = conn.headerFields.flatMap { (name, values) -> if (name == null) emptyList() else values.map { Header(name, it) } }
         val stream = (if (code >= 400) conn.errorStream else conn.inputStream) ?: ByteArray(0).inputStream()
         return stream.use { input ->
@@ -240,8 +380,9 @@ class AndroidHttp(private val inspectProxy: String?, private val inspectCas: Lis
                             if (!isActive()) throw InterruptedIOException("cancelled")
                             val n = input.read(buf)
                             if (n < 0) break
-                            out.write(buf, 0, n)
                             total += n
+                            progress.bytesRead = total
+                            out.write(buf, 0, n)
                         }
                         total
                     }
@@ -250,38 +391,21 @@ class AndroidHttp(private val inspectProxy: String?, private val inspectCas: Lis
                     throw e
                 }
             }
-            HttpResponse(code.toUShort(), headers, request.url, if (saved == null) readBounded(input, MAX_IN_MEMORY_BODY_BYTES) else ByteArray(0), saved?.toULong())
+            if (saved != null) {
+                HttpResponse(code.toUShort(), headers, request.url, ByteArray(0), saved.toULong())
+            } else {
+                val bounded = readBounded(input, maxInMemoryBodyBytes, progress)
+                // Over cap: abort the connection instead of letting the stream
+                // close drain an unbounded body for keep-alive reuse. The hop
+                // still answers with its status, headers and truncated prefix;
+                // savedSize (no downloadTo was asked for) is the over-cap signal.
+                if (bounded.overCapBytes != null) conn.disconnect()
+                HttpResponse(code.toUShort(), headers, request.url, bounded.bytes, bounded.overCapBytes?.toULong())
+            }
         }
     }
 
     private companion object {
-        fun readBounded(input: InputStream, maxBytes: Int): ByteArray {
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(8 * 1024)
-            var total = 0
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                total += n
-                if (total > maxBytes) throw IOException("response body exceeds $maxBytes bytes")
-                out.write(buf, 0, n)
-            }
-            return out.toByteArray()
-        }
-        /**
-         * Mirrors reqwest's `is_timeout` / `is_connect`; the platform's messages carry no URL query.
-         * A SocketException (a pooled connection dropped while backgrounded: "connection abort",
-         * "reset") is a connect failure so Rust retries it once unless the request is non-idempotent.
-         */
-        fun failure(e: IOException): TransportError {
-            val reason = "${e::class.java.simpleName}: ${e.message}"
-            return when (e) {
-                is InterruptedIOException -> TransportError.Timeout(reason)
-                is SocketException, is UnknownHostException, is NoRouteToHostException, is SSLException -> TransportError.Connect(reason)
-                else -> TransportError.Other(reason)
-            }
-        }
-
         fun trustManager(pems: List<String>): X509TrustManager {
             fun manager(store: KeyStore?) = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
                 .apply { init(store) }.trustManagers.filterIsInstance<X509TrustManager>().first()

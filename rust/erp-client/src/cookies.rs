@@ -35,7 +35,7 @@
 
 use std::fmt;
 
-use erp_proto::http::MAX_HEADER_VALUE_BYTES;
+use erp_proto::http::{MAX_HEADER_VALUE_BYTES, MAX_SET_COOKIE_BYTES};
 use serde::{Deserialize, Serialize};
 
 /// Custody cap for cookies the server gave no expiry: 7 days from
@@ -154,7 +154,9 @@ impl CookieJar {
     }
 
     fn store_one(&mut self, raw: &str, request_path: &str, now_unix: u64) {
-        if raw.len() > MAX_HEADER_VALUE_BYTES {
+        // A session cookie may run past the generic header cap;
+        // its own bound is the one `Response` sanitizing keeps.
+        if raw.len() > MAX_SET_COOKIE_BYTES {
             return;
         }
         let mut parts = raw.split(';');
@@ -419,7 +421,7 @@ fn domain_accepted(host: &str, domain: &str) -> bool {
 /// the same reason (`store_one` trims them before this check, so
 /// only a hand-edited persisted blob can present one).
 fn valid_cookie_value(value: &str) -> bool {
-    if value.len() > MAX_HEADER_VALUE_BYTES {
+    if value.len() > MAX_SET_COOKIE_BYTES {
         return false;
     }
     let inner = match value
@@ -481,6 +483,33 @@ mod tests {
         let mut jar = CookieJar::new(HOST);
         jar.store_from_response(HOST, "/", &[raw.to_string()], NOW);
         jar
+    }
+
+    #[test]
+    fn oversized_session_cookie_is_stored_up_to_its_own_bound() {
+        // Past the generic 8 KiB header cap but inside the
+        // Set-Cookie bound: stored, served, and survives
+        // export/import — dropping it would lose the session the
+        // login body just proved.
+        let value = "y".repeat(MAX_HEADER_VALUE_BYTES + 1024);
+        let mut jar = jar_with(&format!("sid={value}; Path=/; Secure; HttpOnly"));
+        let header = jar
+            .cookie_header("https", HOST, "/", NOW)
+            .expect("oversized session cookie stored");
+        assert_eq!(header, format!("sid={value}"));
+        let persisted = jar.export(NOW);
+        let mut restored = CookieJar::import(HOST, persisted, NOW);
+        assert_eq!(
+            restored.cookie_header("https", HOST, "/", NOW).as_deref(),
+            Some(header.as_str())
+        );
+
+        // Past the Set-Cookie bound itself: still rejected.
+        let jar = jar_with(&format!(
+            "sid={}; Path=/",
+            "y".repeat(MAX_SET_COOKIE_BYTES + 1)
+        ));
+        assert!(jar.is_empty(), "cookie past its bound is rejected");
     }
 
     #[test]

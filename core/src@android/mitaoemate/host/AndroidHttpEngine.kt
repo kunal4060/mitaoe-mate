@@ -52,9 +52,16 @@ internal fun isDecodedEncoding(value: String): Boolean =
  * (system CAs only, per `res/xml/network_security_config.xml`; no bundled intermediate); no
  * proxy or user CAs, so Inspect Traffic keeps [AndroidHttp]. No connect timeout (HttpEngine has none to
  * set): the whole-hop timeout (or idle watchdog when `timeoutMs == 0u`) covers it. Logs each host's protocol once.
+ * Never serves the ERP host: [ErpPinnedHttpClient] pins those hops (login above all) to
+ * [AndroidHttp], whose connect timeout, direct 3xx and TLS-as-Connect classification Cronet
+ * cannot match (see there).
  */
 @RequiresApi(34)
-class AndroidHttpEngine(context: Context) : HttpClient {
+class AndroidHttpEngine(
+    context: Context,
+    // Injectable only so tests can pass the cap without moving 16 MiB.
+    private val maxInMemoryBodyBytes: Int = MAX_IN_MEMORY_BODY_BYTES,
+) : HttpClient {
     private val engine by lazy {
         HttpEngine.Builder(context)
             .setUserAgent(DEFAULT_USER_AGENT)
@@ -70,13 +77,16 @@ class AndroidHttpEngine(context: Context) : HttpClient {
     override suspend fun send(request: HttpRequest): HttpResponse {
         // Same contract as AndroidHttp: only web hops, no URL in the reason.
         if (!isWebUrl(request.url)) throw TransportError.Other("unsupported or malformed URL")
-        if (request.timeoutMs == 0u) return exchange(request, idleTimeoutMs = DEFAULT_READ_TIMEOUT_MS.toLong())
+        val progress = HopProgress()
+        if (request.timeoutMs == 0u) return exchange(request, idleTimeoutMs = DEFAULT_READ_TIMEOUT_MS.toLong(), progress)
         val timeoutMs = request.timeoutMs.toLong()
-        return withTimeoutOrNull(timeoutMs) { exchange(request, idleTimeoutMs = null) }
-            ?: throw TransportError.Timeout("timed out after $timeoutMs ms")
+        return withTimeoutOrNull(timeoutMs) { exchange(request, idleTimeoutMs = null, progress) }
+            ?: throw TransportError.Timeout(
+                transportReason("timeout", "httpengine", "WholeHopTimeout", progress.bytesRead, progress.status),
+            )
     }
 
-    private suspend fun exchange(request: HttpRequest, idleTimeoutMs: Long?): HttpResponse = coroutineScope {
+    private suspend fun exchange(request: HttpRequest, idleTimeoutMs: Long?, progress: HopProgress): HttpResponse = coroutineScope {
         val watchdogRef = AtomicReference<IdleWatchdog?>(null)
         try {
             suspendCancellableCoroutine { continuation ->
@@ -86,6 +96,10 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                 var file: FileOutputStream? = null
                 var saved = 0L
                 var redirect: UrlResponseInfo? = null
+                // Set when the in-memory cap is passed: the hop is cancelled and
+                // answered from onCanceled with its status/headers, the truncated
+                // prefix and the over-cap signal (bytes seen), as AndroidHttp does.
+                var truncated: Pair<UrlResponseInfo, Long>? = null
                 val settled = AtomicBoolean(false)
 
                 fun closeFile() {
@@ -112,11 +126,18 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                     cleanup()
                     r?.cancel()
                     if (continuation.isActive) {
-                        continuation.resumeWithException(TransportError.Other("${e::class.java.simpleName}: ${e.message}"))
+                        // Oversize stays distinct (Rust's too_large); a download
+                        // file write failure is plain io. Class/bytes/status
+                        // only — never the exception message.
+                        val kind = if (e is ResponseTooLargeException) "oversize" else "io"
+                        val bytes = (e as? ResponseTooLargeException)?.bytesRead ?: progress.bytesRead
+                        continuation.resumeWithException(
+                            TransportError.Other(transportReason(kind, "httpengine", e::class.java.simpleName, bytes, progress.status)),
+                        )
                     }
                 }
 
-                fun answer(info: UrlResponseInfo, whole: Boolean) {
+                fun answer(info: UrlResponseInfo, whole: Boolean, overCapBytes: Long? = null) {
                     watchdogRef.get()?.stop()
                     if (whole) {
                         val stream = file
@@ -142,7 +163,7 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                         // redirect never opened the target, so only a whole
                         // body's partial download is removed.
                         if (whole) cleanup()
-                        continuation.resumeWithException(TransportError.Other("invalid HTTP status"))
+                        continuation.resumeWithException(TransportError.Other(transportReason("invalid_status", "httpengine", "InvalidHttpStatusException", progress.bytesRead, null)))
                         return
                     }
                     val host = logHost(request.url)
@@ -161,12 +182,21 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                         .filterNot { decoded && (it.key.equals("content-encoding", true) || it.key.equals("content-length", true)) }
                         .map { Header(it.key, it.value) }
                     val saving = target != null && whole
-                    continuation.resume(HttpResponse(info.httpStatusCode.toUShort(), headers, request.url, if (saving) ByteArray(0) else body.toByteArray(), if (saving) saved.toULong() else null))
+                    // savedSize is the download's file size, or — with no
+                    // downloadTo asked for — the typed over-cap signal: bytes
+                    // seen past the cap beside the truncated prefix in body.
+                    val savedSize = when {
+                        saving -> saved.toULong()
+                        overCapBytes != null -> overCapBytes.toULong()
+                        else -> null
+                    }
+                    continuation.resume(HttpResponse(info.httpStatusCode.toUShort(), headers, request.url, if (saving) ByteArray(0) else body.toByteArray(), savedSize))
                 }
 
                 val callback = object : UrlRequest.Callback {
                     override fun onRedirectReceived(r: UrlRequest, info: UrlResponseInfo, location: String) {
                         watchdogRef.get()?.stop()
+                        if (isValidHttpStatus(info.httpStatusCode)) progress.status = info.httpStatusCode
                         redirect = info
                         r.cancel()
                     }
@@ -179,6 +209,7 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                             return
                         }
                         watchdogRef.get()?.reset()
+                        if (isValidHttpStatus(info.httpStatusCode)) progress.status = info.httpStatusCode
                         if (target != null) {
                             try {
                                 file = FileOutputStream(target)
@@ -192,7 +223,7 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                     }
 
                     override fun onReadCompleted(r: UrlRequest, info: UrlResponseInfo, buffer: ByteBuffer) {
-                        if (settled.get()) {
+                        if (settled.get() || truncated != null) {
                             closeFile()
                             r.cancel()
                             return
@@ -207,6 +238,7 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                                     val written = channel.write(buffer)
                                     if (written <= 0) throw IOException("short write to download file")
                                     saved += written
+                                    progress.bytesRead = saved
                                 }
                             } catch (e: IOException) {
                                 failWrite(e, r)
@@ -214,27 +246,48 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                             }
                         } else {
                             val remaining = buffer.remaining()
-                            if (body.size() + remaining > MAX_IN_MEMORY_BODY_BYTES) {
-                                failWrite(IOException("response body exceeds $MAX_IN_MEMORY_BODY_BYTES bytes"), r)
-                                return
-                            }
                             val buf = scratch?.takeIf { it.size >= remaining } ?: ByteArray(remaining).also { scratch = it }
                             buffer.get(buf, 0, remaining)
-                            body.write(buf, 0, remaining)
+                            val overCapBytes = appendBounded(body, buf, 0, remaining, maxInMemoryBodyBytes)
+                            progress.bytesRead = overCapBytes ?: body.size().toLong()
+                            if (overCapBytes != null) {
+                                // Over cap: keep the truncated prefix and cancel;
+                                // onCanceled answers with status/headers intact
+                                // instead of failing the hop and discarding its
+                                // Set-Cookie values with the body.
+                                truncated = info to overCapBytes
+                                watchdogRef.get()?.stop()
+                                r.cancel()
+                                return
+                            }
                         }
                         buffer.clear()
                         watchdogRef.get()?.reset()
                         r.read(buffer)
                     }
 
-                    override fun onSucceeded(r: UrlRequest, info: UrlResponseInfo) = answer(info, whole = true)
+                    override fun onSucceeded(r: UrlRequest, info: UrlResponseInfo) {
+                        // A success racing the over-cap cancel still answers
+                        // truncated: the prefix is not the whole body.
+                        val overCap = truncated
+                        if (overCap != null) answer(overCap.first, whole = false, overCapBytes = overCap.second)
+                        else answer(info, whole = true)
+                    }
 
                     override fun onFailed(r: UrlRequest, info: UrlResponseInfo?, error: HttpException) {
                         watchdogRef.get()?.stop()
+                        // The over-cap cancel settling as a failure must not
+                        // discard the status/headers the cancel was preserving.
+                        val overCap = truncated
+                        if (overCap != null) {
+                            answer(overCap.first, whole = false, overCapBytes = overCap.second)
+                            return
+                        }
+                        if (info != null && isValidHttpStatus(info.httpStatusCode)) progress.status = info.httpStatusCode
                         if (settled.compareAndSet(false, true)) {
                             cleanup()
                             if (continuation.isActive) {
-                                continuation.resumeWithException(failure(error))
+                                continuation.resumeWithException(failure(error, progress))
                             }
                         } else {
                             closeFile()
@@ -244,7 +297,9 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                     override fun onCanceled(r: UrlRequest, info: UrlResponseInfo?) {
                         watchdogRef.get()?.stop()
                         val at = redirect
+                        val overCap = truncated
                         when {
+                            overCap != null -> answer(overCap.first, whole = false, overCapBytes = overCap.second)
                             at != null -> answer(at, whole = false)
                             // Every cancel we issue settles first (timeout,
                             // watchdog, failWrite), so an unsettled cancel is
@@ -253,7 +308,7 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                             settled.compareAndSet(false, true) -> {
                                 cleanup()
                                 if (continuation.isActive) {
-                                    continuation.resumeWithException(TransportError.Other("cancelled"))
+                                    continuation.resumeWithException(TransportError.Other(transportReason("other", "httpengine", "Cancelled", progress.bytesRead, progress.status)))
                                 }
                             }
                             else -> closeFile()
@@ -289,7 +344,7 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                             if (settled.compareAndSet(false, true)) {
                                 built.cancel()
                                 if (continuation.isActive) {
-                                    continuation.resumeWithException(TransportError.Timeout("timed out after $timeoutMs ms idle"))
+                                    continuation.resumeWithException(TransportError.Timeout(transportReason("timeout", "httpengine", "IdleTimeout", progress.bytesRead, progress.status)))
                                 }
                             }
                         }
@@ -316,7 +371,7 @@ class AndroidHttpEngine(context: Context) : HttpClient {
                     watchdogRef.get()?.stop()
                     runCatching { call?.cancel() }
                     if (settled.compareAndSet(false, true) && continuation.isActive) {
-                        continuation.resumeWithException(TransportError.Other(e::class.java.simpleName))
+                        continuation.resumeWithException(TransportError.Other(transportReason("other", "httpengine", e, progress)))
                     }
                 }
             }
@@ -355,15 +410,19 @@ class AndroidHttpEngine(context: Context) : HttpClient {
          * As [AndroidHttp]'s: timeouts, then no connection (Rust retries those once), then the rest.
          * A TLS failure (net::ERR_CERT_*) comes as ERROR_OTHER, so it is not retried.
          */
-        fun failure(e: HttpException): TransportError {
-            val reason = "${e::class.java.simpleName}: ${e.message}"
-            if (e !is NetworkException) return TransportError.Other(reason)
+        fun failure(e: HttpException, progress: HopProgress): TransportError {
+            // Slug only: Cronet's message can quote the URL/host. The numeric
+            // errorCode rides along as `code=` — it is the distinct signal
+            // (timed out vs refused vs reset) the class name alone hides.
+            val code = (e as? NetworkException)?.errorCode
+            fun reason(kind: String) = transportReason(kind, "httpengine", e, progress, code)
+            if (e !is NetworkException) return TransportError.Other(reason("other"))
             return when (e.errorCode) {
-                NetworkException.ERROR_TIMED_OUT, NetworkException.ERROR_CONNECTION_TIMED_OUT -> TransportError.Timeout(reason)
+                NetworkException.ERROR_TIMED_OUT, NetworkException.ERROR_CONNECTION_TIMED_OUT -> TransportError.Timeout(reason("timeout"))
                 NetworkException.ERROR_HOSTNAME_NOT_RESOLVED, NetworkException.ERROR_INTERNET_DISCONNECTED, NetworkException.ERROR_NETWORK_CHANGED,
                 NetworkException.ERROR_CONNECTION_CLOSED, NetworkException.ERROR_CONNECTION_REFUSED, NetworkException.ERROR_CONNECTION_RESET,
-                NetworkException.ERROR_ADDRESS_UNREACHABLE, NetworkException.ERROR_QUIC_PROTOCOL_FAILED -> TransportError.Connect(reason)
-                else -> TransportError.Other(reason)
+                NetworkException.ERROR_ADDRESS_UNREACHABLE, NetworkException.ERROR_QUIC_PROTOCOL_FAILED -> TransportError.Connect(reason("connect"))
+                else -> TransportError.Other(reason("io"))
             }
         }
     }

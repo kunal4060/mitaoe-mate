@@ -31,8 +31,8 @@ use erp_proto::auth::{AttemptPermit, FailureKind, GateRefusal, normalise_identif
 use erp_proto::captcha_solver::{CaptchaImage, CaptchaSolver, TemplateCaptchaSolver};
 use erp_proto::error::ErpError;
 use erp_proto::http::{
-    MAX_CAPTCHA_IMAGE_BYTES, MAX_DOWNLOAD_BODY_BYTES, MAX_RESPONSE_BODY_BYTES,
-    MAX_RESPONSE_HEADERS, Method, Request, Response,
+    MAX_CAPTCHA_IMAGE_BYTES, MAX_DOWNLOAD_BODY_BYTES, MAX_RESPONSE_BODY_BYTES, Method, Request,
+    Response,
 };
 use erp_proto::login_flow::{ChallengeOutcome, LoginFlow};
 use erp_proto::pagespec::{PageSpec, Query};
@@ -660,7 +660,7 @@ impl<T: Transport> ErpClient<T> {
             }
             None => self.transport.send(request, body_limit).await,
         };
-        let response = sent.map_err(|error| match error.kind {
+        let mut response = sent.map_err(|error| match error.kind {
             TransportErrorKind::NeverSent | TransportErrorKind::InvalidRequest => {
                 ClientError::Erp(ErpError::NetworkError)
             }
@@ -668,26 +668,33 @@ impl<T: Transport> ErpClient<T> {
                 ClientError::OutcomeUnknown
             }
         })?;
-        // Store `Set-Cookie` BEFORE the caps verdict: an over-cap
-        // or otherwise unusable body (the post-login dashboard
-        // past the old 4 MiB cap) must not take the session
-        // cookies down with it — the ERP did answer and may have
-        // counted the attempt, and the jar is what lets a later
-        // fetch prove the session. The jar re-validates every
-        // line (host pin, name/value syntax, length), so a
-        // response failing caps for bad headers cannot smuggle a
-        // cookie past it; the count slice keeps a flooding
-        // transport from making the jar scan unbounded lines.
-        let cookie_count = response.set_cookies.len().min(MAX_RESPONSE_HEADERS);
-        self.jar.store_from_response(
-            origin.host(),
-            &path,
-            response.set_cookies.get(..cookie_count).unwrap_or_default(),
-            now_unix,
-        );
-        if !response.within_caps(body_limit) {
-            // A transport that did not enforce the streaming cap:
-            // the answer is unusable, the attempt (if any) counted.
+        // Header caps are non-fatal: oversized/invalid nonessential
+        // headers are dropped, never allowed to turn an answered
+        // hop — above all a successful login POST or its redirect
+        // GET — into outcome-unknown. Essential headers survive
+        // wherever they sit in the block (`Location` and
+        // `Content-Type`, `Location` up to its larger bound), as do
+        // valid `Set-Cookie` values up to theirs; status and body
+        // are untouched, so classification proceeds on them exactly
+        // as if the junk had never been sent.
+        response.drop_oversized_nonessential_headers();
+        // Store `Set-Cookie` BEFORE the body-cap verdict: an
+        // over-cap body (the post-login dashboard past the old
+        // 4 MiB cap) must not take the session cookies down with
+        // it — the ERP did answer and may have counted the
+        // attempt, and the jar is what lets a later fetch prove
+        // the session. The jar re-validates every line (host pin,
+        // name/value syntax, length), so a dropped-header response
+        // cannot smuggle a cookie past it; sanitizing above has
+        // already bounded the list a flooding transport can make
+        // the jar scan.
+        self.jar
+            .store_from_response(origin.host(), &path, &response.set_cookies, now_unix);
+        if response.body.len() > body_limit {
+            // A transport that did not enforce the streaming body
+            // cap: the answer is unusable, the attempt (if any)
+            // counted. Only the body is fatal here — headers were
+            // sanitized above.
             return Err(ClientError::OutcomeUnknown);
         }
         Ok(response)

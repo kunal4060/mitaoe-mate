@@ -467,6 +467,116 @@ async fn over_cap_dashboard_keeps_its_session_cookies() {
     assert!(header.contains("dash=mock-dash"), "{header}");
 }
 
+/// Junk header block: past the count cap, plus oversized and
+/// injection-shaped nonessential headers.
+fn junk_headers() -> Vec<(String, String)> {
+    let mut headers: Vec<(String, String)> = (0..200)
+        .map(|i| (format!("x-junk-{i}"), "v".to_string()))
+        .collect();
+    headers.push((
+        "X-Huge".to_string(),
+        "z".repeat(erp_proto::http::MAX_HEADER_VALUE_BYTES + 1),
+    ));
+    headers.push(("Bad Name".to_string(), "v".to_string()));
+    headers.push(("X-Injected".to_string(), "v\r\nInjected: 1".to_string()));
+    headers
+}
+
+#[tokio::test]
+async fn oversized_headers_do_not_kill_a_successful_login() {
+    // The login POST answers 302 buried in junk: >128 headers
+    // ahead of an oversized (>8 KiB) Location, an oversized
+    // session cookie behind invalid ones. The dashboard GET is
+    // buried the same way. Header caps must not turn this
+    // success into outcome-unknown; the redirect is followed,
+    // the cookie kept, the body classified.
+    let (transport, mut client) = setup();
+    script_challenge(&transport);
+    let session_value = "y".repeat(erp_proto::http::MAX_HEADER_VALUE_BYTES + 1024);
+    let mut post_headers = junk_headers();
+    post_headers.push((
+        "Location".to_string(),
+        format!(
+            "/enc-session-1/home?pad={}",
+            "x".repeat(erp_proto::http::MAX_HEADER_VALUE_BYTES)
+        ),
+    ));
+    transport.push_response(
+        302,
+        post_headers,
+        vec![
+            "bad=1\r\nInjected: 1".to_string(),
+            "x".repeat(erp_proto::http::MAX_SET_COOKIE_BYTES + 1),
+            format!("sid={session_value}; Path=/; Secure; HttpOnly"),
+        ],
+        Vec::new(),
+    );
+    let mut dashboard_headers = junk_headers();
+    dashboard_headers.push(("Content-Type".to_string(), "text/html".to_string()));
+    transport.push_response(
+        200,
+        dashboard_headers,
+        Vec::new(),
+        DASHBOARD_PAGE.as_bytes().to_vec(),
+    );
+    fetch_challenge(&mut client).await;
+    client
+        .submit_login(&credentials("Ab3dE"), true, NOW)
+        .await
+        .expect("login succeeds despite oversized headers");
+    assert_eq!(client.state(), SessionState::Active);
+    assert_eq!(transport.remaining(), 0);
+    assert_eq!(
+        client.login_flow().gate().consecutive_credential_failures(),
+        0
+    );
+    let header = client
+        .jar_mut()
+        .cookie_header("https", "mitaoe.mastersofterp.in", "/", NOW)
+        .expect("session cookie kept");
+    assert!(header.contains(&format!("sid={session_value}")), "sid kept");
+    // The oversized Location was followed, not dropped.
+    let requests = transport.requests();
+    let last = requests.last().expect("dashboard request");
+    assert!(
+        last.url.contains("/enc-session-1/home?pad="),
+        "{}",
+        last.url
+    );
+}
+
+#[tokio::test]
+async fn oversized_headers_do_not_mask_a_login_rejection() {
+    // Same junk on a direct 200 rejection: classification comes
+    // from status/body (invalid credentials, budget consumed),
+    // never outcome-unknown/abandon.
+    let (transport, mut client) = setup();
+    script_challenge(&transport);
+    let mut headers = junk_headers();
+    headers.push(("Content-Type".to_string(), "text/html".to_string()));
+    transport.push_response(
+        200,
+        headers,
+        Vec::new(),
+        LOGIN_PAGE
+            .replace(
+                "<h1>Student Login</h1>",
+                "<p>Invalid username or password</p>",
+            )
+            .into_bytes(),
+    );
+    fetch_challenge(&mut client).await;
+    let error = client
+        .submit_login(&credentials("Ab3dE"), true, NOW)
+        .await
+        .expect_err("rejected");
+    assert_eq!(error, ClientError::Erp(ErpError::InvalidCredentials));
+    assert_eq!(
+        client.login_flow().gate().consecutive_credential_failures(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn non_200_login_page_is_server_error_not_layout_drift() {
     // 403/404/429/5xx are the ERP being unavailable/blocking,

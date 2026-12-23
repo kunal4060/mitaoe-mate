@@ -62,6 +62,9 @@ impl Transport for NetTransport {
                     duration.as_millis() + u128::from(duration.subsec_nanos() % 1_000_000 != 0);
                 u32::try_from(ms).unwrap_or(u32::MAX)
             };
+            // Whether `saved_size` in the answer means a file written (this
+            // hop asked for one) or the over-cap signal (it did not).
+            let downloading = hop.download_to.is_some();
             let request =
                 HttpRequest {
                     method: hop.method,
@@ -90,9 +93,25 @@ impl Transport for NetTransport {
                 })?;
             let headers = response.headers.into_iter();
             let headers = headers.map(|h| (h.name, h.value)).collect();
-            Ok(match response.saved_size {
-                Some(size) => HopResponse::saved(response.status, headers, response.url, size),
-                None => HopResponse::whole(response.status, headers, response.url, response.body),
+            Ok(match (response.saved_size, downloading) {
+                (Some(size), true) => {
+                    HopResponse::saved(response.status, headers, response.url, size)
+                }
+                // No download was asked for: `saved_size` is the host's
+                // over-cap signal and `body` its truncated prefix. Status
+                // and headers ride on whole — page-client stores the
+                // `Set-Cookie` values and follows a redirect before any
+                // body read fails as too large.
+                (Some(size), false) => HopResponse::truncated(
+                    response.status,
+                    headers,
+                    response.url,
+                    response.body,
+                    size,
+                ),
+                (None, _) => {
+                    HopResponse::whole(response.status, headers, response.url, response.body)
+                }
             })
         })
     }
@@ -130,22 +149,147 @@ fn on_erp_origin(url: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(['/', '?', '#']))
 }
 
+/// Sanitized failure diagnostics parsed out of a host transport's
+/// `reason` slug (`kind=… stack=… exc=… bytes=… status=… [code=…]`,
+/// built by the Android stacks; see `transportReason` in
+/// `AndroidHttp.kt`). Every field is re-validated against an
+/// allowlist here: the raw reason is never logged or forwarded, so
+/// a host bug (or an older/other platform still sending free text
+/// like "timed out after 90000 ms") degrades to all-`None` instead
+/// of putting a URL, header, body or credential echo in the log.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct TransportDiag {
+    pub(crate) kind: Option<&'static str>,
+    pub(crate) stack: Option<&'static str>,
+    pub(crate) exc: Option<String>,
+    pub(crate) bytes_read: Option<u64>,
+    pub(crate) status: Option<u16>,
+    pub(crate) code: Option<i32>,
+}
+
+impl TransportDiag {
+    pub(crate) fn parse(reason: &str) -> Self {
+        let mut diag = Self::default();
+        for field in reason.split_ascii_whitespace() {
+            let Some((key, value)) = field.split_once('=') else {
+                return Self::default();
+            };
+            match key {
+                "kind" => {
+                    diag.kind = match value {
+                        "timeout" => Some("timeout"),
+                        "connect" => Some("connect"),
+                        "oversize" => Some("oversize"),
+                        "io" => Some("io"),
+                        "other" => Some("other"),
+                        "invalid_status" => Some("invalid_status"),
+                        _ => return Self::default(),
+                    }
+                }
+                "stack" => {
+                    diag.stack = match value {
+                        "urlconnection" => Some("urlconnection"),
+                        "httpengine" => Some("httpengine"),
+                        "reqwest" => Some("reqwest"),
+                        _ => return Self::default(),
+                    }
+                }
+                "exc" => {
+                    if value.is_empty()
+                        || value.len() > 64
+                        || !value
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+                    {
+                        return Self::default();
+                    }
+                    diag.exc = Some(value.to_string());
+                }
+                "bytes" => {
+                    diag.bytes_read = match value {
+                        "-" => None,
+                        _ => match value.parse::<u64>() {
+                            Ok(bytes) => Some(bytes),
+                            Err(_) => return Self::default(),
+                        },
+                    }
+                }
+                "status" => {
+                    diag.status = match value {
+                        "-" => None,
+                        _ => match value.parse::<u16>() {
+                            Ok(status @ 100..=999) => Some(status),
+                            _ => return Self::default(),
+                        },
+                    }
+                }
+                "code" => {
+                    diag.code = match value.parse::<i32>() {
+                        Ok(code @ -100_000..=100_000) => Some(code),
+                        _ => return Self::default(),
+                    }
+                }
+                _ => return Self::default(),
+            }
+        }
+        // A slug must at least name its kind; anything else (free
+        // text that happened to be `key=value` shaped) is not one.
+        if diag.kind.is_none() {
+            return Self::default();
+        }
+        diag
+    }
+
+    /// Canonical re-serialization from the validated fields only —
+    /// safe to log and to carry as the error message.
+    pub(crate) fn slug(&self) -> Option<String> {
+        let kind = self.kind?;
+        let mut slug = format!("kind={kind}");
+        if let Some(stack) = self.stack {
+            slug.push_str(&format!(" stack={stack}"));
+        }
+        if let Some(exc) = &self.exc {
+            slug.push_str(&format!(" exc={exc}"));
+        }
+        match self.bytes_read {
+            Some(bytes) => slug.push_str(&format!(" bytes={bytes}")),
+            None => slug.push_str(" bytes=-"),
+        }
+        match self.status {
+            Some(status) => slug.push_str(&format!(" status={status}")),
+            None => slug.push_str(" status=-"),
+        }
+        if let Some(code) = self.code {
+            slug.push_str(&format!(" code={code}"));
+        }
+        Some(slug)
+    }
+}
+
 /// [`erp_client::Transport`] over the phone's [`NetPort`]: one hop in, one
 /// hop out, redirects returned as-is (the client follows same-host hops
 /// itself and refuses off-pin ones), no cookie store of its own — the
 /// client's host-pinned jar is the only jar, so the `Cookie` header the
 /// client set is forwarded verbatim and raw `Set-Cookie` values come back
 /// in the response headers for the jar. An over-cap body is handed on
-/// for the client's hop to reject after storing those cookies (the
-/// host stack's 16 MiB in-memory buffer is the streaming cap, matching
-/// `MAX_RESPONSE_BODY_BYTES`), never discarded here with its cookies.
+/// for the client's hop to reject after storing those cookies, never
+/// discarded here with its cookies: the host stack answers past its
+/// 16 MiB in-memory cap (matching `MAX_RESPONSE_BODY_BYTES`) with the
+/// status/headers whole, a truncated prefix and the `saved_size`
+/// over-cap signal (no `download_to` is ever set on this path), and this
+/// adapter turns that into a body the hop's cap check rejects — or, for
+/// a redirect, no body at all, so the redirect is followed.
 ///
 /// Failure classification for the attempt gate: a connect failure never
 /// sent anything ([`erp_client::TransportErrorKind::NeverSent`], no
 /// credential budget consumed); a timeout or any other failure may have
 /// reached ERP ([`erp_client::TransportErrorKind::SentUnknown`]), so a
-/// login POST is treated as counted, never as a free retry. Error text
-/// carries no URL, header or body.
+/// login POST is treated as counted, never as a free retry. An over-cap
+/// body stays distinct ([`erp_client::TransportErrorKind::TooLarge`],
+/// gate-equivalent to sent-unknown: ERP did answer) instead of
+/// collapsing into sent-unknown with its reason dropped. Error text is
+/// the validated [`TransportDiag`] slug when the host sent one, else a
+/// fixed string — never a URL, header or body.
 pub(crate) enum ErpTransport {
     Net {
         net: Arc<dyn NetPort>,
@@ -195,10 +339,14 @@ impl ErpTransport {
     /// login POST + redirect GETs). Logs one line per hop —
     /// method, status, body length, header count, elapsed, and
     /// the transport kind slug (`ok` / `never_sent` /
-    /// `sent_unknown` / `too_large` / `invalid_request`) — and
-    /// nothing else: no URL, headers, body or credentials, so a
-    /// slow/oversized dashboard hop is diagnosable from the log
-    /// alone.
+    /// `sent_unknown` / `too_large` / `invalid_request`) — and,
+    /// on failure, the sanitized host diagnostics (failure kind
+    /// `timeout`/`connect`/`oversize`/`io`/`other`/
+    /// `invalid_status`, stack `urlconnection`/`httpengine`,
+    /// exception class, bytes read, status if known, engine
+    /// error code): enough to tell a 90 s dashboard timeout
+    /// from a mid-body drop from an over-cap body, with no URL,
+    /// headers, body or credentials.
     async fn send_hop(
         &self,
         request: erp_proto::http::Request,
@@ -223,13 +371,31 @@ impl ErpTransport {
                 kind = "ok",
                 "erp hop"
             ),
-            Err(error) => tracing::warn!(
-                method,
-                body_limit,
-                elapsed_ms,
-                kind = error.kind.slug(),
-                "erp hop failed"
-            ),
+            Err(error) => {
+                // Re-parse rather than trusting the message: only
+                // allowlisted slug fields reach the log, whatever
+                // transport produced the error.
+                let diag = TransportDiag::parse(&error.message);
+                tracing::warn!(
+                    method,
+                    body_limit,
+                    elapsed_ms,
+                    kind = error.kind.slug(),
+                    diag_kind = diag.kind.unwrap_or("-"),
+                    stack = diag.stack.unwrap_or("-"),
+                    exc = diag.exc.as_deref().unwrap_or("-"),
+                    bytes_read = diag
+                        .bytes_read
+                        .map_or_else(|| "-".to_string(), |bytes| bytes.to_string()),
+                    status = diag
+                        .status
+                        .map_or_else(|| "-".to_string(), |status| status.to_string()),
+                    code = diag
+                        .code
+                        .map_or_else(|| "-".to_string(), |code| code.to_string()),
+                    "erp hop failed"
+                )
+            }
         }
         result
     }
@@ -243,10 +409,8 @@ impl ErpTransport {
         #[cfg(test)]
         use erp_client::Transport as _;
         use erp_client::TransportError as ErpTransportError;
-        // Only the scripted test transport reads the limit; the
-        // Net path hands over-cap bodies on (see below).
-        #[cfg(not(test))]
-        let _ = body_limit;
+        // The limit shapes only the over-cap marker body on the Net
+        // path (see below); whole bodies are handed on as they came.
         match self {
             #[cfg(test)]
             Self::Scripted(scripted) => scripted.send(request, body_limit).await,
@@ -308,51 +472,102 @@ impl ErpTransport {
                         download_to: None,
                     })
                     .await
-                    .map_err(|error| match error {
-                        // No connection was made: nothing left the phone.
-                        TransportError::Connect { .. } => {
-                            ErpTransportError::never_sent("could not connect to ERP")
-                        }
-                        // The request may have reached ERP; its outcome is
-                        // unknown and a login attempt may have counted.
-                        TransportError::Timeout { .. } | TransportError::Other { .. } => {
-                            ErpTransportError::sent_unknown("ERP did not answer")
+                    .map_err(|error| {
+                        let (variant, reason) = match error {
+                            TransportError::Connect { reason } => ("connect", reason),
+                            TransportError::Timeout { reason } => ("timeout", reason),
+                            TransportError::Other { reason } => ("other", reason),
+                        };
+                        let diag = TransportDiag::parse(&reason);
+                        // The validated slug is the message; a host
+                        // reason that is not a slug is dropped, never
+                        // forwarded raw.
+                        let message = diag.slug();
+                        match variant {
+                            // No connection was made: nothing left the phone.
+                            "connect" => ErpTransportError::never_sent(
+                                message.unwrap_or_else(|| "could not connect to ERP".into()),
+                            ),
+                            // ERP answered but the body passed the host
+                            // cap: distinct from a timeout/drop, and
+                            // gate-equivalent to sent-unknown.
+                            _ if diag.kind == Some("oversize") => ErpTransportError::new(
+                                erp_client::TransportErrorKind::TooLarge,
+                                message.unwrap_or_else(|| "ERP response over the size cap".into()),
+                            ),
+                            // Timeout or anything else: the request may
+                            // have reached ERP; its outcome is unknown
+                            // and a login attempt may have counted. The
+                            // slug's diag_kind still tells them apart
+                            // in the hop log.
+                            _ => ErpTransportError::sent_unknown(
+                                message.unwrap_or_else(|| "ERP did not answer".into()),
+                            ),
                         }
                     })?;
-                if response.saved_size.is_some() {
-                    // `download_to` is never set on this path, so a
-                    // saved-to-disk answer is a host bug; its body
-                    // is not in memory to hand on.
-                    return Err(ErpTransportError::new(
-                        erp_client::TransportErrorKind::TooLarge,
-                        "ERP response over the size cap",
-                    ));
-                }
-                // An over-`body_limit` body is handed on, not
-                // rejected here: the host stack has already
-                // buffered it under its own 16 MiB in-memory cap
-                // (matching `MAX_RESPONSE_BODY_BYTES`), so
-                // returning it allocates nothing more, and the
-                // client's hop stores the `Set-Cookie` values
-                // before its caps check rejects the body.
-                // Rejecting here would discard the session
-                // cookies with the body — the original
-                // outcome-unknown login failure.
+                // `download_to` is never set on this path, so a
+                // `saved_size` is the host's typed over-cap signal:
+                // the body passed its 16 MiB in-memory cap and
+                // `response.body` is only the truncated prefix, but
+                // the status and headers — `Set-Cookie` above all —
+                // are whole. It must not become a `TooLarge` error
+                // here: that discarded the session cookies with the
+                // body, surfacing an accepted login as
+                // outcome-unknown. Hand it on instead, shaped so
+                // the client's hop stores the cookies first and
+                // only then rejects the body (its cap check is
+                // `body.len() > body_limit`): a redirect's body is
+                // never read, so it is dropped and the redirect
+                // followed; any other answer keeps a `body_limit + 1`
+                // marker prefix, which that check rejects.
+                let over_cap_bytes = response.saved_size;
                 let set_cookies = response
                     .headers
                     .iter()
                     .filter(|h| h.name.eq_ignore_ascii_case("set-cookie"))
                     .map(|h| h.value.clone())
                     .collect();
+                let headers: Vec<(String, String)> = response
+                    .headers
+                    .into_iter()
+                    .map(|h| (h.name, h.value))
+                    .collect();
+                let body = match over_cap_bytes {
+                    None => response.body,
+                    Some(bytes_seen) => {
+                        let redirect = matches!(response.status, 301 | 302 | 303 | 307 | 308)
+                            && headers
+                                .iter()
+                                .any(|(name, _)| name.eq_ignore_ascii_case("location"));
+                        tracing::warn!(
+                            status = response.status,
+                            bytes_seen,
+                            body_limit,
+                            redirect,
+                            kind = "too_large",
+                            "erp hop over cap; status/headers/cookies preserved"
+                        );
+                        if redirect {
+                            Vec::new()
+                        } else if let Some(marker) = body_limit.checked_add(1) {
+                            let mut body = response.body;
+                            body.truncate(marker);
+                            body.resize(marker, 0);
+                            body
+                        } else {
+                            response.body
+                        }
+                    }
+                };
+                // A whole over-`body_limit` body (under the host cap,
+                // over a smaller per-fetch limit) is likewise handed
+                // on, not rejected here, for the same cookie-first
+                // verdict in the client's hop.
                 Ok(erp_proto::http::Response {
                     status: response.status,
-                    headers: response
-                        .headers
-                        .into_iter()
-                        .map(|h| (h.name, h.value))
-                        .collect(),
+                    headers,
                     set_cookies,
-                    body: response.body,
+                    body,
                 })
             }
         }

@@ -18,7 +18,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use erp_proto::http::{MAX_RESPONSE_HEADERS, Method, Request, Response};
+use erp_proto::http::{
+    MAX_HEADER_VALUE_BYTES, MAX_LOCATION_VALUE_BYTES, MAX_RESPONSE_HEADERS, MAX_SET_COOKIE_BYTES,
+    Method, Request, Response,
+};
 
 use crate::transport::{HopTimeouts, Transport, TransportError, TransportErrorKind};
 
@@ -126,48 +129,65 @@ impl ReqwestTransport {
         }
         let mut response = builder.send().await.map_err(classify_error)?;
 
+        let status = response.status().as_u16();
         // Cap up front when the server declares a length, then
         // enforce while streaming regardless.
-        if response
+        if let Some(len) = response
             .content_length()
-            .is_some_and(|len| len > body_limit as u64)
+            .filter(|len| *len > body_limit as u64)
         {
-            return Err(TransportError::new(
-                TransportErrorKind::TooLarge,
-                "response body over cap",
-            ));
+            return Err(TransportError::too_large(format!(
+                "kind=oversize stack=reqwest exc=ContentLength bytes={len} status={status}"
+            )));
         }
-        let status = response.status().as_u16();
+        // Header caps are non-fatal here too: a header flood or an
+        // oversized junk header must not turn an answered hop —
+        // above all a successful login — into outcome-unknown.
+        // Essentials are collected wherever they sit in the block
+        // (first valid `Location` up to its larger bound, first
+        // `Content-Type`, valid `Set-Cookie` values up to theirs);
+        // other headers are kept in order up to the count cap and
+        // dropped past it or past the generic value cap, so what
+        // we clone stays bounded however much the server sent.
+        // The client's hop sanitizes again before classifying.
         let mut headers: Vec<(String, String)> = Vec::new();
         let mut set_cookies: Vec<String> = Vec::new();
+        let mut seen_location = false;
+        let mut seen_content_type = false;
         for (name, value) in response.headers() {
-            // Silently truncating could drop a Location/Set-Cookie
-            // past the cap and misread the hop; over-cap is an
-            // unreadable response, not a shorter one.
-            if headers.len() + set_cookies.len() >= MAX_RESPONSE_HEADERS {
-                return Err(TransportError::new(
-                    TransportErrorKind::TooLarge,
-                    "response headers over cap",
-                ));
-            }
+            let name = name.as_str();
+            let is_cookie = name.eq_ignore_ascii_case("set-cookie");
+            let is_location = name.eq_ignore_ascii_case("location");
+            let is_content_type = name.eq_ignore_ascii_case("content-type");
             let Ok(value) = value.to_str() else {
                 // A non-UTF8 Location/Set-Cookie cannot be read
                 // faithfully; dropping it would misread the hop
                 // (lost session cookie, lost redirect). Other
                 // headers are diagnostics and may be skipped.
-                if name.as_str().eq_ignore_ascii_case("set-cookie")
-                    || name.as_str().eq_ignore_ascii_case("location")
-                {
+                if is_cookie || is_location {
                     return Err(TransportError::sent_unknown(
                         "ERP answered with an unreadable header",
                     ));
                 }
                 continue;
             };
-            if name.as_str().eq_ignore_ascii_case("set-cookie") {
-                set_cookies.push(value.to_string());
-            } else {
-                headers.push((name.as_str().to_string(), value.to_string()));
+            if is_cookie {
+                if value.len() <= MAX_SET_COOKIE_BYTES && set_cookies.len() < MAX_RESPONSE_HEADERS {
+                    set_cookies.push(value.to_string());
+                }
+            } else if is_location && !seen_location {
+                if value.len() <= MAX_LOCATION_VALUE_BYTES {
+                    headers.push((name.to_string(), value.to_string()));
+                    seen_location = true;
+                }
+            } else if is_content_type && !seen_content_type {
+                if value.len() <= MAX_HEADER_VALUE_BYTES {
+                    headers.push((name.to_string(), value.to_string()));
+                    seen_content_type = true;
+                }
+            } else if value.len() <= MAX_HEADER_VALUE_BYTES && headers.len() < MAX_RESPONSE_HEADERS
+            {
+                headers.push((name.to_string(), value.to_string()));
             }
         }
         let mut body: Vec<u8> = Vec::new();
@@ -175,15 +195,15 @@ impl ReqwestTransport {
             match response.chunk().await {
                 Ok(Some(chunk)) => {
                     if body.len().saturating_add(chunk.len()) > body_limit {
-                        return Err(TransportError::new(
-                            TransportErrorKind::TooLarge,
-                            "response body over cap",
-                        ));
+                        return Err(TransportError::too_large(format!(
+                            "kind=oversize stack=reqwest exc=ResponseTooLarge bytes={} status={status}",
+                            body.len().saturating_add(chunk.len())
+                        )));
                     }
                     body.extend_from_slice(&chunk);
                 }
                 Ok(None) => break,
-                Err(error) => return Err(classify_error(error)),
+                Err(error) => return Err(classify_error_at(error, body.len() as u64, status)),
             }
         }
         Ok(Response {
@@ -216,16 +236,37 @@ impl Transport for ReqwestTransport {
 /// waiting, dropped mid-response, decode) is sent-unknown, the
 /// conservative side for a login attempt. Messages carry no URL.
 fn classify_error(error: reqwest::Error) -> TransportError {
-    if error.is_connect() {
-        TransportError::never_sent("could not connect to the ERP")
-    } else if error.is_builder() {
-        TransportError::new(
-            TransportErrorKind::InvalidRequest,
-            "request could not be built",
-        )
-    } else if error.is_timeout() {
-        TransportError::sent_unknown("ERP did not answer in time")
+    classify_error_at(error, 0, 0)
+}
+
+/// As [`classify_error`], with the bytes read and status when the
+/// failure landed mid-body (0 = not known yet). The message is the
+/// same sanitized slug the Android stacks emit
+/// (`kind=… stack=reqwest exc=… bytes=… status=…`): timeout,
+/// connect and mid-body io stay distinct in logs instead of
+/// collapsing into one sent-unknown line, and reqwest's own error
+/// text (which can quote the URL) never rides along.
+fn classify_error_at(error: reqwest::Error, bytes_read: u64, status: u16) -> TransportError {
+    let bytes = if bytes_read == 0 && status == 0 {
+        "-".to_string()
     } else {
-        TransportError::sent_unknown("connection to the ERP failed mid-request")
+        bytes_read.to_string()
+    };
+    let status = if (100..=999).contains(&status) {
+        status.to_string()
+    } else {
+        "-".to_string()
+    };
+    let slug = |kind: &str| {
+        format!("kind={kind} stack=reqwest exc=ReqwestError bytes={bytes} status={status}")
+    };
+    if error.is_connect() {
+        TransportError::never_sent(slug("connect"))
+    } else if error.is_builder() {
+        TransportError::new(TransportErrorKind::InvalidRequest, slug("other"))
+    } else if error.is_timeout() {
+        TransportError::sent_unknown(slug("timeout"))
+    } else {
+        TransportError::sent_unknown(slug("io"))
     }
 }

@@ -89,6 +89,16 @@ enum Body {
     Whole(Vec<u8>),
     /// Written to the hop's `download_to`; its size.
     Saved(u64),
+    /// Past the transport's in-memory cap: only the prefix was kept, and
+    /// `size` is how many bytes had been seen when the read stopped (past
+    /// the cap; a lower bound on the true size). Status and headers are
+    /// whole — `Set-Cookie` above all — so the client stores cookies and
+    /// follows a redirect exactly as for a whole answer; only reading the
+    /// body fails, as too large, never as a silently truncated page.
+    Truncated {
+        prefix: Vec<u8>,
+        size: u64,
+    },
     #[cfg(feature = "reqwest")]
     Stream(reqwest::Response),
 }
@@ -122,10 +132,43 @@ impl HopResponse {
         }
     }
 
+    /// The answer of a transport whose in-memory cap the body passed:
+    /// status and headers whole, `prefix` the body's truncated head, and
+    /// `size` the bytes seen when the read stopped (a lower bound).
+    pub fn truncated(
+        status: u16,
+        headers: Vec<(String, String)>,
+        url: String,
+        prefix: Vec<u8>,
+        size: u64,
+    ) -> Self {
+        Self {
+            status,
+            headers,
+            url,
+            body: Body::Truncated { prefix, size },
+        }
+    }
+
     /// The size of a body the transport wrote to the hop's `download_to`.
     pub fn saved_size(&self) -> Option<u64> {
         match self.body {
             Body::Saved(size) => Some(size),
+            _ => None,
+        }
+    }
+
+    /// Whether the body passed the transport's in-memory cap and only its
+    /// prefix was kept (see [`Self::truncated`]); reading it fails.
+    pub fn is_truncated(&self) -> bool {
+        matches!(self.body, Body::Truncated { .. })
+    }
+
+    /// The truncated body's kept prefix, for classification/diagnostics
+    /// only — never the whole page (see [`Self::is_truncated`]).
+    pub fn truncated_prefix(&self) -> Option<&[u8]> {
+        match &self.body {
+            Body::Truncated { prefix, .. } => Some(prefix),
             _ => None,
         }
     }
@@ -144,6 +187,7 @@ impl HopResponse {
         match &self.body {
             Body::Whole(bytes) => Some(bytes.len() as u64),
             Body::Saved(size) => Some(*size),
+            Body::Truncated { size, .. } => Some(*size),
             #[cfg(feature = "reqwest")]
             Body::Stream(response) => response.content_length(),
         }
@@ -169,6 +213,11 @@ impl HopResponse {
             Body::Saved(_) => Err(TransportError::Other(
                 "response body was saved to a file".to_string(),
             )),
+            // Only the prefix survived the cap: handing it out would let a
+            // caller parse a truncated page as the whole answer.
+            Body::Truncated { .. } => Err(TransportError::Other(
+                "response body over cap (truncated)".to_string(),
+            )),
             #[cfg(feature = "reqwest")]
             Body::Stream(response) => Ok(response.chunk().await?.map(|bytes| bytes.to_vec())),
         }
@@ -180,6 +229,9 @@ impl HopResponse {
             Body::Whole(bytes) => Ok(bytes),
             Body::Saved(_) => Err(TransportError::Other(
                 "response body was saved to a file".to_string(),
+            )),
+            Body::Truncated { .. } => Err(TransportError::Other(
+                "response body over cap (truncated)".to_string(),
             )),
             #[cfg(feature = "reqwest")]
             Body::Stream(response) => Ok(response.bytes().await?.to_vec()),

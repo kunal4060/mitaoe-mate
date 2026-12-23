@@ -29,6 +29,7 @@ import mitaoemate.core.HttpResponse
 import mitaoemate.core.NetPort
 import mitaoemate.core.ProofOpened
 import mitaoemate.core.TransportError
+import mitaoemate.data.isErpHttpsUrl
 import mitaoemate.data.PROOF_IDLE_MS
 import mitaoemate.data.PROOF_MAX_MESSAGE
 import mitaoemate.data.Refused
@@ -47,6 +48,30 @@ internal interface WsSink {
     fun onOpen(id: ULong)
     fun onText(id: ULong, text: String)
     fun onClosed(id: ULong, reason: String)
+}
+
+/**
+ * ERP hops — the login POST and its redirect GETs above all — always ride [AndroidHttp]
+ * (HttpURLConnection), never Cronet, whatever the HttpEngine setting says (it defaults on,
+ * and a persisted on survives any default change). Cronet has no connect timeout to set, so
+ * it silently ignores the hop's `connectTimeoutMs` (15 s for ERP) and a black-holed connect
+ * burns the whole 90 s login budget; it surfaces a 3xx only by cancelling the request and
+ * answering from `onCanceled`, racing the timeout/failure callbacks for the redirect's
+ * `Set-Cookie`; and a TLS certificate failure arrives as `ERROR_OTHER`, which maps to
+ * [TransportError.Other] — "sent, outcome unknown", consuming a login attempt — where
+ * HttpURLConnection's `SSLException` maps to [TransportError.Connect] ("never sent").
+ * HttpURLConnection honours the connect timeout, returns the 3xx directly, and classifies
+ * TLS as never-sent, so the ERP host is pinned to it; every other host keeps the chosen
+ * stack. Exact-host matching is [isErpHttpsUrl]'s (https, default port, no userinfo), so a
+ * lookalike or userinfo-disguised URL cannot borrow the pin — it just takes the other stack,
+ * which still refuses non-web URLs itself.
+ */
+internal class ErpPinnedHttpClient(
+    private val erp: HttpClient,
+    private val other: HttpClient,
+) : HttpClient {
+    override suspend fun send(request: HttpRequest): HttpResponse =
+        if (isErpHttpsUrl(request.url)) erp.send(request) else other.send(request)
 }
 
 /**
@@ -74,7 +99,12 @@ class AndroidNetPort internal constructor(
 
     constructor(context: Context, useHttpEngine: Boolean, inspectTraffic: Boolean) : this(
         http = if (useHttpEngine && !inspectTraffic && Build.VERSION.SDK_INT >= 34) {
-            AndroidHttpEngine(context)
+            // Inspect Traffic already forces AndroidHttp for every host (proxy + user
+            // CAs); here only the ERP host is pinned to it (see ErpPinnedHttpClient).
+            ErpPinnedHttpClient(
+                erp = AndroidHttp(inspectProxy = null, inspectCas = emptyList()),
+                other = AndroidHttpEngine(context),
+            )
         } else {
             androidHttpFor(context, inspectTraffic)
         },

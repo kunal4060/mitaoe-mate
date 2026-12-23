@@ -89,7 +89,9 @@ actual object AppCore : CoreHolder() {
         // Developer UI is showing it as on.
         val inspectTraffic = s.inspectTraffic && debuggable && s.developerEnabled
         val engine = s.httpEngine && !inspectTraffic && Build.VERSION.SDK_INT >= 34
-        logInfoSafely("core", "http transport", fields = mapOf("stack" to if (engine) "httpengine" else "urlconnection"))
+        // ERP hops are pinned to HttpURLConnection even on the HttpEngine stack
+        // (ErpPinnedHttpClient); the log must not claim login rode Cronet.
+        logInfoSafely("core", "http transport", fields = mapOf("stack" to if (engine) "httpengine+erp-urlencoded" else "urlconnection"))
         val net = AndroidNetPort(app, useHttpEngine = engine, inspectTraffic = inspectTraffic)
         this.net = net
         val packageInfo = runCatching { app.packageManager.getPackageInfo(app.packageName, 0) }.getOrNull()

@@ -1,9 +1,14 @@
 package mitaoemate.host
 
 import java.io.BufferedReader
+import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.io.InputStreamReader
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.test.Test
@@ -16,6 +21,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mitaoemate.core.Header
 import mitaoemate.core.HttpRequest
+import mitaoemate.core.HttpResponse
 import mitaoemate.core.TransportError
 
 class AndroidHttpTest {
@@ -244,6 +250,266 @@ class AndroidHttpTest {
         assertTrue(isWebUrl("http://example.com/x"))
         assertFalse(isWebUrl("file:///etc/passwd"))
         assertFalse(isWebUrl("not a url?token=secret"))
+    }
+
+    @Test
+    fun `erp hops are pinned to urlconnection whatever the engine setting`() {
+        // Login must never ride Cronet (no connect timeout, redirect-by-cancel,
+        // TLS as Other/sent-unknown): the exact ERP https host goes to the
+        // HttpURLConnection client, everything else to the chosen stack.
+        val seen = mutableListOf<String>()
+        fun fake(name: String) = object : HttpClient {
+            override suspend fun send(request: HttpRequest): HttpResponse {
+                seen += name
+                return HttpResponse(200u.toUShort(), emptyList(), request.url, ByteArray(0), null)
+            }
+        }
+        val client = ErpPinnedHttpClient(erp = fake("urlconnection"), other = fake("cronet"))
+        fun route(method: String, url: String): String {
+            seen.clear()
+            runBlocking {
+                withTimeout(10_000) {
+                    client.send(HttpRequest(method, url, emptyList(), ByteArray(0), 90_000u, 15_000u, null))
+                }
+            }
+            return seen.single()
+        }
+        assertEquals("urlconnection", route("POST", "https://mitaoe.mastersofterp.in/erp/login"))
+        assertEquals("urlconnection", route("GET", "https://mitaoe.mastersofterp.in/erp/content"))
+        assertEquals("urlconnection", route("GET", "https://MITAOE.MASTERSOFTERP.IN:443/erp/content"))
+        assertEquals("cronet", route("GET", "https://github.com/kunal4060/mitaoe-mate"))
+        // Lookalikes and disguises do not borrow the pin.
+        assertEquals("cronet", route("GET", "https://sub.mitaoe.mastersofterp.in/erp/content"))
+        assertEquals("cronet", route("GET", "https://mitaoe.mastersofterp.in.evil.example/erp/login"))
+        assertEquals("cronet", route("GET", "https://mitaoe.mastersofterp.in@evil.example/erp/login"))
+        assertEquals("cronet", route("GET", "https://mitaoe.mastersofterp.in:8443/erp/login"))
+        // Plain http is not the ERP origin Rust pins to; it keeps the other
+        // stack (which still refuses non-web URLs itself).
+        assertEquals("cronet", route("GET", "http://mitaoe.mastersofterp.in/erp/login"))
+    }
+
+    @Test
+    fun `redirect hop returns 3xx with set-cookie and is not followed`() {
+        // The login POST's answer: HttpURLConnection hands the 302 and its
+        // Set-Cookie straight back for Rust to follow/store — no cancel race
+        // that could drop the cookie or report the hop as failed.
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            server.soTimeout = 5_000
+            val requests = AtomicInteger(0)
+            val workerError = AtomicReference<Throwable?>(null)
+            val worker = thread(isDaemon = true) {
+                try {
+                    server.accept().use { socket ->
+                        requests.incrementAndGet()
+                        socket.soTimeout = 5_000
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        socket.getOutputStream().write(
+                            (
+                                "HTTP/1.1 302 Found\r\n" +
+                                    "Location: /erp/content\r\n" +
+                                    "Set-Cookie: JSESSIONID=abc123; Path=/erp\r\n" +
+                                    "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                                ).toByteArray(),
+                        )
+                    }
+                } catch (e: Throwable) {
+                    workerError.set(e)
+                }
+            }
+            val client = AndroidHttp(inspectProxy = null, inspectCas = emptyList())
+            val response = runBlocking {
+                withTimeout(10_000) {
+                    client.send(
+                        HttpRequest(
+                            "POST",
+                            "http://127.0.0.1:${server.localPort}/erp/login",
+                            emptyList(),
+                            "user=x".encodeToByteArray(),
+                            5_000u,
+                            5_000u,
+                            null,
+                        ),
+                    )
+                }
+            }
+            worker.join(5_000)
+            assertFalse(worker.isAlive, "redirect worker did not finish")
+            assertNull(workerError.get(), "redirect worker failed: ${workerError.get()}")
+            assertEquals(1, requests.get(), "redirect must not be followed by the transport")
+            assertEquals(302u.toUShort(), response.status)
+            assertEquals(
+                listOf("JSESSIONID=abc123; Path=/erp"),
+                response.headers.filter { it.name.equals("set-cookie", ignoreCase = true) }.map { it.value },
+            )
+            assertEquals(
+                listOf("/erp/content"),
+                response.headers.filter { it.name.equals("location", ignoreCase = true) }.map { it.value },
+            )
+        }
+    }
+
+    @Test
+    fun `failure slug is sanitized and kinds stay distinct`() {
+        val progress = HopProgress().also { it.status = 200; it.bytesRead = 4096 }
+        // The exception message (here quoting a URL with a secret) never
+        // rides along: class, bytes and status only.
+        val timeout = urlConnectionFailure(
+            SocketTimeoutException("https://mitaoe.mastersofterp.in/login?token=secret"),
+            progress,
+        )
+        assertTrue(timeout is TransportError.Timeout)
+        assertEquals(
+            "kind=timeout stack=urlconnection exc=SocketTimeoutException bytes=4096 status=200",
+            (timeout as TransportError.Timeout).reason,
+        )
+        val connect = urlConnectionFailure(ConnectException("refused secret"), HopProgress())
+        assertTrue(connect is TransportError.Connect)
+        assertEquals(
+            "kind=connect stack=urlconnection exc=ConnectException bytes=0 status=-",
+            (connect as TransportError.Connect).reason,
+        )
+        val io = urlConnectionFailure(IOException("dropped secret"), progress)
+        assertTrue(io is TransportError.Other)
+        assertEquals(
+            "kind=io stack=urlconnection exc=IOException bytes=4096 status=200",
+            (io as TransportError.Other).reason,
+        )
+        // Oversize is its own kind with the byte count that passed the
+        // cap, not a generic io failure.
+        val oversize = urlConnectionFailure(ResponseTooLargeException(16_777_217), progress)
+        assertTrue(oversize is TransportError.Other)
+        assertEquals(
+            "kind=oversize stack=urlconnection exc=ResponseTooLargeException bytes=16777217 status=200",
+            (oversize as TransportError.Other).reason,
+        )
+        val invalid = urlConnectionFailure(InvalidHttpStatusException(), progress)
+        assertEquals(
+            "kind=invalid_status stack=urlconnection exc=InvalidHttpStatusException bytes=4096 status=-",
+            (invalid as TransportError.Other).reason,
+        )
+        // Builder-level sanitization: a hostile class name and an
+        // out-of-range status cannot smuggle text into the slug.
+        assertEquals(
+            "kind=other stack=httpengine exc=BadClass bytes=- status=- code=-105",
+            transportReason("other", "httpengine", "Bad Class/../secret", null, 99999, -105),
+        )
+    }
+
+    @Test
+    fun `readBounded truncates past the cap instead of throwing the hop away`() {
+        val progress = HopProgress()
+        val whole = readBounded(ByteArrayInputStream(ByteArray(100)), 1024, progress)
+        assertEquals(100, whole.bytes.size)
+        assertNull(whole.overCapBytes)
+        assertEquals(100L, progress.bytesRead)
+        // Exactly at the cap is whole, not truncated.
+        val atCap = readBounded(ByteArrayInputStream(ByteArray(1024) { 7 }), 1024, progress)
+        assertEquals(1024, atCap.bytes.size)
+        assertNull(atCap.overCapBytes)
+        // Past it: the prefix is exactly the cap and the signal names how
+        // many bytes had been seen — the hop answers, it does not throw.
+        val over = readBounded(ByteArrayInputStream(ByteArray(4096) { 7 }), 1024, progress)
+        assertEquals(1024, over.bytes.size)
+        assertTrue(over.bytes.all { it == 7.toByte() })
+        assertTrue((over.overCapBytes ?: 0) > 1024, "overCapBytes=${over.overCapBytes}")
+        assertEquals(over.overCapBytes, progress.bytesRead)
+    }
+
+    @Test
+    fun `over-cap hop preserves status headers and set-cookie with truncated body`() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            server.soTimeout = 5_000
+            val workerError = AtomicReference<Throwable?>(null)
+            val worker = thread(isDaemon = true) {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5_000
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val out = socket.getOutputStream()
+                        out.write(
+                            ("HTTP/1.1 302 Found\r\n" +
+                                "Location: /erp/content\r\n" +
+                                "Set-Cookie: JSESSIONID=abc123; Path=/erp; Secure; HttpOnly\r\n" +
+                                "Set-Cookie: prefs=dark; Path=/\r\n" +
+                                "Content-Length: 4096\r\nConnection: close\r\n\r\n").toByteArray(),
+                        )
+                        out.write(ByteArray(4096) { 'x'.code.toByte() })
+                        out.flush()
+                    }
+                } catch (e: Throwable) {
+                    workerError.set(e)
+                }
+            }
+            // A 1 KiB cap stands in for the 16 MiB one (same code path).
+            val client = AndroidHttp(inspectProxy = null, inspectCas = emptyList(), maxInMemoryBodyBytes = 1024)
+            val response = runBlocking {
+                withTimeout(10_000) {
+                    client.send(HttpRequest("POST", "http://127.0.0.1:${server.localPort}/login", emptyList(), ByteArray(0), 5_000u, 5_000u, null))
+                }
+            }
+            worker.join(5_000)
+            assertFalse(worker.isAlive, "over-cap worker did not finish")
+            assertNull(workerError.get(), "over-cap worker failed: ${workerError.get()}")
+            // Never a generic Other discarding the hop: status, Location and
+            // both Set-Cookie values survive, body is the truncated prefix,
+            // and savedSize (no downloadTo was asked for) is the signal.
+            assertEquals(302u.toUShort(), response.status)
+            assertEquals(
+                listOf("JSESSIONID=abc123; Path=/erp; Secure; HttpOnly", "prefs=dark; Path=/"),
+                response.headers.filter { it.name.equals("set-cookie", ignoreCase = true) }.map { it.value },
+            )
+            assertEquals(
+                listOf("/erp/content"),
+                response.headers.filter { it.name.equals("location", ignoreCase = true) }.map { it.value },
+            )
+            assertEquals(1024, response.body.size)
+            assertTrue(response.body.all { it == 'x'.code.toByte() })
+            assertTrue((response.savedSize ?: 0uL) > 1024uL, "savedSize=${response.savedSize}")
+        }
+    }
+
+    @Test
+    fun `whole-hop timeout slug names stack and progress without the url`() {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+            server.soTimeout = 5_000
+            val worker = thread(isDaemon = true) {
+                runCatching {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5_000
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        Thread.sleep(2_000)
+                    }
+                }
+            }
+            val client = AndroidHttp(inspectProxy = null, inspectCas = emptyList())
+            val error = assertFailsWith<TransportError.Timeout> {
+                runBlocking {
+                    withTimeout(10_000) {
+                        client.send(
+                            HttpRequest("GET", "http://127.0.0.1:${server.localPort}/login?token=secret", emptyList(), ByteArray(0), 300u, 5_000u, null),
+                        )
+                    }
+                }
+            }
+            // Either the whole-hop timer or the socket read timeout may
+            // settle first; both are the timeout kind on this stack,
+            // with no URL/secret in the reason.
+            assertTrue(error.reason.startsWith("kind=timeout stack=urlconnection exc="), error.reason)
+            assertTrue("secret" !in error.reason && "127.0.0.1" !in error.reason, error.reason)
+            worker.join(5_000)
+        }
     }
 
     @Test

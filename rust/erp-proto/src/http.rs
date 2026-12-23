@@ -88,32 +88,9 @@ impl Request {
     /// Same syntax rule as [`Response::within_caps`].
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         let (name, value) = (name.into(), value.into());
-        let valid_name = !name.is_empty()
-            && name.len() <= MAX_HEADER_NAME_BYTES
-            && name.bytes().all(|b| {
-                b.is_ascii_alphanumeric()
-                    || matches!(
-                        b,
-                        b'!' | b'#'
-                            | b'$'
-                            | b'%'
-                            | b'&'
-                            | b'\''
-                            | b'*'
-                            | b'+'
-                            | b'-'
-                            | b'.'
-                            | b'^'
-                            | b'_'
-                            | b'`'
-                            | b'|'
-                            | b'~'
-                    )
-            });
-        let valid_value = value.len() <= MAX_HEADER_VALUE_BYTES
-            && value
-                .bytes()
-                .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b) || b >= 0x80);
+        let valid_name = valid_header_name(&name);
+        let valid_value =
+            value.len() <= MAX_HEADER_VALUE_BYTES && valid_header_value_syntax(&value);
         // Count cap as well as syntax: server-derived header lists
         // (e.g. forwarding a response's headers) must not grow a
         // request without bound. Same ceiling as responses.
@@ -186,6 +163,64 @@ pub const MAX_CAPTCHA_IMAGE_BYTES: usize = 512 * 1024;
 pub const MAX_RESPONSE_HEADERS: usize = 128;
 pub const MAX_HEADER_NAME_BYTES: usize = 256;
 pub const MAX_HEADER_VALUE_BYTES: usize = 8 * 1024;
+/// Longest `Location` value kept. A redirect target is essential —
+/// dropping it loses the post-login dashboard hop — and an ERP
+/// session-scoped URL can legitimately run past the generic header
+/// cap, so `Location` gets its own, larger bound. Still bounded: a
+/// value past this is dropped by
+/// [`Response::drop_oversized_nonessential_headers`], never followed.
+pub const MAX_LOCATION_VALUE_BYTES: usize = 64 * 1024;
+/// Longest single `Set-Cookie` value kept. A session cookie is
+/// essential — dropping it loses the login the body just proved —
+/// and an ASP.NET auth cookie can run past the generic header cap,
+/// so cookies get the same larger bound as `Location`. The cookie
+/// jar enforces this same constant when storing.
+pub const MAX_SET_COOKIE_BYTES: usize = 64 * 1024;
+
+/// RFC 9110 token characters for a field name.
+fn valid_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_HEADER_NAME_BYTES
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+/// Field-value syntax, length aside: HTAB and visible/obs-text
+/// bytes, never other controls (CR/LF above all).
+fn valid_header_value_syntax(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b) || b >= 0x80)
+}
+
+/// The value-length cap for a response header: `Location` is
+/// essential and gets its larger bound, everything else the
+/// generic one.
+fn header_value_cap(name: &str) -> usize {
+    if name.eq_ignore_ascii_case("location") {
+        MAX_LOCATION_VALUE_BYTES
+    } else {
+        MAX_HEADER_VALUE_BYTES
+    }
+}
 
 /// One response, redirects unfollowed. `set_cookies` carries each raw
 /// `Set-Cookie` header value for the host's cookie jar to store.
@@ -213,50 +248,89 @@ impl Response {
     /// whitespace/control bytes (or a value/cookie carrying CR/LF)
     /// is not a header a transport may hand onward — re-emitting it
     /// anywhere would be header injection — so it fails the check
-    /// like an oversized one. Transports enforce the same limits
-    /// while streaming; this catches a transport that did not.
+    /// like an oversized one. `Location` and `Set-Cookie` are
+    /// essential and get their larger bounds
+    /// ([`MAX_LOCATION_VALUE_BYTES`], [`MAX_SET_COOKIE_BYTES`]).
+    /// Transports enforce the same limits while streaming; this
+    /// catches a transport that did not.
     pub fn within_caps(&self, body_limit: usize) -> bool {
-        // RFC 9110 token characters for a field name; a field value
-        // may carry HTAB and visible/obs-text bytes, never other
-        // controls (CR/LF above all).
-        let valid_name = |name: &str| {
-            !name.is_empty()
-                && name.len() <= MAX_HEADER_NAME_BYTES
-                && name.bytes().all(|b| {
-                    b.is_ascii_alphanumeric()
-                        || matches!(
-                            b,
-                            b'!' | b'#'
-                                | b'$'
-                                | b'%'
-                                | b'&'
-                                | b'\''
-                                | b'*'
-                                | b'+'
-                                | b'-'
-                                | b'.'
-                                | b'^'
-                                | b'_'
-                                | b'`'
-                                | b'|'
-                                | b'~'
-                        )
-                })
-        };
-        let valid_value = |value: &str| {
-            value.len() <= MAX_HEADER_VALUE_BYTES
-                && value
-                    .bytes()
-                    .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b) || b >= 0x80)
-        };
         self.body.len() <= body_limit
             && self.headers.len() <= MAX_RESPONSE_HEADERS
             && self.set_cookies.len() <= MAX_RESPONSE_HEADERS
-            && self
-                .headers
-                .iter()
-                .all(|(name, value)| valid_name(name) && valid_value(value))
-            && self.set_cookies.iter().all(|cookie| valid_value(cookie))
+            && self.headers.iter().all(|(name, value)| {
+                valid_header_name(name)
+                    && value.len() <= header_value_cap(name)
+                    && valid_header_value_syntax(value)
+            })
+            && self.set_cookies.iter().all(|cookie| {
+                cookie.len() <= MAX_SET_COOKIE_BYTES && valid_header_value_syntax(cookie)
+            })
+    }
+
+    /// Drop headers/cookies that are oversized or syntactically
+    /// invalid instead of letting them fail the whole response.
+    ///
+    /// A header block is server-controlled decoration around the
+    /// answer that matters — status, body and session cookies. An
+    /// ERP (or a proxy in front of it) answering a successful login
+    /// with more than [`MAX_RESPONSE_HEADERS`] headers, or one
+    /// junk header past [`MAX_HEADER_VALUE_BYTES`], must not turn
+    /// that success into an outcome-unknown: the nonessential
+    /// headers are dropped and classification proceeds on
+    /// status/body exactly as if they had never been sent.
+    ///
+    /// What is preserved, in priority order:
+    /// - the first syntactically valid `Location` (up to
+    ///   [`MAX_LOCATION_VALUE_BYTES`]) and first valid
+    ///   `Content-Type`, wherever they sit in the block — junk
+    ///   headers ahead of them cannot push them past the count cap;
+    /// - every other valid, in-cap header, in order, up to
+    ///   [`MAX_RESPONSE_HEADERS`] total;
+    /// - syntactically valid `Set-Cookie` values up to
+    ///   [`MAX_SET_COOKIE_BYTES`] each, scanning the whole list so
+    ///   invalid/oversized entries ahead of the session cookie do
+    ///   not consume its slot, up to [`MAX_RESPONSE_HEADERS`].
+    ///
+    /// Status and body are untouched: an over-cap *body* stays
+    /// fatal at the caller, exactly as before. After this call the
+    /// response satisfies [`Response::within_caps`] for any body
+    /// limit the body itself satisfies.
+    pub fn drop_oversized_nonessential_headers(&mut self) {
+        let mut keep = vec![false; self.headers.len()];
+        let mut kept = 0usize;
+        // Essential headers first, regardless of position.
+        for essential in ["location", "content-type"] {
+            for (flag, (name, value)) in keep.iter_mut().zip(self.headers.iter()) {
+                if name.eq_ignore_ascii_case(essential)
+                    && valid_header_name(name)
+                    && value.len() <= header_value_cap(name)
+                    && valid_header_value_syntax(value)
+                {
+                    *flag = true;
+                    kept += 1;
+                    break;
+                }
+            }
+        }
+        for (flag, (name, value)) in keep.iter_mut().zip(self.headers.iter()) {
+            if kept >= MAX_RESPONSE_HEADERS {
+                break;
+            }
+            if !*flag
+                && valid_header_name(name)
+                && value.len() <= header_value_cap(name)
+                && valid_header_value_syntax(value)
+            {
+                *flag = true;
+                kept += 1;
+            }
+        }
+        let mut flags = keep.into_iter();
+        self.headers.retain(|_| flags.next().unwrap_or(false));
+        self.set_cookies.retain(|cookie| {
+            cookie.len() <= MAX_SET_COOKIE_BYTES && valid_header_value_syntax(cookie)
+        });
+        self.set_cookies.truncate(MAX_RESPONSE_HEADERS);
     }
 
     /// Body as text, lossy: ERP pages are HTML/JSON, and a stray byte must
@@ -357,9 +431,31 @@ mod tests {
             .collect();
         assert!(!many_headers.within_caps(MAX_RESPONSE_BODY_BYTES));
 
+        // Essential headers get their larger bounds: a session
+        // cookie or redirect target past the generic 8 KiB cap is
+        // still inside caps, past its own bound it is not.
         let mut long_cookie = ok.clone();
         long_cookie.set_cookies = vec!["x".repeat(MAX_HEADER_VALUE_BYTES + 1)];
+        assert!(long_cookie.within_caps(MAX_RESPONSE_BODY_BYTES));
+        long_cookie.set_cookies = vec!["x".repeat(MAX_SET_COOKIE_BYTES + 1)];
         assert!(!long_cookie.within_caps(MAX_RESPONSE_BODY_BYTES));
+
+        let mut long_location = ok.clone();
+        long_location.headers = vec![(
+            "Location".into(),
+            format!("/home?{}", "x".repeat(MAX_HEADER_VALUE_BYTES)),
+        )];
+        assert!(long_location.within_caps(MAX_RESPONSE_BODY_BYTES));
+        long_location.headers = vec![(
+            "Location".into(),
+            format!("/home?{}", "x".repeat(MAX_LOCATION_VALUE_BYTES)),
+        )];
+        assert!(!long_location.within_caps(MAX_RESPONSE_BODY_BYTES));
+
+        // A nonessential header past the generic cap still fails.
+        let mut long_junk = ok.clone();
+        long_junk.headers = vec![("X-Junk".into(), "x".repeat(MAX_HEADER_VALUE_BYTES + 1))];
+        assert!(!long_junk.within_caps(MAX_RESPONSE_BODY_BYTES));
 
         // Header injection shapes fail the cap check too: a name or
         // value carrying CR/LF (or a name with whitespace) is not a
@@ -381,6 +477,77 @@ mod tests {
         let mut bad_cookie = ok;
         bad_cookie.set_cookies = vec!["sid=abc\r\nInjected: 1".into()];
         assert!(!bad_cookie.within_caps(MAX_RESPONSE_BODY_BYTES));
+    }
+
+    #[test]
+    fn dropping_oversized_headers_preserves_essentials_and_body() {
+        // A successful-login-shaped answer buried in junk: more
+        // than the count cap of headers ahead of the essentials,
+        // oversized and injection-shaped nonessential headers, an
+        // oversized-but-essential Location and session cookie, and
+        // invalid cookies ahead of the real one.
+        let location = format!("/home?{}", "x".repeat(MAX_HEADER_VALUE_BYTES));
+        let session_cookie = format!("sid={}; Path=/", "y".repeat(MAX_HEADER_VALUE_BYTES));
+        let mut headers: Vec<(String, String)> = (0..MAX_RESPONSE_HEADERS + 50)
+            .map(|i| (format!("x-junk-{i}"), "v".into()))
+            .collect();
+        headers.push(("X-Huge".into(), "z".repeat(MAX_HEADER_VALUE_BYTES + 1)));
+        headers.push(("Bad Name".into(), "v".into()));
+        headers.push(("X-Injected".into(), "v\r\nInjected: 1".into()));
+        headers.push(("Location".into(), location.clone()));
+        headers.push(("Content-Type".into(), "text/html".into()));
+        let mut set_cookies = vec![
+            "bad=1\r\nInjected: 1".to_string(),
+            "x".repeat(MAX_SET_COOKIE_BYTES + 1),
+        ];
+        set_cookies.push(session_cookie.clone());
+        let mut response = Response {
+            status: 302,
+            headers,
+            set_cookies,
+            body: b"dashboard".to_vec(),
+        };
+        assert!(!response.within_caps(MAX_RESPONSE_BODY_BYTES));
+
+        response.drop_oversized_nonessential_headers();
+
+        assert_eq!(response.status, 302);
+        assert_eq!(response.body, b"dashboard".to_vec());
+        assert!(response.headers.len() <= MAX_RESPONSE_HEADERS);
+        assert_eq!(response.header("location"), Some(location.as_str()));
+        assert_eq!(response.header("content-type"), Some("text/html"));
+        assert_eq!(response.header("x-huge"), None);
+        assert_eq!(response.header("x-injected"), None);
+        assert_eq!(response.set_cookies, vec![session_cookie]);
+        assert!(response.within_caps(MAX_RESPONSE_BODY_BYTES));
+
+        // A Location past even its essential bound is dropped,
+        // not followed; the rest of the answer survives.
+        let mut response = Response {
+            status: 302,
+            headers: vec![(
+                "Location".into(),
+                format!("/home?{}", "x".repeat(MAX_LOCATION_VALUE_BYTES)),
+            )],
+            set_cookies: Vec::new(),
+            body: Vec::new(),
+        };
+        response.drop_oversized_nonessential_headers();
+        assert_eq!(response.header("location"), None);
+        assert!(response.within_caps(MAX_RESPONSE_BODY_BYTES));
+
+        // The body is never sanitized away: an over-cap body
+        // still fails caps after header dropping, so the caller
+        // keeps its fatal-body verdict.
+        let mut response = Response {
+            status: 200,
+            headers: vec![("X-Huge".into(), "z".repeat(MAX_HEADER_VALUE_BYTES + 1))],
+            set_cookies: Vec::new(),
+            body: vec![b'x'; MAX_RESPONSE_BODY_BYTES + 1],
+        };
+        response.drop_oversized_nonessential_headers();
+        assert!(response.headers.is_empty());
+        assert!(!response.within_caps(MAX_RESPONSE_BODY_BYTES));
     }
 
     #[test]

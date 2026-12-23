@@ -103,6 +103,10 @@ impl TransportError {
     pub fn sent_unknown(message: impl Into<String>) -> Self {
         Self::new(TransportErrorKind::SentUnknown, message)
     }
+
+    pub fn too_large(message: impl Into<String>) -> Self {
+        Self::new(TransportErrorKind::TooLarge, message)
+    }
 }
 
 impl fmt::Display for TransportError {

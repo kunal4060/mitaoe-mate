@@ -30,7 +30,10 @@ pub struct HttpRequest {
 }
 
 /// The HTTP answer as it came (a 3xx too), every header kept, the body decompressed.
-/// `url` is the request's.
+/// `url` is the request's. A body past the host's in-memory cap still answers this
+/// way — status and headers (`Set-Cookie` above all) intact, `body` truncated to the
+/// cap — with the over-cap signal in [`HttpResponse::saved_size`]; it is never a
+/// transport error discarding the headers with the body.
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", boltffi::data)]
 pub struct HttpResponse {
@@ -38,7 +41,13 @@ pub struct HttpResponse {
     pub headers: Vec<Header>,
     pub url: String,
     pub body: Vec<u8>,
-    /// The body's size when it went to [`HttpRequest::download_to`].
+    /// With [`HttpRequest::download_to`] set: the body's size as written to that
+    /// file, and `body` is empty. Without it: `Some(n)` is the typed over-cap
+    /// signal — the body passed the host's in-memory cap, `body` holds only its
+    /// truncated prefix, and `n` is how many bytes had been seen when the read
+    /// stopped (past the cap; a lower bound on the true size, never drained just
+    /// to count it). Consumers must preserve `status`/`headers` (storing any
+    /// `Set-Cookie`) before rejecting the truncated body as too large.
     pub saved_size: Option<u64>,
 }
 
