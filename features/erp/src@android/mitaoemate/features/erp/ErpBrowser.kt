@@ -48,12 +48,12 @@ import mitaoemate.ui.ToastTone
 import mitaoemate.ui.showToast
 
 /** Owns the ERP WebView instance and its in-page navigation history. */
+@Suppress("LargeClass") // One WebView owner: client, navigation and bridge state share its lifecycle.
 @Stable
 internal class ErpBrowser(
     private val onLoginPage: () -> Unit,
     private val onAuthenticated: () -> Unit,
     private val onLost: () -> Unit,
-    private val onChooseFile: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams) -> Boolean,
 ) : ErpBrowserController {
     var view: WebView? = null
         private set
@@ -164,8 +164,8 @@ internal class ErpBrowser(
             displayZoomControls = false
             setSupportMultipleWindows(false)
             // ERP is https-only and never needs local files, form-data persistence,
-            // popups, geolocation or mixed content. Content access stays on: the
-            // file-chooser upload path hands the page content:// picks.
+            // popups, geolocation or mixed content. The file chooser is refused
+            // while submit is disabled (onShowFileChooser below).
             allowFileAccess = false
             allowFileAccessFromFileURLs = false
             allowUniversalAccessFromFileURLs = false
@@ -195,13 +195,15 @@ internal class ErpBrowser(
             }
 
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-                // Only ERP's own page may ask the student for a file: a cross-origin
-                // frame or a page that slipped off ERP gets a cancelled chooser.
-                if (this@ErpBrowser.view !== view || view.url?.let { isErp(Uri.parse(it)) } != true) {
-                    callback.onReceiveValue(null)
-                    return true
+                // No file chooser while submit is disabled: choosing a file is
+                // an upload's first step (ErpWriteGuard.kt), so the chooser is
+                // answered cancelled and the write notice shows on ERP's page.
+                // A cross-origin frame or a page off ERP gets a silent cancel.
+                callback.onReceiveValue(null)
+                if (this@ErpBrowser.view === view && view.url?.let { isErp(Uri.parse(it)) } == true) {
+                    writeBlocked("file chooser")
                 }
-                return onChooseFile(callback, params)
+                return true
             }
         }
         var startX = 0f
@@ -305,6 +307,8 @@ internal class ErpBrowser(
     // so a padded menu url was judged by a different route than search/recents.
     private fun paymentLikeMenuUrl(url: String): Boolean = isPaymentLikeErpMenuUrl(url)
 
+    private fun writeLikeMenuUrl(url: String): Boolean = isWriteLikeErpMenuUrl(url)
+
     private fun isBlockedPage(page: ErpPage): Boolean =
         isBlockedErpPage(page) || paymentLikeMenuUrl(page.url)
 
@@ -342,11 +346,30 @@ internal class ErpBrowser(
         error = ERP_PAYMENT_NOTICE
     }
 
+    /** Refuses a write action while submit is disabled, with the write notice. */
+    private fun writeBlocked(what: String) {
+        Log.warn(SRC, "write blocked", flow, mapOf("route" to what))
+        error = ERP_WRITE_NOTICE
+    }
+
+    /**
+     * The notice for a refused page/url: payment first, then write. A page
+     * that is both (an exam-fee application) keeps the payment notice.
+     */
+    private fun blockedNoticeFor(title: String, url: String): String =
+        if (isBlockedErpTitle(title) || paymentLikeMenuUrl(url)) {
+            ERP_PAYMENT_NOTICE
+        } else {
+            ERP_WRITE_NOTICE
+        }
+
     override fun open(session: WebSession) {
         // The session producer is trusted, but the start page is still checked
         // before cookies are synced or anything loads: ERP https only, never a
         // payment route, never a userinfo-disguised host.
-        if (!isErp(Uri.parse(session.startUrl)) || isPaymentLikeErpUrl(session.startUrl)) {
+        if (!isErp(Uri.parse(session.startUrl)) || isPaymentLikeErpUrl(session.startUrl) ||
+            isWriteLikeErpUrl(session.startUrl)
+        ) {
             // The refused session replaces nothing loadable: an earlier
             // session's start page (and its pending reopen) must not stay
             // reachable through the notice's Open Home after this refusal.
@@ -473,7 +496,7 @@ internal class ErpBrowser(
         val index = (list.currentIndex - 1 downTo 0).firstOrNull { i ->
             val url = list.getItemAtIndex(i)?.url ?: return@firstOrNull false
             val uri = Uri.parse(url)
-            isErp(uri) && !isPaymentLikeErpUrl(url) &&
+            isErp(uri) && !isPaymentLikeErpUrl(url) && !isWriteLikeErpUrl(url) &&
                 !isLoginPath(uri.path) &&
                 (current == null || !isErp(current) || uri.path != current.path)
         } ?: return null
@@ -534,21 +557,33 @@ internal class ErpBrowser(
         }
         // A payment page is never opened, however it was asked for: search, a recent page
         // recorded before the exclusion, or reopening. The label is judged here too, and
-        // the script refuses it by title and route again in the page.
-        if (paymentLikeMenuUrl(url) || isBlockedErpTitle(title)) {
+        // the script refuses it by title and route again in the page. A write action is
+        // refused the same way while submit is disabled, with the write notice.
+        if (paymentLikeMenuUrl(url) || isBlockedErpTitle(title) ||
+            writeLikeMenuUrl(url) || isWriteErpTitle(title)
+        ) {
             cancelMenuWait()
             menuRequest = null
             menuTarget = null
-            return paymentBlocked("openMenu")
+            return if (blockedNoticeFor(title, url) == ERP_PAYMENT_NOTICE) {
+                paymentBlocked("openMenu")
+            } else {
+                writeBlocked("openMenu")
+            }
         }
         val known = sidebar.orEmpty() + history + listOfNotNull(page, pendingReopen)
         // Same page by safe route counts: a payment item under its enc-carrying
         // data-url blocks the innocent recent stored for it, and the reverse.
-        if (known.any { erpMenuUrlsSamePage(it.url, url) && isBlockedPage(it) }) {
+        val knownBlocked = known.filter { erpMenuUrlsSamePage(it.url, url) && isBlockedPage(it) }
+        if (knownBlocked.isNotEmpty()) {
             cancelMenuWait()
             menuRequest = null
             menuTarget = null
-            return paymentBlocked("openMenu")
+            return if (knownBlocked.any { blockedNoticeFor(it.title, it.url) == ERP_PAYMENT_NOTICE }) {
+                paymentBlocked("openMenu")
+            } else {
+                writeBlocked("openMenu")
+            }
         }
         // A download menu item is not a page to open (search refuses it too).
         if (isErpDownloadMenuUrl(url)) {
@@ -583,7 +618,12 @@ internal class ErpBrowser(
         reopen = null
         when {
             target == null -> {}
-            isBlockedPage(target) -> paymentBlocked("reopen")
+            isBlockedPage(target) ->
+                if (blockedNoticeFor(target.title, target.url) == ERP_PAYMENT_NOTICE) {
+                    paymentBlocked("reopen")
+                } else {
+                    writeBlocked("reopen")
+                }
             else -> {
                 Log.info(SRC, "reopen page", flow, mapOf("menu" to target.title.take(200)))
                 openMenu(target.url, target.title)
@@ -708,14 +748,35 @@ internal class ErpBrowser(
         }
         if (url.isNotEmpty() &&
             (isBlockedErpTitle(title) || isBlockedErpTitle(sidebarTitle) ||
-                sidebarBlocked || paymentLikeMenuUrl(url))
+                sidebarBlocked || paymentLikeMenuUrl(url) ||
+                isWriteErpTitle(title) || isWriteErpTitle(sidebarTitle) ||
+                writeLikeMenuUrl(url))
         ) {
+            // Payment first: a page that is both keeps the payment notice.
+            val notice = if (
+                isBlockedErpTitle(title) || isBlockedErpTitle(sidebarTitle) ||
+                paymentLikeMenuUrl(url) ||
+                sidebar.orEmpty().any {
+                    erpMenuUrlsSamePage(it.url, url) &&
+                        blockedNoticeFor(it.title, it.url) == ERP_PAYMENT_NOTICE &&
+                        isBlockedPage(it)
+                }
+            ) {
+                ERP_PAYMENT_NOTICE
+            } else {
+                ERP_WRITE_NOTICE
+            }
             purgeBlockedPages()
-            // The payment content may already be on screen (loaded in place):
+            // The refused content may already be on screen (loaded in place):
             // a notice over it is not enough, so go Home and let the notice
             // survive that load instead.
-            blockedNotice = ERP_PAYMENT_NOTICE
-            Log.warn(SRC, "payment blocked", flow, mapOf("route" to "visited"))
+            blockedNotice = notice
+            Log.warn(
+                SRC,
+                if (notice == ERP_PAYMENT_NOTICE) "payment blocked" else "write blocked",
+                flow,
+                mapOf("route" to "visited"),
+            )
             return home(reload = true)
         }
         purgeBlockedPages()
@@ -849,6 +910,8 @@ internal class ErpBrowser(
             "erpScroll" -> innerAtTop = args.optBoolean(0, true)
             // The page refused a payment click, pay action or off-ERP form submit.
             "erpPaymentBlocked" -> paymentBlocked("click")
+            // The page refused a write click, form submit or file chooser.
+            "erpWriteBlocked" -> writeBlocked("click")
             "erpMenuChanged" -> visited(args.optString(0), args.optString(1))
             "erpMenuResult" -> if (args.optString(0) == menuRequest) {
                 if (args.optBoolean(1)) {
@@ -952,6 +1015,10 @@ internal class ErpBrowser(
                     paymentBlocked("pay link")
                     true
                 }
+                ErpNavigation.BlockWrite -> {
+                    writeBlocked("write link")
+                    true
+                }
                 ErpNavigation.BlockOffErp -> {
                     if (request.isForMainFrame) paymentBlocked("off-ERP navigation")
                     true
@@ -977,7 +1044,8 @@ internal class ErpBrowser(
             // about:blank is the view's own empty page, not a departure.
             if (url == "about:blank") return false
             return erpPageStartedBlocked(url) || uri.userInfo != null ||
-                isPaymentLikeErpUrl(url) || (scheme != "http" && scheme != "https")
+                isPaymentLikeErpUrl(url) || isWriteLikeErpUrl(url) ||
+                (scheme != "http" && scheme != "https")
         }
 
         private fun stopOffErp(view: WebView, url: String): Boolean {
@@ -990,24 +1058,31 @@ internal class ErpBrowser(
             Log.warn(SRC, "payment blocked", flow, mapOf("route" to "page started blocked", "host" to erpAddress(url)?.host.orEmpty()))
             val current = view.copyBackForwardList().currentItem?.url
             val steps = previousDocument()
+            // A write-shaped ERP route keeps the write notice; payment and
+            // off-ERP departures keep the payment one (payment first).
+            val notice = if (isWriteLikeErpUrl(url) && !isPaymentLikeErpUrl(url)) {
+                ERP_WRITE_NOTICE
+            } else {
+                ERP_PAYMENT_NOTICE
+            }
             when {
                 // Stopping the load left the ERP page on screen: stay on it, notice over it.
                 current != null && current != url && isErp(Uri.parse(current)) && !blockedPage(current) ->
-                    error = ERP_PAYMENT_NOTICE
+                    error = notice
                 // Already recovered from this exact departure once without an ERP page
                 // finishing since: stay stopped rather than bounce back and forth.
-                blockedRecoveryUrl == url -> error = ERP_PAYMENT_NOTICE
+                blockedRecoveryUrl == url -> error = notice
                 steps != null -> {
                     blockedRecoveryUrl = url
-                    blockedNotice = ERP_PAYMENT_NOTICE
+                    blockedNotice = notice
                     view.goBackOrForward(steps)
                 }
                 startUrl?.let { isErp(Uri.parse(it)) } == true -> {
                     blockedRecoveryUrl = url
-                    blockedNotice = ERP_PAYMENT_NOTICE
+                    blockedNotice = notice
                     home(reload = true)
                 }
-                else -> error = ERP_PAYMENT_NOTICE
+                else -> error = notice
             }
             return true
         }
@@ -1091,6 +1166,23 @@ internal class ErpBrowser(
             // frame's notice and recovery run in stopOffErp at page start.
             if (isPaymentLikeErpUrl(request.url.toString())) {
                 Log.warn(SRC, "payment blocked", flow, mapOf("route" to "request", "main" to request.isForMainFrame.toString()))
+                return WebResourceResponse(
+                    "text/plain", "utf-8", 403, "Forbidden",
+                    mapOf("Cache-Control" to "no-store"),
+                    ByteArrayInputStream(ByteArray(0)),
+                )
+            }
+            // A write-shaped request is answered empty the same way, before
+            // it is sent — and so is a main-frame form POST to ERP (the
+            // login form excepted), the submit shouldOverrideUrlLoading is
+            // never asked about. Read XHR/fetch is a subresource request to
+            // a read route and passes; the notice and recovery for the main
+            // frame run in stopOffErp/writeBlocked at page start.
+            if (isWriteLikeErpUrl(request.url.toString()) ||
+                (request.isForMainFrame &&
+                    isBlockedErpFormPost(request.url.toString(), request.method.orEmpty()))
+            ) {
+                Log.warn(SRC, "write blocked", flow, mapOf("route" to "request", "main" to request.isForMainFrame.toString()))
                 return WebResourceResponse(
                     "text/plain", "utf-8", 403, "Forbidden",
                     mapOf("Cache-Control" to "no-store"),

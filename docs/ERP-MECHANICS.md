@@ -3,10 +3,22 @@
 > **Current truth — 23 Dec 2026 (supersedes the present-tense framing
 > below).** Real ERP page structure was captured on 22 Dec 2026, and
 > manual-captcha login wiring is done locally; that work is **push
-> pending** — it is not yet on the remote. A live sitting is still
-> **unproven**: no end-to-end login by the student, with the student
-> filling the captcha himself, has yet been shown to return real ERP
-> data matching the website, so nothing here claims live login works.
+> pending** — it is not yet on the remote. **23 Dec 2026 live check:**
+> the ERP root serves "Sign In ERP Portal" with "User Name",
+> "Password", "Forgot Password", "Remember Me" and "Sign In". The
+> app's first live exercise of **Continue** failed with
+> `LayoutChanged` **pre-captcha**; the password was **not sent** and no
+> login-attempt/lockout budget was consumed (§1.12). The login form has
+> since been **captured** (§1.4/§1.14): fields `txt_username`,
+> `txt_password` and `txtcaptcha`, captcha image `imgCaptcha` as a data
+> URI, `btnLogin` postback via `__EVENTTARGET`, RSA-2048 encryption of
+> `nonce|value` into `hdnusername`/`hdnpassword` with `txt_password`
+> submitted empty, and captcha refresh via the `GetLoginCaptcha`
+> PageMethod. No nonce or key values are recorded here. The fix is
+> **implemented in source**, but live login is still **unproven**
+> pending Kunal's retest: no end-to-end login with the captcha filled
+> in by hand has yet been shown to return real ERP data matching the
+> website, so nothing here claims live login works. See §1.12–§1.14.
 > **Payment is never in the app or MCP; fees are read-only display.**
 > Only uncaptured popup/postback mechanics remain `ReconPending` —
 > not every builder, as the head below states. Everything below this
@@ -51,17 +63,20 @@ verified.
 
 | # | Claim | Label |
 |---|---|---|
-| 1.1 | Login form = username + password + **text captcha**, with a **Remember Me** option. | [V] |
+| 1.1 | Login form = username + password + **text captcha**, with a **Remember Me** option. **23 Dec 2026 live web check:** the ERP root serves "Sign In ERP Portal" with "User Name", "Password", "Forgot Password", "Remember Me" and "Sign In". The form has since been captured (1.4/1.14): the captcha sits on the login form as image `imgCaptcha`, delivered as a **data URI**, with answer field `txtcaptcha`. Captured presence on the form does **not** settle how often the captcha is required (1.5). | [V] labels + captured form/captcha; [O] captcha frequency (1.5) |
 | 1.2 | A login with the student's own credentials succeeded in recon and reached the dashboard/menu. | [V] |
 | 1.3 | Post-login URLs carry **session-encrypted path segments under the root**; a path from one session is meaningless in the next, so there are no stable deep links. | [V] |
-| 1.4 | The identifier type (PRN vs roll no. vs email), hidden form tokens, field names, POST shape and redirect chain were **not captured**. Code/strings must not pick a term (PRN/roll) yet. | [O] |
-| 1.5 | Whether the captcha appears on **every** login, only first login, or also on re-login after expiry. Recon saw it once; frequency is unmeasured. | [O] |
+| 1.4 | **Captured form fields:** identifier `txt_username` (visible label "User Name", 1.1), password `txt_password`, captcha answer `txtcaptcha`, captcha image `imgCaptcha` (data URI), and hidden `hdnusername`/`hdnpassword` carrying the encrypted values (1.14). **Still open:** what identifier `txt_username` accepts (PRN vs roll no. vs email) — code/strings must not pick a term (PRN/roll) yet — plus any other hidden tokens, form action/method, the full POST shape beyond the captured fields/postback (1.14), and the redirect chain. | [V] label + captured field names; [O] identifier type, other tokens, action/method, full POST shape, redirect chain |
+| 1.5 | Whether the captcha is required on **every** login, only first login, or also on re-login after expiry. Recon saw it once and the captured form carries it (1.1/1.4); frequency is still unmeasured. The 23 Dec 2026 app exercise failed **pre-captcha** (1.12), so it added no evidence here. | [O] |
 | 1.6 | What Remember Me actually does (cookie lifetime, whether it skips captcha, whether it survives password change). | [O] |
 | 1.7 | Session lifetime, idle-vs-absolute expiry, concurrent-session behaviour (does app login kick the portal session, or vice versa), and the expiry signal (login-page bounce vs 401/403 vs error text). | [O] |
 | 1.8 | Lockout policy: attempts allowed, lock duration, unlock route. To be sourced by asking the student/college or published policy — **never by probing with failed logins**. | [O] |
 | 1.9 | Server-side session exists (encrypted paths imply it); the app will hold it as a cookie jar owned by the transport/host layer, sealed at rest with an Android Keystore AES-GCM key, never logged, never in `Debug` output, wiped on sign-out. | [I] |
 | 1.10 | Transport never follows redirects silently; each 3xx and `Set-Cookie` surfaces to the session machine (the `page-proto::http` shape), so the login dance is explicit and fixture-testable. | [I] |
-| 1.11 | Password, if saved at all, is opt-in, Keystore-sealed, plaintext only transiently in memory during the login POST, backup-excluded, never leaves the phone. Default: not saved. | [I] |
+| 1.11 | Password, if saved at all, is opt-in, Keystore-sealed, plaintext only transiently in memory before the RSA-2048 encryption of 1.14 (only the encrypted `hdnpassword` value is submitted; `txt_password` goes empty), backup-excluded; the plaintext never leaves the phone. Default: not saved. | [I] design; [V] captured submission shape (1.14) |
+| 1.12 | **23 Dec 2026 — first live exercise:** the app's **Continue** step failed with `LayoutChanged` **pre-captcha**, before any captcha was shown or answered. The login form had not been captured at that point, which is consistent with the app not recognising the served layout; it has since been captured (1.4/1.14) and the fix implemented in source, with live login still unproven pending Kunal's retest. The password was **not sent**, so no login attempt reached the ERP and **no attempt/lockout budget was consumed**; this failure is not evidence about credentials, captcha, lockout or session behaviour. | [V] |
+| 1.13 | **Still unverified** (capture/observe before coding as fact): identifier type behind the "User Name" label (1.4); any hidden tokens beyond `hdnusername`/`hdnpassword`, form action/method, and the full POST shape beyond the captured fields/postback (1.4/1.14); captcha frequency (1.5, §5) and whether a `GetLoginCaptcha` refresh invalidates the prior answer; Remember Me effect (1.6); session lifetime/expiry/concurrent-session behaviour (1.7); lockout policy (1.8); cookie names/attributes; failure wording per failure kind; redirect chain; logout shape; and live end-to-end login itself, pending Kunal's retest (1.14). | [O] |
+| 1.14 | **Captured login mechanics + fix status.** Sign-in is a `btnLogin` **postback** sent via `__EVENTTARGET`. Username and password are each encrypted with **RSA-2048** over `nonce\|value` and submitted in hidden `hdnusername`/`hdnpassword`; `txt_password` is submitted **empty**. Captcha refresh is the **`GetLoginCaptcha` PageMethod**; the refreshed image is `imgCaptcha` as a data URI, answered in `txtcaptcha` (1.4). No nonce or key values are recorded in this repo. The fix for the 1.12 `LayoutChanged` failure is **implemented in source** against this captured shape, but **live login is still unproven pending Kunal's retest** — implementation is not evidence the ERP accepts the login. | [V] captured mechanics; [V, repo] fix implemented; [O] live login proof |
 
 ## 2. Navigation model: page-spec registry, not URLs
 
@@ -234,10 +249,17 @@ Payment pages are not parsed, captured or navigated to.
 
 ## 5. Captcha handling — open decision
 
-[V] A text captcha exists on the login page (1.1). [O] Its image format,
-length/charset, refresh behaviour, failure message, and whether it gates
-re-login are all uncaptured. Options, undecided — this section records the
-trade-off, it does not pick one:
+[V] A text captcha exists on the login form (1.1): image `imgCaptcha`
+delivered as a **data URI**, answer field `txtcaptcha`, refresh via the
+**`GetLoginCaptcha` PageMethod** (1.4/1.14). The 23 Dec 2026 first live
+exercise failed `LayoutChanged` **pre-captcha** (1.12) — no captcha was
+reached, shown or answered, and the password was not sent. The manual-entry
+fix against the captured shape is implemented in source; live login is
+still unproven pending Kunal's retest. [O] The image format/dimensions
+inside the data URI, whether refresh invalidates the prior answer, the
+failure message, captcha frequency, and whether it gates re-login are
+still uncaptured. Options as originally weighed — this section records the
+trade-off:
 
 | Option | How it would work | Costs / risks |
 |---|---|---|
@@ -246,9 +268,10 @@ trade-off, it does not pick one:
 | **C. WebView login fallback** [I] | Student logs in inside the "Open ERP" WebView; app adopts the resulting session cookies for sync. | Escape hatch if login gains unmodelable steps; typing credentials into a WebView must never be the presented normal flow. Always available regardless of A/B. |
 | **D. Captcha-solving service** | Send image to a third-party solver. | **Not planned** [I]: credential-adjacent data leaves the device; ruled out in repo docs. |
 
-[O] Decision inputs Phase 2 must supply: captcha frequency (1.5), session
-lifetime (1.7), Remember Me effect (1.6), failure/lockout behaviour (1.8),
-and the MasterSoft/MITAOE terms reading. If sessions last ~24 h+, A is
+[O] Decision inputs still to supply: captcha frequency (1.5), refresh
+invalidation, session lifetime (1.7), Remember Me effect (1.6),
+failure/lockout behaviour (1.8), the MasterSoft/MITAOE terms reading, and
+the live-login retest result (1.14). If sessions last ~24 h+, A is
 nearly free; if sessions die in ~30 min with captcha each time, A means
 foreground-only sync (a shippable degraded mode [I]) and B's appeal — and
 its policy cost — both rise. OTP, if capture finds one, follows A: surfaced
@@ -259,6 +282,13 @@ to the student, typed by the student, never harvested from SMS/email [I].
 - [O] Expiry signal and lifetime are unmeasured (1.7); the design must not
   assume either. [I] A fetch landing back on the login page (or whatever
   signal capture identifies) maps to `SessionExpired`.
+- [V] The 23 Dec 2026 `LayoutChanged` failure (1.12) happened pre-captcha
+  with the password not sent and no budget consumed. [I] It is therefore
+  neither an auth failure nor a `SessionExpired` signal: it must not count
+  against the auth circuit breaker or any attempt budget. The real login
+  form has since been captured (1.4/1.14) and the fix implemented in
+  source; the next step is Kunal's live retest, not retrying credentials
+  against an unrecognised layout.
 - [I] On expiry: discard the label→href map, keep all caches, mark data
   stale with its freshness stamp, and nudge — "session expired, tap to log
   in again". Screens keep rendering cache; nothing blanks, nothing zeroes.
@@ -313,8 +343,13 @@ or measured [O]:
 
 ## 8. What remains unverified, and Phase 2 verification
 
-Everything [O] above, collected: login mechanics (identifier, hidden
-tokens, field names, captcha frequency/format/failure, Remember Me effect);
+Everything [O] above, collected: login mechanics still open (identifier
+type behind the verified "User Name" label; hidden tokens beyond the
+captured `hdnusername`/`hdnpassword`; action/method and full POST shape
+beyond the captured `btnLogin`/`__EVENTTARGET` postback, §1.14; captcha
+frequency/format/failure and refresh invalidation; Remember Me effect;
+live login itself, unproven pending Kunal's retest after the 23 Dec 2026
+pre-captcha `LayoutChanged` failure, §1.12);
 session lifetime, idle/absolute expiry, concurrent-session behaviour,
 expiry signal; lockout policy; per-page request mechanics (form fields,
 popup endpoints, toggle posts, HTML-vs-JSON); SGPA/grade/credit schema

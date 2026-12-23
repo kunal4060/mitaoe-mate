@@ -245,6 +245,37 @@ class CaptchaLoginControllerTest {
     }
 
     @Test
+    fun refreshSuccessWithUndecodableImageIsUnusableAndClearsOldAnswer() {
+        // Refresh succeeded in the gateway, so the core's pending
+        // challenge is the new one; a captcha form whose image did not
+        // decode is unusable, and the previous image's typed answer
+        // must not survive to be submitted against it. LoginScreen
+        // routes this case back to the credentials step, whose
+        // clearing path is onGatewayFailed (answer and id forgotten) —
+        // never onCheckAborted, which keeps the answer for a refresh
+        // failure where the old pending form was restored.
+        val refreshed = CaptchaChallengeUi(
+            challengeId = 2L,
+            image = null,
+            hasCaptcha = true,
+            hasRememberMe = true,
+            outcome = manual(CaptchaManualReason.NotCalibrated),
+        )
+        assertTrue(isUnusableCaptchaChallenge(refreshed))
+        // A form with no captcha legitimately carries no image.
+        assertFalse(isUnusableCaptchaChallenge(refreshed.copy(hasCaptcha = false)))
+
+        val controller = CaptchaLoginController()
+        controller.onChallenge(1L, manual(CaptchaManualReason.NotCalibrated))
+        controller.onAnswerChange("xY9")
+        controller.onChecking()
+        val cleared = controller.onGatewayFailed()
+        assertEquals("", cleared.answer)
+        assertEquals(null, cleared.challengeId)
+        assertEquals(CaptchaAutoStatus.ManualRequired, cleared.autoStatus)
+    }
+
+    @Test
     fun answerIsCappedAndAutoAnswerRedactedFromToString() {
         val controller = CaptchaLoginController(enabled = true, calibrated = true)
         controller.onChallenge(1L, manual())

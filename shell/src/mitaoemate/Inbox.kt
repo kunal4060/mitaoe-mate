@@ -643,15 +643,16 @@ internal fun dayLabel(day: Int, today: Int): String = when (today.toLong() - day
 @Composable
 private fun InboxDemoLabel(modifier: Modifier = Modifier) {
     val tone = AppTheme.tones.warning
+    // Measurements mirror design Callout (Vitap): large 16dp radius, 12dp padding.
     Row(
-        modifier.fillMaxWidth().background(tone.subtle, MaterialTheme.shapes.medium)
-            .padding(horizontal = 12.dp, vertical = 8.dp).testTag("inbox.demo_label"),
+        modifier.fillMaxWidth().background(tone.subtle, MaterialTheme.shapes.large)
+            .padding(12.dp).testTag("inbox.demo_label"),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Lucide.Info, null, Modifier.size(18.dp), tint = tone.onSubtle)
+        Icon(Lucide.Info, null, Modifier.padding(top = 1.dp).size(18.dp), tint = tone.base)
         Text(
             "Demo data — not your ERP data. These changes are fictional.",
+            Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             color = tone.onSubtle,
         )

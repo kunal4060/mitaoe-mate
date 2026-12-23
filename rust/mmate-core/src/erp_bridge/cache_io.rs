@@ -1360,6 +1360,8 @@ impl Core {
                 return Err(CoreError::NotSignedIn);
             }
             let now = u64::try_from(self.shared.unix_now()).unwrap_or(0);
+            // A restarted session has cookies but no menu map.
+            self.ensure_erp_menu(&mut session, now).await?;
             // Term-scoped page, no term handed in: the stored
             // current term, else discover it from the ERP's own
             // labels through this session (and store it), else
@@ -1456,12 +1458,38 @@ impl Core {
     /// later page would fail the same way). Whether each parser
     /// actually extracts both labels from the real HTML is
     /// unverified until a live login exercises it.
+    /// The session's ERP menu, rebuilt when it has none: a restart
+    /// restores cookies (adopted into the client, state `Unknown`)
+    /// but no menu map, and every menu/tab fetch then fails
+    /// label-not-found over a live jar. Re-reading the landing
+    /// page validates the adopted cookies at the same time; a
+    /// dead jar answers manual-sign-in, never a replay.
+    pub(crate) async fn ensure_erp_menu(
+        &self,
+        session: &mut crate::Session,
+        now: u64,
+    ) -> Result<(), CoreError> {
+        let Some(erp) = session.erp.as_mut() else {
+            return Err(crate::session::manual_sign_in_needed());
+        };
+        if erp.state() == erp_client::SessionState::SignedOut {
+            return Err(crate::session::manual_sign_in_needed());
+        }
+        if erp.menu().is_empty() {
+            erp.refresh_menu(now)
+                .await
+                .map_err(|error| self.erp_client_error(error))?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn discover_current_term(
         &self,
         session: &mut crate::Session,
         epoch: u64,
         now: u64,
     ) -> Result<Option<TermKey>, CoreError> {
+        self.ensure_erp_menu(session, now).await?;
         macro_rules! try_page {
             ($spec:expr, $labels:expr) => {{
                 let Some(erp) = session.erp.as_mut() else {

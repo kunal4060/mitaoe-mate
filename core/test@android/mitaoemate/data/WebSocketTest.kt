@@ -22,6 +22,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -378,6 +379,39 @@ class WebSocketTest {
         assertEquals("text third", next())
         socket.disconnect()
         assertEquals(OP_CLOSE, readFrame(input).opcode)
+    }
+
+    @Test
+    fun `a throwing closed handler does not escape the socket coroutine`() {
+        // events.closed sat outside run()'s try: a handler throw escaped
+        // the launched coroutine uncaught and crashed the process. A bad
+        // scheme reaches closed with no network involved.
+        val uncaught = LinkedBlockingQueue<Throwable>()
+        val scope = CoroutineScope(
+            SupervisorJob() + Dispatchers.IO +
+                CoroutineExceptionHandler { _, e -> uncaught += e },
+        )
+        val closed = LinkedBlockingQueue<String>()
+        val socket = WebSocket(
+            "https://example.invalid/socket",
+            object : SocketEvents {
+                override fun opened() = Unit
+                override fun text(text: String) = Unit
+                override fun closed(reason: String, refused: Refused?) {
+                    closed += reason
+                    error("handler failure")
+                }
+            },
+            scope,
+            SSLSocketFactory.getDefault() as SSLSocketFactory,
+            cleartext = { true },
+        )
+        socket.start()
+        assertEquals("ProtocolException", closed.poll(5, TimeUnit.SECONDS))
+        // Give a would-be uncaught throw its chance to land, then prove none did.
+        Thread.sleep(250)
+        assertTrue(uncaught.isEmpty(), "uncaught: $uncaught")
+        scope.cancel()
     }
 
     @Test

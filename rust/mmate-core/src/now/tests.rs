@@ -510,3 +510,83 @@ fn an_endless_paper_stays_ahead_while_it_sits_and_same_day_marks_both_show() {
         "each run covers both days"
     );
 }
+
+#[test]
+fn demo_actuators_are_stripped_but_labelled_widget_data_stays() {
+    // Mid-class with an exam ahead: live update, In-class silencing and
+    // the wake are all armed for a real student; for demo they go, while
+    // class_up/papers_ahead (the demo-labelled widgets' data) stay.
+    let now = now_of(at(D, 560), &inputs());
+    assert!(now.live_class.is_some() && now.quiet.is_some() && now.wake_at_ms.is_some());
+    let stripped = without_demo_actuators(now);
+    assert_eq!(stripped.live_class, None);
+    assert_eq!(stripped.exam_now, None);
+    assert_eq!(stripped.quiet, None);
+    assert_eq!(stripped.wake_at_ms, None);
+    assert!(matches!(stripped.class_up, ClassUp::Up { .. }));
+    assert!(
+        stripped
+            .papers_ahead
+            .is_some_and(|papers| !papers.is_empty())
+    );
+}
+
+#[tokio::test]
+async fn demo_never_silences_posts_live_or_writes_the_phone_calendar() {
+    // The genuine demo sign-in (not just the RAM preview): its fictional
+    // Monday classes are in the cache, so an unstripped `now` would
+    // silence/post/wake through them and `calendar_plan` would diff the
+    // sample schedule into the phone calendar.
+    let dir = std::env::temp_dir().join(format!("mmate-core-now-demo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let core = Core::open(
+        "now-demo".into(),
+        dir.to_string_lossy().to_string(),
+        crate::tests::shared_cache(),
+        crate::Shared::default(),
+    )
+    .unwrap();
+    assert!(
+        core.sign_in(
+            "now-demo-sign-in".into(),
+            crate::demo::USERNAME.into(),
+            crate::demo::PASSWORD.into(),
+        )
+        .await
+        .is_ok()
+    );
+    assert!(core.is_demo());
+
+    // A real event already on the phone calendar: the demo plan must
+    // neither delete it nor insert sample events beside it.
+    let monday = D + 4; // 2026-10-05; D is a Thursday.
+    let rows = vec![CalendarRow {
+        id: 7,
+        event: Some(SyncEvent {
+            key: "class.real".into(),
+            title: "Real class".into(),
+            start: at(monday, 540),
+            end: at(monday, 600),
+            all_day: false,
+            location: String::new(),
+            description: String::new(),
+        }),
+    }];
+    assert_eq!(
+        core.calendar_plan("now-demo-calendar".into(), at(monday, 0), rows),
+        CalendarDiff::default()
+    );
+
+    // All Monday, in 15-minute steps: the fictional classes are up (the
+    // widgets' labelled data), but nothing acts outside the app.
+    let mut class_up_seen = false;
+    for minute in (0..DAY).step_by(15) {
+        let now = core.now("now-demo-now".into(), at(monday, minute));
+        assert_eq!(now.live_class, None, "minute {minute}");
+        assert_eq!(now.exam_now, None, "minute {minute}");
+        assert_eq!(now.quiet, None, "minute {minute}");
+        assert_eq!(now.wake_at_ms, None, "minute {minute}");
+        class_up_seen |= matches!(now.class_up, ClassUp::Up { .. });
+    }
+    assert!(class_up_seen, "demo timetable never read as class_up");
+}

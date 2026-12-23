@@ -151,4 +151,33 @@ class SettingsListTest {
             SettingRow.Section("", null, null).rowKey(),
         )
     }
+
+    @Test
+    fun occurrenceKeysCannotCollideWithASuffixedBase() {
+        // The first-occurrence-omits-suffix scheme keyed A, A, A#1 as
+        // A, A#1, A#1 — a duplicate LazyColumn key and a crash. Every
+        // occurrence carries its suffix, in either order.
+        assertEquals(
+            listOf("A#0", "A#1", "A#1#0"),
+            listOf("A", "A", "A#1").occurrenceKeys { it },
+        )
+        assertEquals(
+            listOf("A#1#0", "A#0", "A#1"),
+            listOf("A#1", "A", "A").occurrenceKeys { it },
+        )
+        assertEquals(emptyList(), emptyList<String>().occurrenceKeys { it })
+    }
+
+    @Test
+    fun keyedGroupsTellDuplicateGroupsApart() {
+        // Two sections with the same head and first row share a groupKey;
+        // keying a LazyColumn on it alone crashed (Developer did).
+        val group = listOf(
+            SettingRow.Section("Session", null, null),
+            SettingRow.Link(item("settings.account"), "account"),
+        )
+        val keyed = listOf(group, group, listOf(SettingRow.Block(CustomRow.SIGN_OUT))).keyedGroups()
+        assertEquals(3, keyed.map { it.first }.distinct().size)
+        assertEquals(listOf(group, group), keyed.take(2).map { it.second })
+    }
 }

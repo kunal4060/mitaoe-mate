@@ -10,6 +10,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -144,9 +145,13 @@ internal fun OverallSummaryCard(summary: AttendanceSummaryRecord, modifier: Modi
         modifier.fillMaxWidth().testTag("attendance.summary"),
         title = "Overall attendance",
         action = {
+            // Percent at the cookie-badge size (titleLargeEmphasized,
+            // 19sp W800 — DESIGN-AUDIT §4.1), one step over the card's
+            // 18sp titleMediumEmphasized title, not headline scale.
             Text(
                 summary.percentLabel(),
-                style = MaterialTheme.typography.headlineSmallEmphasized.nums(fontWeight = FontWeight.W800),
+                style = MaterialTheme.typography.titleLargeEmphasized
+                    .nums(fontSize = 19.sp, fontWeight = FontWeight.W800),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
             )
@@ -167,21 +172,64 @@ internal fun OverallSummaryCard(summary: AttendanceSummaryRecord, modifier: Modi
 
 /**
  * A course card's Absent/OD columns, verbatim from the bridge
- * row; OD unknown reads "–", never 0.
+ * row; OD unknown reads "–", never 0. Secondary figures on a
+ * course card, so single-line inline cells (label left, value
+ * right) at body/title-small scale — not the summary's stacked
+ * stat tiles repeated on every course.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun AbsentOdColumns(row: CourseAbsentOdRecord, modifier: Modifier = Modifier) {
-    StatCells(
-        absentOdCells(row),
+    val cells = absentOdCells(row)
+    val outer = AppTheme.shapes.cornerRadius(12.dp)
+    val inner = AppTheme.shapes.cornerRadius(6.dp)
+    Row(
         modifier
+            .fillMaxWidth()
             .testTag("attendance.course.absent_od")
             // TalkBack hears the dash said out loud ("OD not printed"),
             // not a bare "–" between two numbers.
             .clearAndSetSemantics { contentDescription = absentOdDescription(row) },
-    )
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        cells.forEachIndexed { i, cell ->
+            Row(
+                Modifier.weight(1f)
+                    .background(
+                        MaterialTheme.colorScheme.surfaceContainerHigh,
+                        connected(i, cells.size, outer, inner),
+                    )
+                    .padding(horizontal = Space.sm, vertical = Space.xs),
+                horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    cell.label,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    cell.value,
+                    style = MaterialTheme.typography.titleSmallEmphasized.nums(),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
 
-/** Connected stat boxes, as the course-detail hero lays its counts out. */
+/**
+ * Connected stat boxes, as the course-detail hero lays its counts
+ * out: hairline 2dp gap, outer corners large, inner small
+ * (DESIGN-AUDIT §4.2), at compact Vitap density — Space.sm cell
+ * padding, value at the 19sp cookie-badge size (§4.1) over a
+ * bodySmall label, inside the card's Space.lg padding (§2.4).
+ */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun StatCells(cells: List<SummaryCell>, modifier: Modifier = Modifier) {
@@ -192,18 +240,19 @@ internal fun StatCells(cells: List<SummaryCell>, modifier: Modifier = Modifier) 
             Column(
                 Modifier.weight(1f)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh, connected(i, cells.size, outer, inner))
-                    .padding(horizontal = Space.md, vertical = 10.dp),
+                    .padding(horizontal = Space.sm, vertical = Space.sm),
             ) {
                 Text(
                     cell.value,
-                    style = MaterialTheme.typography.titleLargeEmphasized.nums(fontSize = 20.sp, fontWeight = FontWeight.W800),
+                    style = MaterialTheme.typography.titleLargeEmphasized
+                        .nums(fontSize = 19.sp, fontWeight = FontWeight.W800),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     cell.label,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

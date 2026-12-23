@@ -1933,6 +1933,8 @@ pub enum SubmitRefusal {
     AlreadyFinished,
     #[error("demo mode: submitting is disabled")]
     DemoDisabled,
+    #[error("submitting is turned off in MITAOE Mate for now; nothing was submitted")]
+    SubmitDisabled,
 }
 
 /// What one POST came back as. Only [`SubmitOutcome::NotSent`] may
@@ -2032,6 +2034,10 @@ impl GrievanceSubmission {
         transport: &T,
         cookie_header: Option<&str>,
     ) -> Result<SubmitOutcome, SubmitRefusal> {
+        // The central switch first, before any state is consumed.
+        if !crate::write_submit_allowed() {
+            return Err(SubmitRefusal::SubmitDisabled);
+        }
         if self.mode == SubmissionMode::Demo {
             return Err(SubmitRefusal::DemoDisabled);
         }

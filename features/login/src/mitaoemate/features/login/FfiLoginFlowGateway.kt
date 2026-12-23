@@ -46,8 +46,10 @@ import mitaoemate.platform.isMissingPlatformApi
  * attempt-in-flight, outcome-unknown, password-expired, layout
  * changed), whose reason there is the core's own student-facing
  * wording for exactly that case. The wording itself is never
- * surfaced or logged (an `Other` reason can also carry ERP text);
- * only the classified kind and a core-reported wait cross to the UI.
+ * surfaced, and is logged only as the sanitised static detail slug
+ * of a layout-changed failure (see [layoutChangedDetailSlug]); an
+ * `Other` reason can also carry ERP text, which is never logged.
+ * Only the classified kind and a core-reported wait cross to the UI.
  *
  * Auto-captcha is not used: the core surfaces no auto-solver pre-fill
  * (its solver is uncalibrated and declines, so every challenge is
@@ -125,12 +127,19 @@ class FfiLoginFlowGateway(
      * LinkageError is a gateway failure like any Exception; other
      * Errors still escape. The exception text is never logged or
      * shown: it could embed typed credentials or ERP wording — only
-     * the class (and, for a [CoreError], the classified kind) is logged.
+     * the class, the classified kind, and (for a layout-changed
+     * failure) the sanitised static detail slug are logged, so the
+     * drift that broke the parser is diagnosable from the log alone.
      */
     private fun failureOf(e: Throwable, what: String): LoginFailure {
         if (e !is Exception && !e.isMissingPlatformApi()) throw e
         val failure = (e as? CoreError)?.let(::loginFailureOf) ?: LoginFailure(LoginFailureKind.Other)
-        Log.warn("ui.login", "$what gateway failed: ${e::class.simpleName}", fields = mapOf("kind" to failure.kind.name))
+        val fields = mutableMapOf("kind" to failure.kind.name)
+        if (failure.kind == LoginFailureKind.LayoutChanged) {
+            (e as? CoreError.Other)?.let { layoutChangedDetailSlug(it.reason) }
+                ?.let { fields["layout_detail"] = it }
+        }
+        Log.warn("ui.login", "$what gateway failed: ${e::class.simpleName}", fields = fields)
         return failure
     }
 }
@@ -154,7 +163,8 @@ internal data class LoginFailure(
  * wrong, captcha required, cooldown, lockout, attempt-in-flight,
  * outcome-unknown, password-expired, layout-changed — so each gets
  * its own UI message instead of one generic failure. The reason
- * itself is never surfaced or logged: an unrecognised `Other` (which
+ * itself is never surfaced (and logged only as the layout-changed
+ * detail slug, see [layoutChangedDetailSlug]): an unrecognised `Other` (which
  * can carry ERP wording, e.g. an authentication-failed note) stays
  * [LoginFailureKind.Other]. A wait is read only from the core's own
  * "try again in N seconds" wording, never guessed. If the core ever
@@ -199,6 +209,41 @@ private fun classifyCoreOtherReason(reason: String): LoginFailure = when {
         LoginFailure(LoginFailureKind.InvalidArgument)
     else -> LoginFailure(LoginFailureKind.Other)
 }
+
+/**
+ * The static parser detail of a layout-changed reason, as a slug safe
+ * to log, or null when the reason is not exactly the core's
+ * `Couldn't read the ERP <page> page: <detail>` shape (`ErpError`
+ * display text in `rust/erp-proto/src/error.rs`). The detail there is
+ * the core's own static internal string saying what the parser could
+ * not find (e.g. "no password form on the page") — never ERP body
+ * text or anything typed — but it is still reduced defensively before
+ * logging: lowercased, stripped to `[a-z0-9 _-]`, whitespace-collapsed
+ * and capped, so nothing else in the reason can reach the log. The
+ * page segment must be a bare internal page name, so a reason that
+ * merely contains the prefix somewhere in ERP wording yields null.
+ */
+internal fun layoutChangedDetailSlug(reason: String): String? {
+    val prefix = "Couldn't read the ERP "
+    if (!reason.startsWith(prefix)) return null
+    val separator = " page: "
+    val separatorAt = reason.indexOf(separator, prefix.length)
+    if (separatorAt < 0) return null
+    val page = reason.substring(prefix.length, separatorAt)
+    if (page.isEmpty() || page.any { it !in 'a'..'z' && it !in '0'..'9' && it != '_' && it != '-' }) {
+        return null
+    }
+    val slug = reason.substring(separatorAt + separator.length)
+        .lowercase()
+        .filter { it in 'a'..'z' || it in '0'..'9' || it == ' ' || it == '_' || it == '-' }
+        .replace(Regex(" +"), " ")
+        .trim()
+        .take(MAX_LAYOUT_DETAIL_SLUG_LENGTH)
+        .trimEnd()
+    return slug.takeIf { it.isNotEmpty() }
+}
+
+private const val MAX_LAYOUT_DETAIL_SLUG_LENGTH = 80
 
 /** The wait in the core's "Try again in N seconds" wording, or null
  * when it printed none (an unknown lockout duration must not be

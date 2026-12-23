@@ -285,6 +285,8 @@ pub enum RegistrationRefusal {
         "the form changed after confirmation; the permit is void, re-confirm on a fresh summary"
     )]
     FormChangedAfterConfirmation,
+    #[error("submitting is turned off in MITAOE Mate for now; nothing was submitted")]
+    SubmitDisabled,
 }
 
 /// Payment words that must never appear in a form this seam
@@ -1196,6 +1198,10 @@ impl RegistrationAttempt {
         cookie_header: Option<&str>,
         markers: &SuccessMarkers,
     ) -> Result<RegistrationOutcome, RegistrationRefusal> {
+        // The central switch first, before the attempt is consumed.
+        if !crate::write_submit_allowed() {
+            return Err(RegistrationRefusal::SubmitDisabled);
+        }
         if self.phase != Phase::Confirmed {
             return Err(RegistrationRefusal::AttemptFinished);
         }

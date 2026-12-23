@@ -93,15 +93,15 @@ internal fun PlacementScreen(data: PlacementsRecord, isDemo: Boolean) {
             item("placement.hero") {
                 Surface(
                     modifier = Modifier.fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(horizontal = Space.lg, vertical = Space.sm)
                         .testTag("placement.hero"),
-                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = tones.accentTone.subtle,
                     role = SurfaceRole.Card,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heroCookie(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Space.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(54.dp)) {
@@ -117,7 +117,7 @@ internal fun PlacementScreen(data: PlacementsRecord, isDemo: Boolean) {
                             )
                             Text(
                                 placementHeroSupporting(data.drives.size, isDemo),
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = tones.accentTone.onSubtle,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -151,6 +151,7 @@ internal fun PlacementScreen(data: PlacementsRecord, isDemo: Boolean) {
                             // drives, and duplicate test tags make the
                             // rows indistinguishable.
                             "placement.drive.$index",
+                            Lucide.Award,
                             supporting = drive.displaySupporting(),
                         )
                     }

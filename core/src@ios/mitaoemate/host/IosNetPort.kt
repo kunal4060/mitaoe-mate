@@ -670,13 +670,20 @@ private class SocketDelegate : NSObject(), NSURLSessionWebSocketDelegateProtocol
             // On a failure the task completes, which closes the socket.
             if (message == null) return@receiveMessageWithCompletionHandler
             val text = message.string
-            events.received(if (text != null) ProofFrame.Text(text) else ProofFrame.Binary(message.data?.toByteArray() ?: ByteArray(0)))
+            // Guarded like emit(): a throw inside this Objective-C block
+            // would end the process, and skipping the re-arm below would
+            // stall the socket even if it survived.
+            runCatching {
+                events.received(if (text != null) ProofFrame.Text(text) else ProofFrame.Binary(message.data?.toByteArray() ?: ByteArray(0)))
+            }
             receive(task, events)
         }
     }
 
     override fun URLSession(session: NSURLSession, webSocketTask: NSURLSessionWebSocketTask, didOpenWithProtocol: String?) {
-        lock.withLock { sockets[webSocketTask.taskIdentifier] }?.opened()
+        // Delegate callbacks run inside Objective-C: a handler throw
+        // there ends the process (see emit()).
+        runCatching { lock.withLock { sockets[webSocketTask.taskIdentifier] }?.opened() }
     }
 
     override fun URLSession(
@@ -698,13 +705,15 @@ private class SocketDelegate : NSObject(), NSURLSessionWebSocketDelegateProtocol
         val events = lock.withLock { sockets.remove(task.taskIdentifier) } ?: return
         val status = (task.response as? NSHTTPURLResponse)?.statusCode
         val code = (task as? NSURLSessionWebSocketTask)?.closeCode ?: 0L
-        events.closed(
-            when {
-                status != null && status != SWITCHING.toLong() -> SocketEnd("HTTP $status", refused = status)
-                didCompleteWithError != null -> SocketEnd("${didCompleteWithError.domain} ${didCompleteWithError.code}", error = transportError(didCompleteWithError))
-                else -> SocketEnd("closed $code")
-            },
-        )
+        runCatching {
+            events.closed(
+                when {
+                    status != null && status != SWITCHING.toLong() -> SocketEnd("HTTP $status", refused = status)
+                    didCompleteWithError != null -> SocketEnd("${didCompleteWithError.domain} ${didCompleteWithError.code}", error = transportError(didCompleteWithError))
+                    else -> SocketEnd("closed $code")
+                },
+            )
+        }
     }
 }
 

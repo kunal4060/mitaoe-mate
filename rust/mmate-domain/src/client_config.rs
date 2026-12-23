@@ -1234,8 +1234,14 @@ enum UrlKind {
 /// start/end, a compound segment ending in `pay` (`stripepay`, `amazonpay`,
 /// `autopay` — the pay-brand shape no token list enumerates; this copy had
 /// drifted from Kotlin's `isPayCompoundSegment`, so such a link survived
-/// sanitising here and was only refused at the opener), and the tail
-/// segment-scanned only so an opaque token there does not trip it.
+/// sanitising here and was only refused at the opener), the exam-fee route
+/// in every spelling (forward short/long and reversed, segment/compound-
+/// aware so `examination/feedback` stays a notice link) and the fee-office
+/// route names (challan/remit/net-banking, bank-transfer acronyms at a
+/// segment edge), and the tail segment-scanned only so an opaque token
+/// there does not trip it. A read-only payable segment
+/// (`billPayableAmount`) is neutralised before the squashed scan, as in
+/// Kotlin, so its `billpay` letters do not refuse an amount-due link.
 fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
     fn percent_decoded(text: &str) -> String {
         fn once(text: &str) -> String {
@@ -1322,11 +1328,124 @@ fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
         "payonline",
         "payfees",
         "proceedtopay",
+        // `paygateway` is payment-specific in every context, unlike the
+        // bare `gateway` segment above.
+        "paygateway",
         "freecharge",
         "sbiepay",
+        // Fee-office route names, judged as in Kotlin: the long ones match
+        // squashed (`net/banking` is net banking), the short ones only at
+        // a segment edge, so `glimpses` and `online/ftp` stay ordinary.
+        // The exam-fee tokens are deliberately not here: they are judged
+        // segment/compound-aware below, never squashed, or the benign
+        // `exam/feedback` would read as an exam fee.
+        "challan",
+        "remit",
+        "remittance",
+        "netbanking",
+        "neft",
+        "rtgs",
+        "imps",
     ];
     // `display`/`gateway`/`company` end in `lay`/`way`/`pany`, never `pay`.
     let is_pay_compound = |segment: &str| segment.len() > 3 && segment.ends_with("pay");
+    // What follows the "fee" in "feedback"/"feeding"/"feeling"/"feeble"/
+    // "feet", where "fee" is not a fee at all (Kotlin's
+    // `isBenignFeeContinuation`); "details" is not in it, so
+    // "examinationfeedetails" stays the exam-fee route with a suffix.
+    let is_benign_fee_continuation = |after_fee: &str| {
+        matches!(after_fee, "d" | "ds" | "l" | "ls" | "t")
+            || ["dback", "ding", "ling", "ble", "ler"]
+                .iter()
+                .any(|prefix| after_fee.starts_with(prefix))
+    };
+    let is_fee_segment = |segment: &str| {
+        segment
+            .strip_prefix("fee")
+            .is_some_and(|after| !is_benign_fee_continuation(after))
+    };
+    // One segment carrying the exam-fee route flat, forward short/long
+    // ("applyforexamfees", "applyforexaminationfees" — the long spelling
+    // does not contain "examfee") or reversed ("feesexamination"), with
+    // the feedback carve-out on both sides ("examinationfeedback",
+    // "feeexamfeedback" are fees beside exam feedback).
+    let is_exam_fee_segment = |segment: &str| {
+        ["examinationfee", "examfee"].iter().any(|needle| {
+            segment.match_indices(needle).any(|(at, _)| {
+                !is_benign_fee_continuation(segment.get(at + needle.len()..).unwrap_or(""))
+            })
+        }) || ["feeexamination", "feesexamination", "feeexam", "feesexam"]
+            .iter()
+            .any(|needle| {
+                segment.match_indices(needle).any(|(at, _)| {
+                    !segment
+                        .get(at + needle.len()..)
+                        .unwrap_or("")
+                        .starts_with("feedback")
+                })
+            })
+    };
+    // The delimited pair beside each other too ("exam-fees",
+    // "examination/fees", "applyforexamination/fees", reversed
+    // "fees/examination"), exact on the reversed exam side so
+    // "fees/example" stays ordinary.
+    let is_exam_fee_segments = |segments: &[&str]| {
+        segments.iter().any(|segment| is_exam_fee_segment(segment))
+            || segments.windows(2).any(|pair| {
+                let &[first, second] = pair else { return false };
+                ((first.ends_with("exam") || first.ends_with("examination"))
+                    && is_fee_segment(second))
+                    || ((first == "fee"
+                        || first == "fees"
+                        || first.ends_with("forfee")
+                        || first.ends_with("forfees"))
+                        && (second == "exam" || second == "examination"))
+            })
+    };
+    // Fee-office names inside one segment: challan/remit/netbanking
+    // anywhere ("generatechallan", "feeremittance"), the bank-transfer
+    // acronyms only at a segment edge ("nefttransfer", "transferneft").
+    let is_fee_office_segment = |segment: &str| {
+        ["challan", "remit", "netbanking"]
+            .iter()
+            .any(|token| segment.contains(token))
+            || ["neft", "rtgs", "imps"]
+                .iter()
+                .any(|token| segment.starts_with(token) || segment.ends_with(token))
+    };
+    // A read-only amount-due segment ("billpayableamount",
+    // "feepayabledetails"): only a benign amount/details suffix is
+    // exempt — "billpayablenow" stays a pay route.
+    let is_payable_route_segment = |segment: &str| {
+        ["fee", "fees", "bill", "online", "hostel"]
+            .iter()
+            .filter_map(|prefix| segment.strip_prefix(prefix))
+            .filter_map(|rest| rest.strip_prefix("payable"))
+            .any(|mut rest| {
+                while !rest.is_empty() {
+                    let Some(suffix) = [
+                        "information",
+                        "details",
+                        "detail",
+                        "amounts",
+                        "amount",
+                        "balance",
+                        "status",
+                        "summary",
+                        "history",
+                        "statement",
+                        "total",
+                        "info",
+                    ]
+                    .iter()
+                    .find(|suffix| rest.starts_with(**suffix)) else {
+                        return false;
+                    };
+                    rest = rest.strip_prefix(*suffix).unwrap_or(rest);
+                }
+                true
+            })
+    };
     // Full-width ASCII folded to ASCII (and the ideographic full stop to
     // `.`), mirroring Kotlin's `normalizedPaymentText`: an NFKC-normalising
     // server reads `/ｐａｙｍｅｎｔ` as the payment route it spells, so
@@ -1347,15 +1466,23 @@ fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|segment| !segment.is_empty())
         .collect();
-    if segments
-        .iter()
-        .any(|segment| SEGMENTS.contains(segment) || is_pay_compound(segment))
+    if segments.iter().any(|segment| {
+        SEGMENTS.contains(segment) || is_pay_compound(segment) || is_fee_office_segment(segment)
+    }) || is_exam_fee_segments(&segments)
     {
         return true;
     }
-    let squashed: String = host_and_path
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
+    // Squashed from the segments, with a read-only payable segment
+    // neutralised so its feepay/billpay letters do not trip the scan.
+    let squashed: String = segments
+        .iter()
+        .map(|segment| {
+            if is_payable_route_segment(segment) {
+                "amountdue"
+            } else {
+                segment
+            }
+        })
         .collect();
     if TOKENS.iter().any(|token| {
         if token.len() >= 6 {
@@ -1369,13 +1496,29 @@ fn is_payment_like_url(host: &str, path: &str, tail: &str) -> bool {
         return true;
     }
     let decoded_tail = fold_fullwidth(percent_decoded(tail)).to_ascii_lowercase();
-    decoded_tail
+    let tail_segments: Vec<&str> = decoded_tail
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|segment| !segment.is_empty())
-        .any(|segment| {
-            SEGMENTS.contains(&segment)
+        .collect();
+    is_exam_fee_segments(&tail_segments)
+        || tail_segments.iter().any(|segment| {
+            SEGMENTS.contains(segment)
                 || is_pay_compound(segment)
-                || TOKENS.contains(&segment)
+                || is_fee_office_segment(segment)
+                || TOKENS.contains(segment)
+                // The exam-fee names exact in the tail too, as in Kotlin's
+                // token list; compounds are judged segment-aware above.
+                || matches!(
+                    *segment,
+                    "examfee"
+                        | "examfees"
+                        | "examinationfee"
+                        | "examinationfees"
+                        | "feeexam"
+                        | "feesexam"
+                        | "feeexamination"
+                        | "feesexamination"
+                )
                 || segment.contains("payment")
                 || segment.contains("checkout")
                 || segment.contains("payonline")
@@ -2390,6 +2533,26 @@ mod tests {
             // (Kotlin's `normalizedPaymentText`), path and tail alike.
             "https://mitaoe.mastersofterp.in/ｐａｙｍｅｎｔ",
             "https://mitaoe.mastersofterp.in/login?next=/ｐａｙｎｏｗ",
+            // The exam-fee route in every spelling, as the Kotlin opener
+            // refuses it: forward short/long ("examinationfee" does not
+            // contain "examfee"), reversed, delimited, and in the tail.
+            "https://mitaoe.mastersofterp.in/student/applyForExamFees",
+            "https://mitaoe.mastersofterp.in/student/applyForExaminationFees",
+            "https://mitaoe.mastersofterp.in/examinationfee",
+            "https://mitaoe.mastersofterp.in/examination/fees",
+            "https://mitaoe.mastersofterp.in/exam/fees",
+            "https://mitaoe.mastersofterp.in/student/feesexamination",
+            "https://mitaoe.mastersofterp.in/fees/exam",
+            "https://mitaoe.mastersofterp.in/login?next=/examinationfee",
+            "https://mitaoe.mastersofterp.in/app#/examination/fees",
+            "https://mitaoe.mastersofterp.in/app#/exam/fees",
+            // Fee-office route names and the compounded gateway.
+            "https://mitaoe.mastersofterp.in/student/generateChallan",
+            "https://mitaoe.mastersofterp.in/neftTransfer",
+            "https://mitaoe.mastersofterp.in/netBanking",
+            "https://mitaoe.mastersofterp.in/paygateway",
+            "https://mitaoe.mastersofterp.in/login?next=/generateChallan",
+            "https://mitaoe.mastersofterp.in/billPayableNow",
         ] {
             for kind in [UrlKind::Notice, UrlKind::NoticeNoUpdateDestination] {
                 assert_eq!(sanitize_trusted_url(Some(hostile), kind), None, "{hostile}");
@@ -2402,10 +2565,21 @@ mod tests {
             )
             .is_some()
         );
-        // Ordinary words ending in `lay`/`pany` are not pay compounds.
+        // Ordinary words ending in `lay`/`pany` are not pay compounds,
+        // exam/examination feedback is not an exam fee, a read-only
+        // payable amount is not the pay verb, and words merely carrying
+        // a bank-transfer acronym stay ordinary.
         for benign in [
             "https://mitaoe.mastersofterp.in/display/status",
             "https://mitaoe.mastersofterp.in/company/notice",
+            "https://mitaoe.mastersofterp.in/exam/feedback",
+            "https://mitaoe.mastersofterp.in/examination/feedback",
+            "https://mitaoe.mastersofterp.in/examinationfeedback",
+            "https://mitaoe.mastersofterp.in/fee/examfeedback",
+            "https://mitaoe.mastersofterp.in/billPayableAmount",
+            "https://mitaoe.mastersofterp.in/feePayableDetails",
+            "https://mitaoe.mastersofterp.in/glimpses",
+            "https://mitaoe.mastersofterp.in/online/ftp",
         ] {
             assert!(
                 sanitize_trusted_url(Some(benign), UrlKind::Notice).is_some(),

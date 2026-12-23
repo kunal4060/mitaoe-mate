@@ -84,6 +84,34 @@ fun List<SettingRow>.groupKey(): String {
 }
 
 /**
+ * Collision-proof lazy-list keys from a base identity that may repeat: every
+ * key carries its occurrence (`base#0`, `base#1`, …), including the first.
+ * Omitting the first suffix is not enough — `A, A, A#1` then keys as
+ * `A, A#1, A#1` and the duplicate crashes the list. With the suffix always
+ * present, stripping the trailing `#<digits>` recovers the base, so two
+ * different bases can never produce the same key.
+ */
+fun <T> List<T>.occurrenceKeys(base: (T) -> String): List<String> {
+    val seen = mutableMapOf<String, Int>()
+    return map { item ->
+        val identity = base(item)
+        val occurrence = seen[identity] ?: 0
+        seen[identity] = occurrence + 1
+        "$identity#$occurrence"
+    }
+}
+
+/**
+ * [groups] paired with their LazyColumn key. [groupKey] alone can repeat if
+ * Rust ever emits two sections with the same head and first row, and a
+ * duplicate LazyColumn key crashes composition; [occurrenceKeys] tells the
+ * repeats apart. Shared by Settings and Developer so neither can drift back
+ * to keying on [groupKey] alone.
+ */
+fun List<List<SettingRow>>.keyedGroups(): List<Pair<String, List<SettingRow>>> =
+    occurrenceKeys { it.groupKey() }.zip(this)
+
+/**
  * Stable identity of one row, ignoring its mutable state (switch on/enabled, number
  * value, detail text): the kind plus its tag and switch/tunable/action/page/custom id.
  * Used for [groupKey] and to key each row inside its group, so a conditional row
@@ -213,13 +241,20 @@ fun SettingsGroup(
         // nothing; a pending confirm/edit dialog below still shows.
         is SettingRow.Section -> if (group.size > 1) {
             ListGroup(head.title, footer = head.footer, titleEnd = head.note) {
-                group.drop(1).forEach { row -> key(row.rowKey()) { Item(row) } }
+                // Occurrence keys, not rowKey alone: Rust emitting one row
+                // identity twice in a group would otherwise hand key() a
+                // duplicate and crash the group.
+                val rowKeys = group.occurrenceKeys { it.rowKey() }
+                group.drop(1).forEachIndexed { i, row -> key(rowKeys[i + 1]) { Item(row) } }
             }
         }
         // Rows before any Section (or after a Block) still get the group card and
         // padding; bare, they sat edge-to-edge and transparent unlike every
         // sectioned group around them.
-        else -> ListGroup(null) { group.forEach { row -> key(row.rowKey()) { Item(row) } } }
+        else -> ListGroup(null) {
+            val rowKeys = group.occurrenceKeys { it.rowKey() }
+            group.forEachIndexed { i, row -> key(rowKeys[i]) { Item(row) } }
+        }
     }
     pending?.let { ConfirmDialog(it) { pending = null } }
     editing?.let { n ->

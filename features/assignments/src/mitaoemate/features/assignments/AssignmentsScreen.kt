@@ -69,15 +69,15 @@ internal fun AssignmentsScreen(data: AssignmentsRecord, isDemo: Boolean) {
         ) {
             item("assignments.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm)
                         .testTag("assignments.hero"),
-                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = tones.accentTone.subtle,
                     role = SurfaceRole.Card,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heroCookie(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Space.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(54.dp)) {
@@ -93,7 +93,7 @@ internal fun AssignmentsScreen(data: AssignmentsRecord, isDemo: Boolean) {
                             )
                             Text(
                                 assignmentsSupporting(data.count, isDemo),
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = tones.accentTone.onSubtle,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,

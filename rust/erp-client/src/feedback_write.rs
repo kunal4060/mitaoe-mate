@@ -89,6 +89,8 @@ pub enum FeedbackWriteError {
     Validation(Vec<String>),
     /// Demo mode: the schema renders, submit does not exist.
     DemoSubmitDisabled,
+    /// Submit is turned off app-wide (`WRITE_SUBMIT_ENABLED`).
+    SubmitDisabled,
     /// This confirmation already sent its one POST (or tried to).
     AlreadySpent,
 }
@@ -104,6 +106,12 @@ impl fmt::Display for FeedbackWriteError {
             }
             Self::DemoSubmitDisabled => {
                 write!(f, "feedback submit is disabled in demo mode")
+            }
+            Self::SubmitDisabled => {
+                write!(
+                    f,
+                    "submitting feedback is turned off in MITAOE Mate for now"
+                )
             }
             Self::AlreadySpent => write!(
                 f,
@@ -1788,6 +1796,10 @@ impl PreparedFeedback {
         transport: &T,
         session_headers: Vec<(String, String)>,
     ) -> WriteResult<FeedbackOutcome> {
+        // The central switch first, before the confirmation is spent.
+        if !crate::write_submit_allowed() {
+            return Err(FeedbackWriteError::SubmitDisabled);
+        }
         {
             let mut spent = self
                 .spent

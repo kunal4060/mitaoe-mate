@@ -503,7 +503,7 @@ private val PAY_ACTION_WORDS = setOf(
  * token; the acronym split (an upper-case run ending before a lower-case
  * letter) keeps "XPayNow"/"UPIPay" from doing the same.
  */
-private fun titleWords(title: String): List<String> {
+internal fun titleWords(title: String): List<String> {
     val words = mutableListOf<String>()
     val word = StringBuilder()
     fun flush() {
@@ -539,9 +539,15 @@ private fun titleWords(title: String): List<String> {
  * page. This lives in the common guard, not per platform — Android had its own route check
  * while iOS, search and recents judged the title alone, so the same page was refused on
  * one platform and listed, opened and recorded on the other.
+ *
+ * A write-action page is blocked the same way while submit is disabled
+ * ([isWriteErpPage], ErpWriteGuard.kt): the browser must not be a bypass
+ * around the hub's disabled actions, so search, recents, history and
+ * reopening refuse it exactly as they refuse a payment page. Payment is
+ * judged first everywhere a notice is chosen.
  */
 internal fun isBlockedErpPage(page: ErpPage): Boolean =
-    isBlockedErpTitle(page.title) || isPaymentLikeErpMenuUrl(page.url)
+    isBlockedErpTitle(page.title) || isPaymentLikeErpMenuUrl(page.url) || isWriteErpPage(page)
 
 /**
  * True when a menu `data-url` (usually ERP-relative, sometimes absolute or
@@ -602,7 +608,7 @@ internal fun isErpDownloadMenuUrl(url: String): Boolean {
 }
 
 /** [path] with `%XX` escapes decoded repeatedly (bounded), printable ASCII only. */
-private fun percentDecodedErpPath(path: String): String {
+internal fun percentDecodedErpPath(path: String): String {
     var current = path
     repeat(3) {
         if ('%' !in current) return current
@@ -710,6 +716,13 @@ internal enum class ErpNavigation {
     BlockPayment,
 
     /**
+     * A write action while submit is disabled: a write-shaped ERP route, or a
+     * form POST to ERP (the login form excepted). Never loaded; the write
+     * notice shows instead. In a subframe it is refused silently, as payment.
+     */
+    BlockWrite,
+
+    /**
      * The main frame leaving ERP without a tapped link — a form POST or server redirect to a
      * gateway, or a script sending the page away. Stopped with the notice, never handed off.
      * In a subframe it is simply refused, silently (ERP's CAPTCHA frame is not a payment).
@@ -741,11 +754,16 @@ internal fun erpNavigation(
     val scheme = url.substringBefore(':', "").lowercase()
     if (erpAddress(url)?.erp == true) {
         // ERP's own payment page is still a payment page: being same-origin does not make
-        // it loadable. A userinfo-disguised ERP URL is refused too, as off ERP.
+        // it loadable. A userinfo-disguised ERP URL is refused too, as off ERP. A write
+        // action is refused the same way while submit is disabled: its route, and any
+        // form POST to ERP but the login form (read pages load in place by XHR, which
+        // is not a navigation and never reaches this policy).
         return when {
             hasUserinfo(url) -> ErpNavigation.BlockScheme
             isPaymentLikeErpUrl(url) ->
                 if (isMainFrame) ErpNavigation.BlockPayment else ErpNavigation.BlockOffErp
+            isWriteLikeErpUrl(url) || isBlockedErpFormPost(url, method) ->
+                if (isMainFrame) ErpNavigation.BlockWrite else ErpNavigation.BlockOffErp
             else -> ErpNavigation.LoadInWebView
         }
     }
@@ -794,5 +812,7 @@ private fun hasUserinfo(url: String): Boolean {
  */
 internal fun erpPageStartedBlocked(url: String): Boolean {
     val address = erpAddress(url) ?: return false
-    return !address.erp || hasUserinfo(url) || isPaymentLikeErpUrl(url)
+    // A write-shaped route stops here too (a form POST or redirect landing
+    // on it): the caller picks the write notice for it, payment first.
+    return !address.erp || hasUserinfo(url) || isPaymentLikeErpUrl(url) || isWriteLikeErpUrl(url)
 }

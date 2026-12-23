@@ -9,7 +9,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.CalendarX
 import com.composables.icons.lucide.Lucide
 import mitaoemate.ui.AppTheme
@@ -38,7 +37,7 @@ internal fun ExamsScreen(data: ExamsRecord, isDemo: Boolean) {
     Column(Modifier.fillMaxSize()) {
         if (isDemo) {
             DemoDataLabel(
-                Modifier.padding(start = Space.sm, end = Space.sm, top = Space.xs, bottom = Space.xs),
+                Modifier.padding(start = Space.lg, end = Space.lg, top = Space.sm, bottom = Space.xs),
             )
         }
         // The same identity-first verdict that chose the bundle
@@ -80,7 +79,7 @@ internal fun ExamsScreen(data: ExamsRecord, isDemo: Boolean) {
                     add("${data.regularCount} regular")
                     if (data.backlogCount > 0u) add("${data.backlogCount} backlog")
                 }
-                ListGroup(title = null) {
+                ListGroup(title = null, modifier = Modifier.animateItem()) {
                     GroupItem(
                         title = "Exam time table",
                         tag = "exams.summary",
@@ -89,7 +88,7 @@ internal fun ExamsScreen(data: ExamsRecord, isDemo: Boolean) {
                 }
             }
             items(byDate.entries.toList(), key = { it.key }) { (date, sittings) ->
-                ListGroup(title = date) {
+                ListGroup(title = date, modifier = Modifier.animateItem()) {
                     sittings.forEachIndexed { index, exam ->
                         GroupItem(
                             title = examTitle(exam),
@@ -103,7 +102,7 @@ internal fun ExamsScreen(data: ExamsRecord, isDemo: Boolean) {
                                     } else {
                                         AppTheme.tones.accentTone
                                     },
-                                    modifier = Modifier.padding(start = 8.dp),
+                                    modifier = Modifier.padding(start = Space.sm),
                                 )
                             },
                         )

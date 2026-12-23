@@ -7,6 +7,10 @@ package mitaoemate.features.erp
  * idempotent. [ACTIVITY] and [PAGES] also refuse the ERP payment pages (see
  * ErpPaymentGuard.kt): payment is permanently out of the app, so its menu items are neither
  * listed nor clickable, and a Pay Now action or a form posting off ERP is stopped in the page.
+ * They refuse write actions the same way while submit is disabled (ErpWriteGuard.kt):
+ * write menu items are neither listed nor clickable, a form POST (login excepted), a
+ * write-shaped or file-carrying request and the file chooser are stopped in the page,
+ * and read pages/XHR pass untouched. Payment is judged first, as natively.
  * Their origin checks are only defence in depth: the enforcement is native — Android
  * injects the bridge object into [ORIGIN] frames only and drops non-main-frame messages, iOS
  * checks the message's frame and security origin — so a cross-origin frame (ERP's CAPTCHA, say)
@@ -43,6 +47,145 @@ internal object ErpScripts {
   const mateFold = text => (text || '').replace(
     /[\u00f8\u0111\u0127\u0131\u0142\u0167\u0250-\u02ff\u0391-\u03c9\u0400-\u04ff\u0500-\u052f\u1d00-\u1d2b\u210e\u212f\u2134\ua730-\ua731]/g,
     ch => mateFoldMap[ch] || ch);
+"""
+
+
+    /**
+     * The write-action refusal shared by ACTIVITY, PAGES and waitForMenu,
+     * mirroring ErpWriteGuard.kt (isWriteErpTitle/isWriteLikeErpUrl) the way
+     * the payment copies mirror ErpPaymentGuard.kt — one shared copy here,
+     * so the three scripts cannot drift apart. Needs mateFold (MATE_FOLD_JS)
+     * defined before it. While submit is disabled the ERP browser must not
+     * be a bypass around the hub's disabled actions.
+     */
+    private const val MATE_WRITE_JS = """
+  const mateWriteLabels = new Set(['odapplybystudent', 'hostelleaveapply',
+    'feedbacksubmission', 'studentcoursefeedback', 'grievanceredressal',
+    'applyforbonafidecertificate', 'documentupload', 'assignmentupload',
+    'applyforscholarship', 'scholarshipregistration', 'applyforbranchchange',
+    'studentelectiveregistration', 'studentcourseregistration',
+    'improvementexamregistration', 'examregistration']);
+  const mateWriteNorm = text =>
+    mateFold(text || '').normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const mateWriteWords = text => mateFold(text || '').normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '').replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/([a-zA-Z])([0-9])/g, '$1 $2')
+    .replace(/([0-9])([a-zA-Z])/g, '$1 $2')
+    .split(/[^a-z0-9]+/i).map(word => word.toLowerCase()).filter(Boolean);
+  // Mirrors isWriteErpTitle: the catalog labels, apply/upload/feedback-
+  // submission/registration/grievance-filing shapes and submit/save verbs.
+  // Information about the same topic ("OD Status", "Course Registered",
+  // "Uploaded Documents", "Submission Status") stays clickable.
+  const mateIsWriteLabel = text => {
+    const label = mateWriteNorm(text);
+    if (!label) return false;
+    if (mateWriteLabels.has(label)) return true;
+    const words = mateWriteWords(text);
+    if (words[0] === 'apply' || words[words.length - 1] === 'apply') return true;
+    if (label.startsWith('applyfor') || label.endsWith('apply')) return true;
+    if (words.includes('upload')) return true;
+    if (label.includes('upload') && !label.includes('uploaded')) return true;
+    if (words.includes('feedback') &&
+        (words.includes('submission') || words.includes('submit'))) return true;
+    if (label.includes('feedbacksubmission') || label.includes('feedbacksubmit') ||
+        label.includes('submitfeedback')) return true;
+    if (words[words.length - 1] === 'registration' || words[0] === 'register') return true;
+    if (label.endsWith('registration') && !label.endsWith('registrationstatus') &&
+        !label.endsWith('registrationdetails')) return true;
+    if (words.includes('grievance') && words.some(word =>
+        ['redressal', 'submission', 'submit', 'apply', 'new', 'create', 'file']
+          .includes(word))) return true;
+    if (words.includes('submit')) return true;
+    if (words.includes('submission') && !words.some(word =>
+        ['status', 'details', 'history', 'list', 'view'].includes(word))) return true;
+    return ['save', 'update', 'delete', 'create'].includes(words[0]);
+  };
+  // Every name an element carries, as the payment check judges them.
+  const mateHasWriteLabel = el => !!el && [
+    el.textContent, el.value, el.getAttribute && el.getAttribute('aria-label'),
+    el.getAttribute && el.getAttribute('title'), el.getAttribute && el.getAttribute('alt'),
+    ...((el.getAttribute && el.getAttribute('aria-labelledby')) || '')
+      .split(/\s+/).filter(Boolean)
+      .map(id => document.getElementById(id)?.textContent || ''),
+    ...(el.querySelectorAll ? Array.from(el.querySelectorAll('img[alt], [aria-label]'))
+      .flatMap(node => [node.getAttribute('alt'), node.getAttribute('aria-label')]) : [])
+  ].some(mateIsWriteLabel);
+  const mateWriteAttr = value =>
+    mateIsWriteLabel((value || '').replace(/'[^']*'|"[^"]*"/g, ''));
+  const mateWriteHandler = el => mateWriteAttr(el?.getAttribute?.('onclick'));
+  const mateWriteDecode = value => {
+    let out = value;
+    for (let i = 0; i < 3; i++) {
+      const next = out.replace(/%([0-9a-f]{2})/gi, (match, hex) => {
+        const code = parseInt(hex, 16);
+        return code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : match;
+      });
+      if (next === out) break;
+      out = next;
+    }
+    return out;
+  };
+  const mateWriteTokens = ['odapply', 'applyod', 'leaveapply', 'applyleave',
+    'hostelleaveapply', 'feedbacksubmission', 'feedbacksubmit', 'submitfeedback',
+    'grievanceredressal', 'grievancesubmit', 'submitgrievance', 'documentupload',
+    'assignmentupload', 'uploaddocument', 'uploadassignment', 'bonafideapply',
+    'applybonafide', 'scholarshipapply', 'applyscholarship',
+    'scholarshipregistration', 'branchchangeapply', 'applybranchchange',
+    'electiveregistration', 'courseregistration', 'examregistration',
+    'improvementexamregistration'];
+  // One plain route segment, mirroring native isWriteRouteSegment: ERP's
+  // session-encrypted segment is a mixed token that can contain a short
+  // verb by chance, so only letter-only route words are verb-judged.
+  const mateWriteSegment = segment => {
+    if (!segment || segment.length > 48 || !/^[A-Za-z._-]+$/.test(segment)) return false;
+    const text = mateWriteNorm(segment);
+    if (mateWriteTokens.some(token => text.includes(token))) return true;
+    if (text.includes('apply') && !text.includes('applied')) return true;
+    if (text.includes('upload') && !text.includes('uploaded')) return true;
+    const words = mateWriteWords(segment);
+    const verbs = ['submit', 'save', 'update', 'delete', 'insert', 'create'];
+    if (verbs.includes(words[0]) || verbs.includes(words[words.length - 1])) return true;
+    return text.includes('registration') &&
+      !text.includes('registrationdetails') && !text.includes('registrationstatus') &&
+      !text.includes('registrationlist') && !text.includes('registrationview') &&
+      !text.includes('registrationhistory') && !text.includes('registrationreport');
+  };
+  // Mirrors isWriteLikeErpUrl: same-origin only (an external apply page is
+  // the browser's, judged by its label), the login route never write-shaped,
+  // the tail segment-scanned only.
+  const mateWriteUrl = url => {
+    if (url.origin !== location.origin) return false;
+    if (url.pathname === '/erp/login' || url.pathname.startsWith('/erp/login/')) return false;
+    const segments = mateWriteDecode(url.pathname).split('/').filter(Boolean);
+    if (segments.some(mateWriteSegment)) return true;
+    const squashed = mateWriteNorm(segments.join(''));
+    if (mateWriteTokens.some(token => squashed.includes(token))) return true;
+    const tail = mateWriteDecode(url.search + url.hash);
+    return tail.split(/[^A-Za-z0-9._-]+/).filter(Boolean).some(mateWriteSegment);
+  };
+  const mateWriteRoute = value => {
+    if (!value || value.startsWith('#')) return false;
+    try { return mateWriteUrl(new URL(value, document.baseURI)); } catch (_) { return false; }
+  };
+  const mateWriteRequest = input => {
+    try {
+      return mateWriteUrl(new URL(input instanceof Request ? input.url : input,
+        document.baseURI));
+    } catch (_) { return false; }
+  };
+  // A file in the body is an upload whatever route it posts to.
+  const mateBodyHasFile = body => {
+    try {
+      if (typeof File !== 'undefined' && body instanceof File) return true;
+      if (typeof FormData !== 'undefined' && body instanceof FormData) {
+        for (const value of body.values()) {
+          if (typeof File !== 'undefined' && value instanceof File) return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  };
 """
 
     /** Exposes the JS bridge shim (`callHandler`) over `window.mitaoemate.call`. */
@@ -162,7 +305,7 @@ internal object ErpScripts {
   // ERP's own handlers run, and native code refuses them again if a click slips through.
   // Labels are normalised as Rust's EXCLUDED_MENU_LABELS check normalises them (ASCII
   // alphanumerics, lower-cased); keep this set in sync with ErpPaymentGuard.kt.
-${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
+${MATE_FOLD_JS}${MATE_WRITE_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
   const matePayLabels = new Set(['onlinepayment', 'onlinepaymenthostel', 'pay', 'paynow',
     'payonline', 'payfees', 'feepayment', 'makepayment', 'proceedtopay', 'checkout',
     'epay', 'mpay', 'quickpay', 'instapay', 'payfee', 'feepay', 'feespay', 'onlinepay',
@@ -258,6 +401,17 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
     event.stopImmediatePropagation();
     try { window.flutter_inappwebview?.callHandler('erpPaymentBlocked'); } catch (_) {}
   }
+  // The same refusal for a write action while submit is disabled
+  // (ErpWriteGuard.kt): the write notice shows instead of the payment one.
+  function mateBlockWrite(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    try { window.flutter_inappwebview?.callHandler('erpWriteBlocked'); } catch (_) {}
+  }
+  function mateRefuseWriteRequest() {
+    try { window.flutter_inappwebview?.callHandler('erpWriteBlocked'); } catch (_) {}
+  }
   // Repeated (bounded) percent-decode, as native: %2570ayment is payment to a
   // lenient server. Escape by escape, never the whole-string URI decoder:
   // one malformed escape elsewhere in the path/tail (%zz) made it throw
@@ -351,6 +505,8 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
   // An anchor's ping attribute POSTs to its URLs on click, navigation or not.
   const matePingPay = el => (el.getAttribute('ping') || '').split(/\s+/).filter(Boolean)
     .some(value => matePayRequest(value));
+  const matePingWrite = el => (el.getAttribute('ping') || '').split(/\s+/).filter(Boolean)
+    .some(value => mateWriteRequest(value));
   document.addEventListener('click', function(event) {
     // An earlier handler already stopped this click: nothing will open, so
     // there is no payment to refuse and no visit to record.
@@ -365,6 +521,10 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
       'button, input[type="submit"], input[type="button"], input[type="image"], ' +
       '[role="button"], a[onclick]');
     if (button && (mateHasPayLabel(button) || matePayHandler(button))) return mateBlockPayment(event);
+    // The file chooser is an upload's first step: refused here, and again
+    // natively (Android answers the chooser cancelled, iOS the panel nil).
+    if (target?.closest('input[type="file"]')) return mateBlockWrite(event);
+    if (button && (mateHasWriteLabel(button) || mateWriteHandler(button))) return mateBlockWrite(event);
     if (link) {
       // The label, the data-url route and the href route are all judged: an
       // innocuous label on a payment endpoint (or a gateway href behind a
@@ -377,6 +537,11 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
           (!!href && !href.startsWith('#') && matePayUrl(new URL(link.href, document.baseURI)));
       } catch (_) {}
       if (mateHasPayLabel(link) || matePayHandler(link) || payRoute || matePingPay(link)) return mateBlockPayment(event);
+      // A write menu item is refused the same way while submit is disabled:
+      // its label, its data-url route and its href route are all judged.
+      const writeRoute = (!!menu && mateWriteRoute(menu)) ||
+        (!!href && !href.startsWith('#') && mateWriteRoute(link.href));
+      if (mateHasWriteLabel(link) || mateWriteHandler(link) || writeRoute || matePingWrite(link)) return mateBlockWrite(event);
     } else {
       const anchor = target?.closest('a[href]');
       if (anchor) {
@@ -386,6 +551,8 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
           payLink = matePayUrl(new URL(anchor.href, document.baseURI));
         } catch (_) {}
         if (mateHasPayLabel(anchor) || matePayHandler(anchor) || payLink || matePingPay(anchor)) return mateBlockPayment(event);
+        if (mateHasWriteLabel(anchor) || mateWriteHandler(anchor) ||
+            mateWriteRoute(anchor.href) || matePingWrite(anchor)) return mateBlockWrite(event);
       }
     }
     // ERP's own Home icon loads the dashboard in place; report it as ''.
@@ -443,10 +610,15 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
       ? submitterAction : form.getAttribute('action');
     let offErp = false;
     let payAction = false;
+    let writeAction = false;
+    let loginAction = false;
     try {
       const url = action ? new URL(action, document.baseURI) : new URL(location.href);
       offErp = url.origin !== location.origin;
       payAction = matePayUrl(url);
+      writeAction = mateWriteUrl(url);
+      loginAction = url.origin === location.origin &&
+        (url.pathname === '/erp/login' || url.pathname.startsWith('/erp/login/'));
     } catch (_) { offErp = true; }
     // The form's own accessible name counts too (not its text: a filter form on a
     // fees page contains the Pay Now button's words without being that action).
@@ -454,7 +626,21 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
         mateHasPayLabel(event.submitter) ||
         mateIsPayLabel(form.getAttribute('aria-label')) ||
         mateIsPayLabel(form.getAttribute('title')) ||
-        mateLabelledBy(form).some(mateIsPayLabel)) mateBlockPayment(event);
+        mateLabelledBy(form).some(mateIsPayLabel)) return mateBlockPayment(event);
+    // While submit is disabled a form POST is a write being submitted, not a
+    // page being read (ERP loads read pages in place by XHR): stopped here,
+    // and again natively. The login form is the one POST that stays — by
+    // its route, or by the password field only it carries. A GET form
+    // (search, filters) passes unless it aims at a write route, carries a
+    // file, or its submitter/form name is the write action.
+    const loginForm = loginAction || !!form.querySelector('input[type="password"]');
+    if (!loginForm && (method === 'post' || writeAction ||
+        !!form.querySelector('input[type="file"]') ||
+        mateWriteAttr(form.getAttribute('onsubmit')) ||
+        mateHasWriteLabel(event.submitter) ||
+        mateIsWriteLabel(form.getAttribute('aria-label')) ||
+        mateIsWriteLabel(form.getAttribute('title')) ||
+        mateLabelledBy(form).some(mateIsWriteLabel))) mateBlockWrite(event);
   }, true);
   // form.submit() fires no submit event, so the listener above never sees it:
   // a script submitting a gateway form that way sent the POST before native
@@ -469,16 +655,32 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
       return mateFormSubmit.call(this);
     }
     let blocked = false;
+    let writeBlocked = false;
+    let loginAction = false;
     try {
       const action = this.getAttribute('action');
       const url = action ? new URL(action, document.baseURI) : new URL(location.href);
       blocked = url.origin !== location.origin || matePayUrl(url);
+      writeBlocked = mateWriteUrl(url);
+      loginAction = url.origin === location.origin &&
+        (url.pathname === '/erp/login' || url.pathname.startsWith('/erp/login/'));
     } catch (_) { blocked = true; }
     if (blocked || matePayAttr(this.getAttribute('onsubmit')) ||
         mateIsPayLabel(this.getAttribute('aria-label')) ||
         mateIsPayLabel(this.getAttribute('title')) ||
         mateLabelledBy(this).some(mateIsPayLabel)) {
       try { window.flutter_inappwebview?.callHandler('erpPaymentBlocked'); } catch (_) {}
+      return;
+    }
+    // The submit listener's write rule, for the path that fires no event.
+    const loginForm = loginAction || !!this.querySelector('input[type="password"]');
+    if (!loginForm && (method === 'post' || writeBlocked ||
+        !!this.querySelector('input[type="file"]') ||
+        mateWriteAttr(this.getAttribute('onsubmit')) ||
+        mateIsWriteLabel(this.getAttribute('aria-label')) ||
+        mateIsWriteLabel(this.getAttribute('title')) ||
+        mateLabelledBy(this).some(mateIsWriteLabel))) {
+      mateRefuseWriteRequest();
       return;
     }
     return mateFormSubmit.call(this);
@@ -558,6 +760,13 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
       mateRefusePayRequest();
       return Promise.reject(new TypeError('Payment is not available in MITAOE Mate'));
     }
+    // A write-shaped request, or one carrying a file, is a submit by
+    // request alone. Read XHR/fetch — ERP's in-place page loads and
+    // filters, POST included — passes untouched.
+    if (mateWriteRequest(args[0]) || mateBodyHasFile(args[1]?.body)) {
+      mateRefuseWriteRequest();
+      return Promise.reject(new TypeError('Submitting is not available in MITAOE Mate'));
+    }
     const done = sameOrigin(args[0]) ? begin() : function() {};
     try {
       const result = originalFetch.apply(this, args);
@@ -572,7 +781,7 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
     const args = Array.prototype.slice.call(arguments);
     if (typeof args[1] !== 'string') args[1] = String(args[1]);
     const result = open.apply(this, args);
-    tracked.set(this, {same: sameOrigin(args[1]), pay: matePayRequest(args[1])});
+    tracked.set(this, {same: sameOrigin(args[1]), pay: matePayRequest(args[1]), write: mateWriteRequest(args[1])});
     return result;
   };
   XMLHttpRequest.prototype.send = function() {
@@ -580,6 +789,10 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
     if (state?.pay) {
       mateRefusePayRequest();
       throw new DOMException('Payment is not available in MITAOE Mate', 'AbortError');
+    }
+    if (state?.write || mateBodyHasFile(arguments[0])) {
+      mateRefuseWriteRequest();
+      throw new DOMException('Submitting is not available in MITAOE Mate', 'AbortError');
     }
     if (!state?.same) return send.apply(this, arguments);
     const done = begin();
@@ -597,6 +810,10 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
     if (typeof args[0] !== 'string') args[0] = String(args[0]);
     if (matePayRequest(args[0])) {
       mateRefusePayRequest();
+      return false;
+    }
+    if (mateWriteRequest(args[0]) || mateBodyHasFile(args[1])) {
+      mateRefuseWriteRequest();
       return false;
     }
     return mateBeacon.apply(navigator, args);
@@ -633,7 +850,7 @@ ${MATE_FOLD_JS}  const mateNorm = text => mateFold(text).normalize('NFKD').repla
   // is read from the link being clicked and goes nowhere else — never
   // reported to native, logged or stored. Mirrors erpSafeRoute
   // (ErpRecentRoute.kt) and Rust's sanitized_url/enc_shaped_segment.
-${MATE_FOLD_JS}  const mateNormLabel = text =>
+${MATE_FOLD_JS}${MATE_WRITE_JS}  const mateNormLabel = text =>
     mateFold(text).normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
   const matePercentDecoded = segment => {
     let out = segment;
@@ -925,6 +1142,16 @@ ${MATE_FOLD_JS}  const mateNormLabel = text =>
       finish(true);
       return;
     }
+    // A write action is never opened either, even when asked for by URL (a
+    // recent recorded before the guard, say): found, refused with the
+    // write notice, not a failure to open.
+    if (mateWriteRoute(target) || judged.some(link => mateHasWriteLabel(link) ||
+        mateWriteRoute(link.getAttribute('data-url')) ||
+        mateWriteRoute(link.getAttribute('href')))) {
+      try { window.flutter_inappwebview?.callHandler('erpWriteBlocked'); } catch (_) {}
+      finish(true);
+      return;
+    }
     if (!enabled.length) return;
     finish(true);
     enabled[0].click();
@@ -959,7 +1186,7 @@ ${MATE_FOLD_JS}  const mateNormLabel = text =>
     'cashfree', 'juspay', 'applyforexamfees', 'applyforexamfee',
     'applyexamfee', 'applyexamfees', 'examfee', 'examfees', 'examinationfee',
     'examinationfees', 'feeexam', 'feesexam', 'feeexamination', 'feesexamination']);
-${MATE_FOLD_JS}  const payLabel = text => {
+${MATE_FOLD_JS}${MATE_WRITE_JS}  const payLabel = text => {
     const label = mateFold(text).normalize('NFKD').replace(/[^a-z0-9]/gi, '').toLowerCase();
     if (!label) return false;
     // "Exam Feedback" starts with the exam-fee letters; it is not an exam fee.
@@ -1107,7 +1334,12 @@ ${MATE_FOLD_JS}  const payLabel = text => {
   // the data-url is opaque, so the innocent label cannot prove a different page.
   const blockedUrls = new Set(links
     .filter(link => payName(link) ||
-      payRoute(link.getAttribute('data-url')) || payRoute(link.getAttribute('href')))
+      payRoute(link.getAttribute('data-url')) || payRoute(link.getAttribute('href')) ||
+      // Write actions are never listed while submit is disabled, by label
+      // or by route, as payment items are not.
+      mateHasWriteLabel(link) ||
+      mateWriteRoute(link.getAttribute('data-url')) ||
+      mateWriteRoute(link.getAttribute('href')))
     .map(link => link.getAttribute('data-url') || ''));
   return links.flatMap(link => {
     const url = link.getAttribute('data-url') || '';

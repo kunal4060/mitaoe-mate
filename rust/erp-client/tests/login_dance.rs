@@ -390,6 +390,120 @@ async fn oversized_captcha_is_refused() {
 }
 
 #[tokio::test]
+async fn non_200_login_page_is_server_error_not_layout_drift() {
+    // 403/404/429/5xx are the ERP being unavailable/blocking,
+    // never "layout changed" — even when the error body happens
+    // to carry a login form or a signed-in-looking dashboard,
+    // neither may be adopted or presented as a challenge.
+    for (status, body) in [
+        (403, LOGIN_PAGE),
+        (404, DASHBOARD_PAGE),
+        (429, "<html><body>Too Many Requests</body></html>"),
+        (503, "<html><body>Service Unavailable</body></html>"),
+    ] {
+        let (transport, mut client) = setup();
+        transport.push_response(
+            status,
+            vec![("Content-Type".to_string(), "text/html".to_string())],
+            Vec::new(),
+            body.as_bytes().to_vec(),
+        );
+        let error = client
+            .fetch_login_challenge_default_solver(NOW)
+            .await
+            .expect_err("non-200 login page refused");
+        assert_eq!(
+            error,
+            ClientError::Erp(ErpError::ErpServerError(format!(
+                "ERP answered HTTP {status} for the login page"
+            ))),
+            "HTTP {status}"
+        );
+        assert_eq!(client.state(), SessionState::SignedOut, "HTTP {status}");
+        assert_eq!(transport.count_method(Method::Post), 0, "HTTP {status}");
+        assert_eq!(transport.remaining(), 0, "HTTP {status}");
+    }
+
+    // Same after a redirect hop: the final answer decides.
+    let (transport, mut client) = setup();
+    transport.push_redirect("/login", Vec::new());
+    transport.push_response(
+        403,
+        vec![("Content-Type".to_string(), "text/html".to_string())],
+        Vec::new(),
+        LOGIN_PAGE.as_bytes().to_vec(),
+    );
+    let error = client
+        .fetch_login_challenge_default_solver(NOW)
+        .await
+        .expect_err("redirect to a 403 refused");
+    assert_eq!(
+        error,
+        ClientError::Erp(ErpError::ErpServerError(
+            "ERP answered HTTP 403 for the login page".to_string()
+        ))
+    );
+    assert_eq!(client.state(), SessionState::SignedOut);
+    assert_eq!(transport.count_method(Method::Post), 0);
+}
+
+#[tokio::test]
+async fn non_html_200_login_page_is_server_error_not_layout_drift() {
+    // A declared non-HTML 200 (JSON/plain-text error body) is an
+    // unavailable ERP, not drift — even if the body text itself
+    // contains a login form.
+    for (content_type, body) in [
+        ("application/json", r#"{"error":"maintenance"}"#),
+        ("text/plain; charset=utf-8", LOGIN_PAGE),
+    ] {
+        let (transport, mut client) = setup();
+        transport.push_response(
+            200,
+            vec![("Content-Type".to_string(), content_type.to_string())],
+            Vec::new(),
+            body.as_bytes().to_vec(),
+        );
+        let error = client
+            .fetch_login_challenge_default_solver(NOW)
+            .await
+            .expect_err("non-HTML login page refused");
+        assert_eq!(
+            error,
+            ClientError::Erp(ErpError::ErpServerError(
+                "ERP answered HTTP 200 with a non-HTML response for the login page".to_string()
+            )),
+            "{content_type}"
+        );
+        assert_eq!(client.state(), SessionState::SignedOut, "{content_type}");
+        assert_eq!(transport.count_method(Method::Post), 0, "{content_type}");
+    }
+
+    // A 200 HTML page with parameters on the type still parses.
+    let (transport, mut client) = setup();
+    transport.push_response(
+        200,
+        vec![(
+            "Content-Type".to_string(),
+            "text/html; charset=utf-8".to_string(),
+        )],
+        Vec::new(),
+        LOGIN_PAGE.as_bytes().to_vec(),
+    );
+    transport.push_response(
+        200,
+        vec![("Content-Type".to_string(), "image/png".to_string())],
+        Vec::new(),
+        b"\x89PNG-mock-captcha".to_vec(),
+    );
+    let fetch = client
+        .fetch_login_challenge_default_solver(NOW)
+        .await
+        .expect("200 HTML login page parses");
+    assert!(matches!(fetch, ChallengeFetch::Challenge(_)));
+    assert_eq!(transport.remaining(), 0);
+}
+
+#[tokio::test]
 async fn page_fetch_by_spec_and_expiry_detection() {
     let (transport, mut client) = setup();
     script_challenge(&transport);
@@ -472,4 +586,466 @@ async fn sign_out_keeps_gate_budget() {
         "sign-out must not reset the credential budget"
     );
     assert_eq!(client.login_flow().gate().cooldown_until_unix(), NOW + 30);
+}
+
+/// Sanitized real-structure login page (captured 23 Dec 2026):
+/// WebForms Form1 under an invented enc segment, inline
+/// data-URI captcha, Sign In postback anchor, forgot modal
+/// with its own captcha image and Reset/Cancel submits, RSA
+/// globals with an invented modulus/nonce. No real values.
+const REAL_STRUCTURE_PAGE: &str = r#"<!DOCTYPE html><html><body>
+<form id="Form1" method="post" action="/enc-invented-123/default.aspx">
+  <input type="hidden" name="__EVENTTARGET" value="">
+  <input type="hidden" name="__EVENTARGUMENT" value="stale-argument">
+  <input type="hidden" name="__VIEWSTATE" value="invented-viewstate">
+  <input type="hidden" name="hdnusername" value="">
+  <input type="hidden" name="hdnpassword" value="">
+  <input type="hidden" name="hdnSystemCaptcha" value="1">
+  <input type="text" name="txt_username" id="txt_username">
+  <input type="password" name="txt_password" id="txt_password">
+  <img id="imgCaptcha" alt="captcha image" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==">
+  <input type="text" name="txtcaptcha" id="txtcaptcha" maxlength="4"
+         onkeyup="this.value=this.value.toUpperCase()">
+  <label><input type="checkbox" name="chkRemember"> Remember Me</label>
+  <a id="btnLogin" href="javascript:__doPostBack('btnLogin','')"
+     onclick="encryptData();">Sign In</a>
+  <div id="forgotModal">
+    <img src="CaptchaImage.axd?guid=invented" alt="">
+    <input type="submit" name="btn_Reset" value="Reset">
+    <input type="submit" name="btnCancel" value="Cancel">
+  </div>
+  <script>window.RSA_MOD_B64='wwswVXqfxOkOM1h9osfsETZbgKXK7xQ5XoOozfIXPGGGq9D1Gj9kia7T+B1CZ4yx1vsgRWqPtNn+I0htkrfcASZLcJW63wQpTnOYveIHLFF2m8DlCi9UeZ7D6A0yV3yhxusQNVp/pMnuEzhdgqfM8RY7YIWqz/QZPmOIrdL3HEFmi7DV+h9EaY6z2P0iR2yRttsAJUpvlLneAyhNcpe84QYrUHWav+QJLlN4ncLnDDFWe6DF6g80WX6jyO0SN1yBpsvwFTpfhKnO8xg9Yoes0fYbQGWKr9T5HkNojbLX/CFGa5C12v8kSW6TuN0CJ0xxlrvgBSpPdJm+4wgtUnecjw==';window.RSA_EXP_B64='AQAB';window.RSA_NONCE='0123456789ABCDEF0123456789ABCDEF';</script>
+</form>
+</body></html>"#;
+
+/// Script: GET / -> 302 to the enc login page -> real-structure
+/// page. No captcha image response: the inline image must not
+/// be fetched.
+fn script_real_challenge(transport: &ScriptedTransport) {
+    transport.push_redirect(
+        "/enc-invented-123/default.aspx",
+        vec!["pre=mock-pre; Path=/; HttpOnly".to_string()],
+    );
+    transport.push_html(REAL_STRUCTURE_PAGE);
+}
+
+fn pair_value(body: &str, name: &str) -> Option<String> {
+    body.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        if key != name {
+            return None;
+        }
+        // Minimal percent-decoding for the assertions below.
+        let mut out = String::new();
+        let mut chars = value.chars();
+        while let Some(c) = chars.next() {
+            if c == '%' {
+                let hex: String = chars.by_ref().take(2).collect();
+                let byte = u8::from_str_radix(&hex, 16).ok()?;
+                out.push(byte as char);
+            } else if c == '+' {
+                out.push(' ');
+            } else {
+                out.push(c);
+            }
+        }
+        Some(out)
+    })
+}
+
+#[tokio::test]
+async fn real_structure_inline_captcha_refresh_and_rsa_post() {
+    let (transport, mut client) = setup();
+    script_real_challenge(&transport);
+
+    let fetch = client
+        .fetch_login_challenge_default_solver(NOW)
+        .await
+        .expect("challenge");
+    let ChallengeFetch::Challenge(challenge) = fetch else {
+        panic!("expected a challenge");
+    };
+    assert!(challenge.has_captcha);
+    assert_eq!(challenge.captcha_content_type.as_deref(), Some("image/png"));
+    assert_eq!(challenge.captcha_image.as_ref().map(Vec::len), Some(67));
+    // Inline image: presented with no fetch at all.
+    assert_eq!(transport.remaining(), 0);
+    assert_eq!(
+        transport.requests().len(),
+        2,
+        "redirect + page, no image GET"
+    );
+
+    // Refresh goes through the GetLoginCaptcha PageMethod,
+    // exactly as renderCaptcha() does — no page re-GET.
+    transport.push_response(
+        200,
+        vec![(
+            "Content-Type".to_string(),
+            "application/json; charset=utf-8".to_string(),
+        )],
+        Vec::new(),
+        br#"{"d":"data:image/jpeg;base64,/9j/4EpGSUYAAAAAAAAAAAAAAP/Z"}"#.to_vec(),
+    );
+    let solver = erp_proto::captcha_solver::TemplateCaptchaSolver::uncalibrated();
+    let refreshed = client
+        .refresh_captcha_image(&solver, NOW)
+        .await
+        .expect("refresh");
+    assert_ne!(refreshed.id, challenge.id);
+    assert_eq!(
+        refreshed.captcha_content_type.as_deref(),
+        Some("image/jpeg")
+    );
+    assert!(
+        refreshed
+            .captcha_image
+            .as_ref()
+            .is_some_and(|bytes| bytes.starts_with(&[0xFF, 0xD8, 0xFF]))
+    );
+    let refresh_request = transport.requests().pop().expect("refresh request");
+    assert_eq!(refresh_request.method, Method::Post);
+    assert_eq!(
+        refresh_request.url,
+        "https://mitaoe.mastersofterp.in/enc-invented-123/default.aspx/GetLoginCaptcha"
+    );
+    assert!(refresh_request.body.is_empty(), "PageMethod body is empty");
+    assert!(refresh_request.headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-type") && value == "application/json; charset=utf-8"
+    }));
+    assert!(refresh_request.headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("cookie") && value.contains("pre=mock-pre")
+    }));
+
+    // A failed refresh keeps the previous challenge answerable.
+    transport.push_error(TransportError::never_sent("dns failed"));
+    let error = client
+        .refresh_captcha_image(&solver, NOW)
+        .await
+        .expect_err("refresh fails");
+    assert_eq!(error, ClientError::Erp(ErpError::NetworkError));
+
+    // Submit: one POST, postback target set exactly once,
+    // modal submits absent, RSA ciphertexts in the carriers,
+    // password field cleared, identifier plaintext, captcha
+    // trimmed + uppercased, hidden fields verbatim.
+    transport.push_redirect("/enc-invented-123/home", Vec::new());
+    transport.push_html(DASHBOARD_PAGE);
+    client
+        .submit_login(&credentials(" ab3d "), true, NOW)
+        .await
+        .expect("login succeeds");
+    assert_eq!(client.state(), SessionState::Active);
+    assert_eq!(transport.remaining(), 0);
+
+    let requests = transport.requests();
+    let posts: Vec<_> = requests
+        .iter()
+        .filter(|r| r.method == Method::Post && r.url.ends_with("/default.aspx"))
+        .collect();
+    assert_eq!(posts.len(), 1, "exactly one login POST");
+    let body = String::from_utf8_lossy(&posts[0].body).to_string();
+    assert_eq!(body.matches("__EVENTTARGET=").count(), 1, "{body}");
+    assert_eq!(
+        pair_value(&body, "__EVENTTARGET").as_deref(),
+        Some("btnLogin")
+    );
+    // `__doPostBack('btnLogin','')` clears the argument in
+    // place: exactly one pair, empty, stale value gone.
+    assert_eq!(body.matches("__EVENTARGUMENT=").count(), 1, "{body}");
+    assert_eq!(pair_value(&body, "__EVENTARGUMENT").as_deref(), Some(""));
+    assert!(!body.contains("stale-argument"), "{body}");
+    assert_eq!(
+        pair_value(&body, "__VIEWSTATE").as_deref(),
+        Some("invented-viewstate")
+    );
+    assert_eq!(pair_value(&body, "hdnSystemCaptcha").as_deref(), Some("1"));
+    assert_eq!(
+        pair_value(&body, "txt_username").as_deref(),
+        Some("MOCK0000001")
+    );
+    assert_eq!(pair_value(&body, "txt_password").as_deref(), Some(""));
+    assert_eq!(pair_value(&body, "txtcaptcha").as_deref(), Some("AB3D"));
+    for carrier in ["hdnusername", "hdnpassword"] {
+        let ciphertext = pair_value(&body, carrier).expect("ciphertext pair");
+        assert_eq!(ciphertext.len(), 344, "{carrier} is base64 RSA-2048");
+        assert!(
+            ciphertext
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')),
+            "{carrier} is standard base64"
+        );
+    }
+    assert!(
+        !body.contains("btn_Reset"),
+        "modal Reset never sent: {body}"
+    );
+    assert!(
+        !body.contains("btnCancel"),
+        "modal Cancel never sent: {body}"
+    );
+    assert!(!body.contains("chkRemember"), "remember-me not opted in");
+    assert!(
+        !body.contains("mock-password"),
+        "plaintext password must never post on an RSA page"
+    );
+}
+
+#[tokio::test]
+async fn rsa_encryption_failure_aborts_pre_permit() {
+    let (transport, mut client) = setup();
+    script_real_challenge(&transport);
+    fetch_challenge(&mut client).await;
+
+    // Over-long password cannot fit nonce|value in RSA-2048:
+    // encryption fails before the gate, nothing is sent, no
+    // budget or cooldown is consumed, challenge stays pending.
+    let long_password = "x".repeat(300);
+    let error = client
+        .submit_login(
+            &LoginCredentials {
+                identifier: "MOCK0000001",
+                password: &long_password,
+                captcha_answer: "AB3D",
+                remember_me: false,
+            },
+            true,
+            NOW,
+        )
+        .await
+        .expect_err("encryption failure");
+    assert!(matches!(
+        error,
+        ClientError::Erp(ErpError::InvalidArgument(_))
+    ));
+    assert_eq!(transport.count_method(Method::Post), 0, "nothing sent");
+    assert_eq!(
+        client.login_flow().gate().consecutive_credential_failures(),
+        0
+    );
+    assert_eq!(client.login_flow().gate().cooldown_until_unix(), 0);
+
+    // The same challenge still submits with a usable password.
+    transport.push_redirect("/enc-invented-123/home", Vec::new());
+    transport.push_html(DASHBOARD_PAGE);
+    client
+        .submit_login(&credentials("AB3D"), true, NOW)
+        .await
+        .expect("login succeeds after pre-permit abort");
+    assert_eq!(client.state(), SessionState::Active);
+}
+
+// ---- captcha refresh restore: sent vs never-sent ------------
+//
+// A refresh rotates the server-side captcha, so the previous
+// challenge may only be restored when the refresh provably
+// never sent. A sent (or possibly sent) failure — sent-unknown,
+// non-200/non-JSON answer, unparseable body — must clear the
+// pending challenge and force a fresh fetch, spending no
+// credential budget. (The inline never-sent restore is covered
+// in `real_structure_inline_captcha_refresh_and_rsa_post`.)
+
+fn solver() -> erp_proto::captcha_solver::TemplateCaptchaSolver {
+    erp_proto::captcha_solver::TemplateCaptchaSolver::uncalibrated()
+}
+
+fn assert_fresh_fetch_error(error: &ClientError, needle: &str) {
+    match error {
+        ClientError::Erp(ErpError::ErpServerError(message)) => {
+            assert!(message.contains(needle), "{message}");
+            assert!(
+                message.contains("fetch a fresh login challenge"),
+                "{message}"
+            );
+        }
+        other => panic!("expected fresh-fetch server error, got {other:?}"),
+    }
+}
+
+/// After a sent refresh failure: nothing pending to submit
+/// (the submit is refused pre-gate, so no login POST follows),
+/// and no credential budget or cooldown was spent.
+async fn assert_cleared_no_budget(client: &mut Client) {
+    let error = client
+        .submit_login(&credentials("AB3D"), true, NOW)
+        .await
+        .expect_err("no pending challenge after sent refresh failure");
+    assert!(
+        matches!(error, ClientError::Erp(ErpError::InvalidArgument(_))),
+        "{error:?}"
+    );
+    assert_eq!(
+        client.login_flow().gate().consecutive_credential_failures(),
+        0
+    );
+    assert_eq!(client.login_flow().gate().cooldown_until_unix(), 0);
+}
+
+#[tokio::test]
+async fn inline_captcha_refresh_sent_unknown_clears_pending() {
+    let (transport, mut client) = setup();
+    script_real_challenge(&transport);
+    fetch_challenge(&mut client).await;
+
+    // The refresh POST may have reached the ERP and rotated
+    // the captcha: the old challenge must not stay answerable,
+    // and the public error is the fresh-fetch error, never the
+    // login POST's outcome-unknown.
+    transport.push_error(TransportError::sent_unknown("timeout"));
+    let error = client
+        .refresh_captcha_image(&solver(), NOW)
+        .await
+        .expect_err("sent-unknown refresh fails");
+    assert_fresh_fetch_error(&error, "outcome is unknown");
+    assert_eq!(
+        transport.count_method(Method::Post),
+        1,
+        "only the refresh POST was sent"
+    );
+    assert_cleared_no_budget(&mut client).await;
+    assert_eq!(
+        transport.count_method(Method::Post),
+        1,
+        "cleared challenge cannot submit a login POST"
+    );
+
+    // The forced path works: a fresh fetch presents a new
+    // challenge.
+    script_real_challenge(&transport);
+    fetch_challenge(&mut client).await;
+}
+
+#[tokio::test]
+async fn inline_captcha_refresh_non_200_clears_pending() {
+    let (transport, mut client) = setup();
+    script_real_challenge(&transport);
+    fetch_challenge(&mut client).await;
+
+    transport.push_response(
+        500,
+        vec![(
+            "Content-Type".to_string(),
+            "application/json; charset=utf-8".to_string(),
+        )],
+        Vec::new(),
+        br#"{"d":"data:image/png;base64,iVBORw0KGgo="}"#.to_vec(),
+    );
+    let error = client
+        .refresh_captcha_image(&solver(), NOW)
+        .await
+        .expect_err("non-200 refresh fails");
+    assert_fresh_fetch_error(&error, "HTTP 500");
+    assert_cleared_no_budget(&mut client).await;
+}
+
+#[tokio::test]
+async fn inline_captcha_refresh_unparseable_body_clears_pending() {
+    let (transport, mut client) = setup();
+    script_real_challenge(&transport);
+    fetch_challenge(&mut client).await;
+
+    // 200 + JSON, but not the recognised {"d": data URI}
+    // shape: still sent, still possibly rotated.
+    transport.push_response(
+        200,
+        vec![(
+            "Content-Type".to_string(),
+            "application/json; charset=utf-8".to_string(),
+        )],
+        Vec::new(),
+        br#"{"d":"https://example.invalid/captcha.png"}"#.to_vec(),
+    );
+    let error = client
+        .refresh_captcha_image(&solver(), NOW)
+        .await
+        .expect_err("unparseable refresh fails");
+    assert_fresh_fetch_error(&error, "could not be used");
+    assert_cleared_no_budget(&mut client).await;
+}
+
+#[tokio::test]
+async fn inline_captcha_refresh_non_json_clears_pending() {
+    let (transport, mut client) = setup();
+    script_real_challenge(&transport);
+    fetch_challenge(&mut client).await;
+
+    transport.push_response(
+        200,
+        vec![("Content-Type".to_string(), "text/html".to_string())],
+        Vec::new(),
+        b"<html>maintenance</html>".to_vec(),
+    );
+    let error = client
+        .refresh_captcha_image(&solver(), NOW)
+        .await
+        .expect_err("non-JSON refresh fails");
+    assert_fresh_fetch_error(&error, "non-JSON");
+    assert_cleared_no_budget(&mut client).await;
+}
+
+#[tokio::test]
+async fn url_captcha_refresh_sent_unknown_clears_pending() {
+    let (transport, mut client) = setup();
+    script_challenge(&transport);
+    fetch_challenge(&mut client).await;
+
+    transport.push_error(TransportError::sent_unknown("connection dropped"));
+    let error = client
+        .refresh_captcha_image(&solver(), NOW)
+        .await
+        .expect_err("sent-unknown refresh fails");
+    assert_fresh_fetch_error(&error, "outcome is unknown");
+    assert_cleared_no_budget(&mut client).await;
+    assert_eq!(transport.count_method(Method::Post), 0);
+}
+
+#[tokio::test]
+async fn url_captcha_refresh_non_200_clears_pending() {
+    let (transport, mut client) = setup();
+    script_challenge(&transport);
+    fetch_challenge(&mut client).await;
+
+    transport.push_response(
+        503,
+        vec![("Content-Type".to_string(), "text/html".to_string())],
+        Vec::new(),
+        b"unavailable".to_vec(),
+    );
+    let error = client
+        .refresh_captcha_image(&solver(), NOW)
+        .await
+        .expect_err("non-200 refresh fails");
+    assert_fresh_fetch_error(&error, "HTTP 503");
+    assert_cleared_no_budget(&mut client).await;
+    assert_eq!(transport.count_method(Method::Post), 0);
+}
+
+#[tokio::test]
+async fn url_captcha_refresh_never_sent_restores_pending() {
+    let (transport, mut client) = setup();
+    script_challenge(&transport);
+    fetch_challenge(&mut client).await;
+
+    // Provably never sent: the old image still matches the
+    // ERP's captcha, so the challenge stays answerable and no
+    // budget is spent.
+    transport.push_error(TransportError::never_sent("dns failed"));
+    let error = client
+        .refresh_captcha_image(&solver(), NOW)
+        .await
+        .expect_err("never-sent refresh fails");
+    assert_eq!(error, ClientError::Erp(ErpError::NetworkError));
+    assert_eq!(
+        client.login_flow().gate().consecutive_credential_failures(),
+        0
+    );
+    assert_eq!(client.login_flow().gate().cooldown_until_unix(), 0);
+
+    transport.push_redirect("/enc-session-1/home", Vec::new());
+    transport.push_html(DASHBOARD_PAGE);
+    client
+        .submit_login(&credentials("Ab3dE"), true, NOW)
+        .await
+        .expect("restored challenge still submits");
+    assert_eq!(client.state(), SessionState::Active);
 }

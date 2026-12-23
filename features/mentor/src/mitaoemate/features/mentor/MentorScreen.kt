@@ -92,7 +92,7 @@ internal fun MentorScreen(data: MentorRecord, isDemo: Boolean) {
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Text(mentorName, style = MaterialTheme.typography.titleMedium)
+                            Text(mentorName, style = MaterialTheme.typography.titleMediumEmphasized)
                         }
                     }
                 }
@@ -112,7 +112,7 @@ internal fun MentorScreen(data: MentorRecord, isDemo: Boolean) {
                             Segment {
                                 Text(
                                     "No fields printed in ERP",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }

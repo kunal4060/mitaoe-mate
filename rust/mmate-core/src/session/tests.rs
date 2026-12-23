@@ -704,7 +704,7 @@ async fn restore_drops_another_students_saved_session() {
         panic!("saved account not restored");
     };
     assert_eq!(username, "22BCE0001");
-    core.finish_restore_cookies(pending.unwrap(), slot.try_read().as_deref());
+    core.finish_restore_cookies(pending.unwrap(), slot.try_write().as_deref_mut());
     let session = slot.read().await;
     assert!(
         !session.client.is_authenticated(),
@@ -982,9 +982,11 @@ mod erp_login {
         assert_eq!(core.student(), None, "not installed before ERP accepts");
 
         // Fetch the challenge for the screen, then the student submits.
+        // Mixed case with stray spaces: trim only, case preserved
+        // verbatim to ERP (IDs are case-sensitive), never upper-cased.
         script_challenge(&transport);
         let fetch = core
-            .fetch_login_challenge("f".into(), "MOCK0000001".into(), "mock-password".into())
+            .fetch_login_challenge("f".into(), "  Mock0000001  ".into(), "mock-password".into())
             .await
             .unwrap();
         let LoginChallengeFetch::Challenge(challenge) = fetch else {
@@ -999,8 +1001,8 @@ mod erp_login {
             .await
             .unwrap();
         assert_eq!(done, SignIn::Done);
-        assert_eq!(core.student().as_deref(), Some("MOCK0000001"));
-        assert_eq!(core.saved_username().as_deref(), Some("MOCK0000001"));
+        assert_eq!(core.student().as_deref(), Some("Mock0000001"));
+        assert_eq!(core.saved_username().as_deref(), Some("Mock0000001"));
         assert_eq!(transport.remaining(), 0);
 
         // Exactly one POST, host-pinned, carrying the discovered fields;
@@ -1019,6 +1021,7 @@ mod erp_login {
             post.url
         );
         let body = String::from_utf8_lossy(&post.body);
+        assert!(body.contains("txtUserId=Mock0000001"), "{body}");
         assert!(body.contains("txtCaptcha=Ab3dE"), "{body}");
         assert!(body.contains("chkRememberMe=on"), "{body}");
         let cookie = post
@@ -1042,11 +1045,13 @@ mod erp_login {
         let (core, dir) = core_with("no-captcha", transport.clone());
         transport.push_html(LOGIN_PAGE_NO_CAPTCHA);
         script_success(&transport);
+        // One-call path too: trim only, mixed case preserved verbatim.
         let done = core
-            .sign_in("f".into(), "MOCK0000001".into(), "mock-password".into())
+            .sign_in("f".into(), "  Mock0000001  ".into(), "mock-password".into())
             .await
             .unwrap();
         assert_eq!(done, SignIn::Done);
+        assert_eq!(core.saved_username().as_deref(), Some("Mock0000001"));
         assert_eq!(transport.count_method(Method::Post), 1);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1545,6 +1550,160 @@ mod erp_login {
         transport.push_html(TABS_PAGE);
         transport.push_html(include_str!("../../../erp-proto/fixtures/fees.html"));
         assert!(core.fetch_fees("f".into()).await.is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// After a real sign-in the semester gate must not dead-end on
+    /// the legacy list fetch (wrong origin): the list is the
+    /// current term ERP itself names, already picked, so the shell
+    /// can leave the picker.
+    #[tokio::test]
+    async fn fetch_semesters_after_real_login_names_and_picks_current_term() {
+        let transport = Arc::new(ScriptedTransport::new());
+        let (core, dir) = core_with("semester-gate", transport.clone());
+        sign_in_mock(&core, &transport, "MOCK0000001").await;
+        assert!(core.selected_semester().is_none(), "no pick yet");
+
+        // Term discovery: Course Registered parent + fixture.
+        transport.push_html(TABS_PAGE);
+        transport.push_html(include_str!(
+            "../../../erp-proto/fixtures/course_registered.html"
+        ));
+        let semesters = core.fetch_semesters("f".into()).await.unwrap();
+        assert_eq!(semesters.items.len(), 1, "{semesters:?}");
+        assert_eq!(semesters.items[0].name, "Sem 5 (2026-27)");
+        assert_eq!(
+            semesters.selected.as_deref(),
+            Some(semesters.items[0].id.as_str()),
+            "the one term is picked, not left for the picker"
+        );
+        assert_eq!(
+            core.selected_semester().as_deref(),
+            Some(semesters.items[0].id.as_str())
+        );
+        assert_eq!(
+            core.cached_semesters("f".into())
+                .and_then(|cached| cached.selected)
+                .as_deref(),
+            Some(semesters.items[0].id.as_str()),
+            "the pick survives in the cached list"
+        );
+        assert!(
+            transport
+                .requests()
+                .iter()
+                .all(|r| r.url.starts_with(crate::transport::ERP_ORIGIN)),
+            "no legacy-origin request: {:?}",
+            transport
+                .requests()
+                .iter()
+                .map(|r| &r.url)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(transport.remaining(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A restart restores the saved session's cookies into the ERP
+    /// client too: it must not come back `SignedOut` over a live
+    /// jar (every bridge fetch/sweep then demanded a manual
+    /// sign-in). Adopted cookies are validated by the first fetch,
+    /// and no credential is replayed.
+    #[tokio::test]
+    async fn restart_adopts_saved_cookies_into_the_erp_client() {
+        let transport = Arc::new(ScriptedTransport::new());
+        let (core, dir) = core_with("restart-adopt", transport.clone());
+        sign_in_mock(&core, &transport, "MOCK0000001").await;
+        drop(core);
+
+        // The next process over the same data folder.
+        let transport = Arc::new(ScriptedTransport::new());
+        let core = Core::open(
+            "f-open".into(),
+            dir.to_string_lossy().into_owned(),
+            dir.to_string_lossy().into_owned(),
+            Shared {
+                erp_test_transport: Some(transport.clone()),
+                ..Shared::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(core.student().as_deref(), Some("MOCK0000001"));
+        let slot = core.current().unwrap();
+        {
+            let session = slot.read().await;
+            let erp = session.erp.as_ref().expect("erp client restored");
+            assert_eq!(
+                erp.state(),
+                erp_client::SessionState::Unknown,
+                "restored cookies adopted, awaiting validation"
+            );
+        }
+        // The first fetch validates the adopted jar (landing page
+        // rebuilds the menu a restart does not restore) and serves.
+        transport.push_html(DASHBOARD_PAGE);
+        transport.push_html(TABS_PAGE);
+        transport.push_html(include_str!("../../../erp-proto/fixtures/fees.html"));
+        assert!(!core.fetch_fees("f".into()).await.unwrap().rows.is_empty());
+        assert_eq!(
+            transport.count_method(Method::Post),
+            0,
+            "no credential replay on restart"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The shared-store half of the same restore: `session.json`
+    /// carries no cookies (the store holds them), and the ERP
+    /// client adopts them from the store once it is this
+    /// session's — the production shape on Android.
+    #[tokio::test]
+    async fn restart_adopts_shared_store_cookies_into_the_erp_client() {
+        use crate::CookiePort as _;
+
+        let dir =
+            std::env::temp_dir().join(format!("mmate-core-restart-shared-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (memory, shared_cookies) = crate::store::cookies::tests::with_shared();
+        memory.set_cookies(
+            format!("{}/", crate::transport::ERP_ORIGIN),
+            vec!["sid=mock-session; Path=/; Secure".into()],
+        );
+        let transport = Arc::new(ScriptedTransport::new());
+        let core = Core::for_test_on(
+            &dir,
+            Shared {
+                cookies: shared_cookies,
+                erp_test_transport: Some(transport),
+                ..Shared::default()
+            },
+        )
+        .into_arc();
+        core.write_account(
+            &Account {
+                username: "MOCK0000001".into(),
+                password: "mock-password".into(),
+                registration_number: None,
+            },
+            false,
+        );
+        fs::write(
+            dir.join(SESSION),
+            r#"{"username":"MOCK0000001","saved_at_epoch_ms":1,"cookies":null,"csrf_token":null,"registration_number":null}"#,
+        )
+        .unwrap();
+        let (signed, pending) = core.prepare_restore_saved().unwrap();
+        let crate::Signed::In { slot, .. } = signed else {
+            panic!("saved account not restored");
+        };
+        core.finish_restore_cookies(pending.unwrap(), slot.try_write().as_deref_mut());
+        let session = slot.read().await;
+        assert_eq!(
+            session.erp.as_ref().expect("erp client").state(),
+            erp_client::SessionState::Unknown,
+            "shared-store cookies adopted into the ERP client"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

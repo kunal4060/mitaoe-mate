@@ -68,13 +68,13 @@ priority order for verification.
 
 ### Counts (after 22 Dec real-structure update)
 
-- Assumption checkboxes in this file: **158** (153 original + 5 profile-photo, §26).
-- **Ticked CONFIRMED: 19 / 158.**
-- **CONTRADICTED — parser-fix pending: 45 / 158.**
-- **Still UNVERIFIED: 94 / 158** (89 original + 5 profile-photo).
+- Assumption checkboxes in this file: **166** (153 original + 5 profile-photo, §26, + 8 from splitting composite login boxes into captured vs open parts).
+- **Ticked CONFIRMED: 25 / 166.**
+- **CONTRADICTED — parser-fix pending: 45 / 166.**
+- **Still UNVERIFIED: 96 / 166** (89 original + 5 profile-photo + 2 login remainders/live-proof).
 - Parsers fully verified against real structure: **0 / 26** (every parser
   still has contradicted and/or unverified checkboxes).
-- Parsers with at least one CONFIRMED checkbox: **13 / 26** (`dashboard`, `attendance`, `internal_marks`, `fees`, `results`, `admit_card`, `exam_schedule`, `exam_registration`, `course_registered`, `holidays`, `placement`, `assignments`, `notices`; 17 parser ticks, cross-cutting 0, login 2).
+- Parsers with at least one CONFIRMED checkbox: **13 / 26** (`dashboard`, `attendance`, `internal_marks`, `fees`, `results`, `admit_card`, `exam_schedule`, `exam_registration`, `course_registered`, `holidays`, `placement`, `assignments`, `notices`; 17 parser ticks, cross-cutting 0, login 8).
 - 🔴 SILENT wrong-data risks: **135** (131 original audit + 4 profile-photo;
   contradicted silent risks stay silent until the parser fix lands).
 
@@ -107,8 +107,8 @@ priority order for verification.
 | `assignments` | 2 | 0 | 2 | 4 |
 | `notices` | 1 | 3 | 2 | 6 |
 | `profile` | 0 | 1 | 4 | 5 |
-| Login | 2 | 1 | 11 | 14 |
-| **Total** | **19** | **45** | **89** | **153** |
+| Login | 8 | 1 | 13 | 22 |
+| **Total** | **25** | **45** | **91** | **161** |
 
 Payment is never in scope anywhere below: fee figures are read-only
 display, payment pages are never navigated/captured, and no checkbox here
@@ -506,13 +506,33 @@ never the student's photo, src, or any personal value:**
 | - [ ] **UNVERIFIED** — Exactly one non-chrome candidate, positioned in the profile block (relative to the heading and the label/value pairs), distinct from the institute logo | Candidate count per page + position relative to heading/labels + logo element's distinguishing signal | 🔴 SILENT: ambiguous candidates first-wins, or logo displayed as the student |
 
 
-## Login page / session assumptions (inventory only — no login attempted) — 22DEC: 2 ticked / 1 contradicted / 11 unverified
+## Login page / session assumptions — 8 ticked / 1 contradicted / 13 unverified (composite boxes split into captured vs open parts)
 
 Verified so far: login form = username + password + **text captcha** +
 **Remember Me** (`ERP-MECHANICS.md` §1.1 [V]); server-side session exists
 (session-encrypted paths); login succeeded in recon and in the 22 Dec
-read-only check. Everything below is assumed in code/docs and needs real
-capture. Sources: `docs/PHASE-F-AUTH-DESIGN.md`, `docs/ERP-MECHANICS.md`
+read-only check.
+
+**23 Dec 2026 live check:** the ERP root serves "Sign In ERP Portal"
+with "User Name", "Password", "Forgot Password", "Remember Me" and
+"Sign In". The app's first live exercise of **Continue** failed with
+`LayoutChanged` **pre-captcha**: no captcha was reached or answered, the
+password was **not sent**, and no login-attempt/lockout budget was
+consumed. **The login form has since been captured** and the fix is
+**implemented in source** (`rust/erp-client/src/login.rs`,
+`login_crypto.rs`, `client.rs`): fields `txt_username`, `txt_password`,
+`txtcaptcha`; captcha image `imgCaptcha` as a data URI; `btnLogin`
+postback via `__EVENTTARGET`; RSA-2048 encryption of `nonce|value` into
+hidden `hdnusername`/`hdnpassword` with `txt_password` submitted empty;
+captcha refresh via the `GetLoginCaptcha` PageMethod. No nonce or key
+values are recorded. **Live login is still unproven pending Kunal's
+retest** — captured shape + implemented fix are not evidence the ERP
+accepts the login. Composite boxes below are split: captured parts are
+ticked CONFIRMED, remainders stay UNVERIFIED/CONTRADICTED (identifier
+type, other hidden tokens, action/method, full POST shape, redirect
+chain, captcha frequency/refresh-invalidation, Remember Me effect,
+cookies, failure wording, lockout, session lifetime, live proof).
+Sources: `docs/PHASE-F-AUTH-DESIGN.md`, `docs/ERP-MECHANICS.md`
 §1/§5/§6, `docs/AUTO-CAPTCHA-PREP.md`, `docs/CAPTCHA-AUTO-SOLVE-PREP.md`,
 `rust/erp-proto/src/{auth,login_flow,captcha_solver,http,error}.rs`.
 Note a stale-doc conflict to resolve, not a capture item: PHASE-F says
@@ -523,20 +543,28 @@ newer order; the solver still declines every challenge until calibrated.
 
 | ☐ Assumption | Evidence needed | Risk if wrong |
 |---|---|---|
-| - [ ] **UNVERIFIED** — Identifier type: username field accepts PRN vs roll no. vs email — code/docs deliberately pick no term yet | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: identifier field label/placeholder (PRN vs roll vs email). Original evidence needed: Login page label/placeholder for the identifier field | 🔴 SILENT: UI asks for the wrong identifier; failed logins burn lockout budget |
-| - [ ] **UNVERIFIED** — Form field names, hidden tokens (`__VIEWSTATE`/`__EVENTVALIDATION`-style ASP.NET fields assumed), form action/method, POST body shape | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: login form field names + hidden input names + action/method (names only). Original evidence needed: Login form HTML (field names only) + POST shape | drift (login cannot be built); guessing field names = failed attempts against unknown lockout |
-| - [ ] **UNVERIFIED** — Captcha presence/frequency: every login vs first login vs re-login after expiry (recon saw it once; PHASE-F base case assumes every fresh login) | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** One manual-captcha login seen. Capture needed: captcha presence on fresh login vs after expiry vs Remember Me. Original evidence needed: Login page on fresh session + after expiry + with Remember Me | 🔴 SILENT: background sync design (gated on captcha-free refresh) built on a wrong premise |
-| - [ ] **CONTRADICTED — parser-fix pending** — Captcha shape: image format/dimensions, answer length, charset (digits/letters/case), noise style, glyph touching vs blank-column separable — solver pipeline assumes grayscale→Otsu→column-segment→template cells, ≤512 KiB image, ≤1M decoded pixels, confidence ≥900‰, ≥200 labelled samples / ≥95% exact / ≥99% submitted accuracy to calibrate | **Evidence (REAL-STRUCTURE-ANALYSIS-22DEC):** Real captcha is text, 4 characters, alphanumeric — solver assumptions must be rebuilt around 4-char text. Parser-fix pending. Capture still needed: labelled samples (consent, no credentials) for format/noise/calibration. Original evidence needed: Labelled captcha samples captured with student consent (image + answer pairs, no credentials) | 🔴 SILENT: auto-fill submits wrong answers, consuming credential budget toward an unknown lockout (mitigated: uncalibrated solver always declines today) |
-| - [ ] **UNVERIFIED** — Captcha refresh mechanics (new image endpoint/button, whether refresh invalidates prior answer, answer field name) | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: captcha refresh control/endpoint shape + answer field name. Original evidence needed: Login page controls | drift; challenge-farming risk if refresh is unbounded |
+| - [x] **CONFIRMED** — Identifier field: visible label "User Name" (23 Dec 2026; root also serves "Sign In ERP Portal", "Password", "Forgot Password", "Remember Me", "Sign In") and captured field name `txt_username` | **Evidence:** 23 Dec 2026 live check (labels) + captured login form (`txt_username`); fix implemented in source against it | drift: label/field rename breaks login loudly (`LayoutChanged`) |
+| - [ ] **UNVERIFIED** — Identifier type: `txt_username` accepts PRN vs roll no. vs email — code/docs deliberately pick no term yet; the captured label/field name do not settle which identifier type it accepts | **Still capture needed:** what the "User Name" field accepts (PRN vs roll vs email) — placeholder/help text or student-confirmed identifier kind | 🔴 SILENT: UI asks for the wrong identifier; failed logins burn lockout budget |
+| - [x] **CONFIRMED** — Form field names: `txt_username`, `txt_password`, captcha answer `txtcaptcha`, captcha image `imgCaptcha` delivered as a **data URI**, hidden `hdnusername`/`hdnpassword`. (The app's first live Continue exercise, 23 Dec 2026, failed `LayoutChanged` pre-captcha with the password not sent and no budget consumed, before this capture.) | **Evidence:** captured login form (names/shape only, no values); fix implemented in source against these names | drift: a renamed field/image breaks login loudly (`LayoutChanged`) |
+| - [x] **CONFIRMED** — Submit mechanics: `btnLogin` **postback** via `__EVENTTARGET`; username/password each RSA-2048-encrypted over `nonce\|value` into `hdnusername`/`hdnpassword`; `txt_password` submitted **empty** | **Evidence:** captured login mechanics; implemented in source (`login.rs`/`login_crypto.rs`). No nonce or key values recorded | 🔴 SILENT if the encryption/postback shape drifts and a wrong-shaped submit burns lockout budget — live proof still pending (below) |
+| - [ ] **UNVERIFIED** — Form remainder: any hidden tokens beyond `hdnusername`/`hdnpassword` (`__VIEWSTATE`/`__EVENTVALIDATION`-style ASP.NET fields were assumed), form action/method, and the full POST body shape beyond the captured fields/postback above | **Still capture needed:** remaining hidden input names + action/method + full POST shape (names/shape only, values never recorded) | drift; guessing the remainder = failed attempts against unknown lockout |
+| - [x] **CONFIRMED** — Captcha presence/placement: the captured login form carries the captcha (`imgCaptcha` data URI + `txtcaptcha` answer field) | **Evidence:** captured login form; recon also saw the text captcha once | drift: captcha moving off the form breaks the manual-entry flow loudly |
+| - [ ] **UNVERIFIED** — Captcha frequency: required on every login vs first login vs re-login after expiry (PHASE-F base case assumes every fresh login); captured presence does not settle frequency, and the 23 Dec 2026 pre-captcha failure added no evidence | **Capture needed:** captcha requirement on fresh login vs after expiry vs Remember Me, by observation. Original evidence needed: Login page on fresh session + after expiry + with Remember Me | 🔴 SILENT: background sync design (gated on captcha-free refresh) built on a wrong premise |
+| - [x] **CONFIRMED** — Captcha answer/delivery shape: **4-character alphanumeric text**, image `imgCaptcha` delivered as a **data URI**, answered in `txtcaptcha` | **Evidence:** REAL-STRUCTURE-ANALYSIS-22DEC (4-char alphanumeric text) + captured login form (data-URI delivery, field name) | drift: length/charset/delivery change breaks manual entry prompts and any solver |
+| - [ ] **CONTRADICTED — parser-fix pending** — Captcha image/solver shape: image format/dimensions inside the data URI, noise style, glyph touching vs blank-column separable — solver pipeline assumes grayscale→Otsu→column-segment→template cells, ≤512 KiB image, ≤1M decoded pixels, confidence ≥900‰, ≥200 labelled samples / ≥95% exact / ≥99% submitted accuracy to calibrate; solver assumptions must be rebuilt around 4-char text | **Evidence:** 4-char text confirmed (above); format/noise/calibration still uncaptured. Capture still needed: labelled samples (consent, no credentials) for format/noise/calibration. Original evidence needed: Labelled captcha samples captured with student consent (image + answer pairs, no credentials) | 🔴 SILENT: auto-fill submits wrong answers, consuming credential budget toward an unknown lockout (mitigated: uncalibrated solver always declines today) |
+| - [x] **CONFIRMED** — Captcha refresh mechanics: refresh via the **`GetLoginCaptcha` PageMethod**, refreshed image in `imgCaptcha` (data URI), answer field `txtcaptcha` | **Evidence:** captured login mechanics; refresh implemented in source | drift: PageMethod rename/shape change breaks refresh loudly |
+| - [ ] **UNVERIFIED** — Whether a `GetLoginCaptcha` refresh invalidates the prior captcha answer | **Still capture needed:** refresh-then-submit-prior-answer behaviour, observed only in a genuine manual login — never by probing | drift; challenge-farming risk if refresh is unbounded |
 | - [ ] **UNVERIFIED** — Remember Me effect: cookie lifetime, captcha skip, survival across password change (PHASE-F assumes session cookies bounded to 7 days locally) | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: cookie names/attributes/expiry with and without Remember Me (values never recorded). Original evidence needed: Cookie attributes (names/expiry only, values never recorded) with/without Remember Me | 🔴 SILENT: session assumed alive when dead (sync silently stale) or vice versa |
 | - [ ] **UNVERIFIED** — Session cookie names/attributes (ASP.NET session cookie assumed), host-only vs domain scope, cookie jar host-pinning to `mitaoe.mastersofterp.in` | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Session-encrypted URLs confirmed; cookie names/attributes unknown. Capture needed: Set-Cookie names+attributes (values redacted). Original evidence needed: `Set-Cookie` names + attributes (values redacted) | 🔴 SILENT: cookies dropped by pinning ⇒ every sync is a fresh login + captcha |
-| - [x] **CONFIRMED** — Post-login landing: redirect chain (3xx hops assumed, never auto-followed), landing page = dashboard with menu, success signal vs failure signal | **Evidence (REAL-STRUCTURE-ANALYSIS-22DEC):** Post-login landing is the dashboard with widgets+menu confirmed. Capture still needed: redirect chain shape. Original evidence needed: Redirect chain shape + landing page identity | 🔴 SILENT: failure page read as success (empty cache overwrite) or success read as drift |
+| - [x] **CONFIRMED** — Post-login landing page = dashboard with widgets+menu | **Evidence (REAL-STRUCTURE-ANALYSIS-22DEC):** post-login landing is the dashboard with widgets+menu | 🔴 SILENT: failure page read as success (empty cache overwrite) or success read as drift |
+| - [ ] **UNVERIFIED** — Post-login redirect chain (3xx hops assumed, never auto-followed) and success-vs-failure signal distinction for the implemented login submit | **Still capture needed:** redirect chain shape + success/failure signals, from Kunal's live retest / a genuine manual login. Original evidence needed: Redirect chain shape | 🔴 SILENT: failure page read as success (empty cache overwrite) or success read as drift |
 | - [ ] **UNVERIFIED** — Failure wording: wrong-password vs wrong-captcha vs locked-out vs password-expired messages are distinguishable — `auth.rs` taxonomy (CaptchaRequired/CaptchaWrong/LockedOut/SessionExpired/InvalidCredentials/PasswordExpired) assumes each is separately recognisable; until captured, unknown rejections count as InvalidCredentials for budget | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: failure wording only from a genuine mistype or published policy — never by probing. Original evidence needed: Error text per failure kind — **never by probing**: only from a genuine user mistype or published policy | 🔴 SILENT: captcha-wrong treated as password-wrong (or reverse) ⇒ wrong next step, budget burn |
 | - [ ] **UNVERIFIED** — Lockout policy: attempts allowed, lock duration, unlock route — assumed unknown and never probed; gate assumes wrong captcha counts toward lockout | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: published lockout policy / college office answer — never probed. Original evidence needed: Published policy / college office answer | 🔴 SILENT: account lockout from retry behaviour designed on a guess |
 | - [ ] **UNVERIFIED** — Session lifetime: idle vs absolute expiry, concurrent-session behaviour (app login kicking portal session or vice versa), expiry signal (login bounce vs 401/403 vs error text) | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: timed session-lifetime observation + expiry response shape. Original evidence needed: Timed observation over days + expiry response shape | 🔴 SILENT: sync design + re-login cadence wrong; student kicked out of portal by app |
 | - [x] **CONFIRMED** — No OTP/2FA step exists (docs design OTP handling only "if capture finds one") | **Evidence (REAL-STRUCTURE-ANALYSIS-22DEC):** Observed login sequence is username+password+text captcha to dashboard — no OTP step. Original evidence needed: Full login sequence | drift (login flow missing a step) |
-| - [ ] **UNVERIFIED** — Transport caps fit reality: page ≤4 MiB, download ≤16 MiB, captcha ≤512 KiB, ≤128 headers | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: largest real page/download/captcha sizes. Original evidence needed: Largest real page/download sizes | drift (oversized page rejected as layout error) |
+| - [ ] **UNVERIFIED** — Transport caps fit reality: page ≤4 MiB, download ≤16 MiB, captcha ≤512 KiB (captcha now known to arrive as an `imgCaptcha` data URI; its size is not recorded), ≤128 headers | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: largest real page/download/captcha sizes. Original evidence needed: Largest real page/download sizes | drift (oversized page rejected as layout error) |
 | - [ ] **UNVERIFIED** — Logout endpoint/shape and whether logout invalidates the server session | **Capture needed (REAL-STRUCTURE-ANALYSIS-22DEC):** Capture needed: logout control shape + session invalidation effect. Original evidence needed: Logout control + effect on cookie validity | 🔴 SILENT: "signed out" app still holding a live session |
+| - [ ] **UNVERIFIED** — Live login works end-to-end with the implemented fix (captured `txt_username`/`txt_password`/`txtcaptcha`/`imgCaptcha`/`btnLogin`/`__EVENTTARGET`/RSA-2048 `nonce\|value`→`hdnusername`/`hdnpassword`/`GetLoginCaptcha` shape) | **Evidence needed:** Kunal's retest — a hand-filled-captcha login returning real ERP data matching the website. Until then: fix implemented in source, live login **unproven** | 🔴 SILENT if implementation is mistaken for proof and shipped as working login |
 
 ## Capture-needed list (exact, after 22 Dec update)
 
@@ -579,14 +607,21 @@ labels/structure only, redacted before entering the repo.
    type (initial HTML vs XHR) + pager presence; toggle/selector markup;
    dashboard DOM/portlet structure; printed date + grouped-money shapes;
    session-expiry signal from a naturally expired session.
-7. **Login/session:** identifier field label; form field names + hidden
-   inputs + action/method; captcha frequency (fresh/expiry/Remember Me),
-   refresh mechanics, labelled 4-char samples with consent for solver
-   calibration; cookie names/attributes/expiry with and without Remember
-   Me (values never recorded); redirect chain; failure wording only from
-   a genuine mistype or published policy; lockout policy by asking, never
-   probing; session lifetime observation; logout shape; page/download
-   size maxima.
+7. **Login/session:** Kunal's live retest of the implemented fix first
+   (captured form: `txt_username`/`txt_password`/`txtcaptcha`,
+   `imgCaptcha` data URI, `btnLogin` postback via `__EVENTTARGET`,
+   RSA-2048 `nonce|value` into `hdnusername`/`hdnpassword` with
+   `txt_password` empty, `GetLoginCaptcha` refresh — no nonce/key values
+   recorded; the 23 Dec 2026 pre-captcha `LayoutChanged` failure sent no
+   password and consumed no budget). Still to capture/observe: identifier
+   type behind the verified "User Name" label; hidden inputs beyond
+   `hdnusername`/`hdnpassword` + action/method + full POST shape; captcha
+   frequency (fresh/expiry/Remember Me) and refresh invalidation;
+   labelled 4-char samples with consent for solver calibration; cookie
+   names/attributes/expiry with and without Remember Me (values never
+   recorded); redirect chain; failure wording only from a genuine
+   mistype or published policy; lockout policy by asking, never probing;
+   session lifetime observation; logout shape; page/download size maxima.
 
 ## Verification priority (silent-risk first)
 
@@ -603,8 +638,10 @@ labels/structure only, redacted before entering the repo.
 3. **Capture list above in order**: unopened pages (My Time Table,
    Student Attendance Details, Assignment Marks first), popups, then
    empty states before they populate further.
-4. **Login/session capture** — blocks every real fetch, since all request
-   builders are still `ReconPending`.
+4. **Login/session live proof** — Kunal's retest of the implemented login
+   fix (captured form/postback/crypto/refresh shape above); live login is
+   unproven until it returns real ERP data matching the website, and the
+   remaining login/session captures in item 7 stay open.
 5. Everything else per-parser above, ticked only against real evidence.
 
 ## What "verified" will mean when boxes get ticked

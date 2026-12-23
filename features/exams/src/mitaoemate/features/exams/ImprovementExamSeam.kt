@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import mitaoemate.ui.AppDialog
 import mitaoemate.ui.Button
@@ -152,11 +153,15 @@ fun ImprovementExamEntry(
 ) {
     val reason = ImprovementExamGate.disabledReason(demo, gateway != null)
     Column(
-        modifier.fillMaxWidth().padding(horizontal = Space.md, vertical = Space.sm)
+        modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm)
             .testTag("exams.improvement_entry"),
         verticalArrangement = Arrangement.spacedBy(Space.xs),
     ) {
-        Text(IMPROVEMENT_EXAM_TITLE, style = MaterialTheme.typography.titleMedium)
+        Text(
+            IMPROVEMENT_EXAM_TITLE,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
         Text(
             when (reason) {
                 ImprovementExamDisabledReason.Demo -> IMPROVEMENT_EXAM_DEMO_NOTE

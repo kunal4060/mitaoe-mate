@@ -1,35 +1,43 @@
 # MITAOE Mate — Morning Report (23 Dec 2026)
 
-> **Status: DRAFT — CI pending.** Nothing in the build-identity table below
-> is verified yet. Every `TODO-VERIFY` must be replaced with a real value
-> from a green CI run on the final head before this report is sent as
-> "done". Until then: **no green build, no APK, no Drive link is claimed.**
-> Live login is also unproven until Kunal's own captcha sitting (below).
+> **Status: CI green on `463437b3` — login fix pending new build/retest.**
+> `wiring-real-erp` and `main` are both at head `463437b3`, with App
+> Build and Rust Check green on both branches and the APK on Drive
+> (table below). That APK **predates the login fix**: the data-URI
+> captcha, `encryptData` RSA and captcha-refresh mechanics were
+> captured and implemented in source after it, so live login is
+> still unproven until a new build carrying the fix is made and
+> Kunal retests with his own manual captcha sitting (below).
+> Remaining `TODO-VERIFY` items are genuinely unknown / sitting-only.
 
-## Build identity — all TODO until CI green
+## Build identity — `463437b3` (pre-login-fix APK)
 
 | Item | Value |
 | --- | --- |
-| Branch | `TODO-VERIFY` (expected `wiring-real-erp` — confirm the pushed branch name) |
-| Head SHA | `TODO-VERIFY` |
-| App Build run | `TODO-VERIFY` (run number + green/red; last known snapshot: #78 FAILED on an older head) |
-| Rust Check run | `TODO-VERIFY` (run number + green/red on the *same* head; last known: #42 green on an older head) |
-| APK size | `TODO-VERIFY` (bytes, from the actual artifact) |
-| APK SHA-256 | `TODO-VERIFY` (of the exact file handed over) |
-| Drive link | `TODO-VERIFY` (only after upload of that exact APK; check received size) |
-| App version / build shown in-app | `TODO-VERIFY` (must match the installed APK at the sitting) |
+| Branches | `wiring-real-erp` and `main`, both at the same head |
+| Head SHA | `463437b3` |
+| App Build run | #79 attempt 2 green (`wiring-real-erp`); #80 green (`main`) |
+| Rust Check run | #43 green (`wiring-real-erp`); #44 green (`main`) |
+| APK size | 12,444,757 bytes |
+| APK SHA-256 | `be18c1fcab129893bbff4d01e2c5a10bd0353f39032b34ae2fd12c0cf7e91180` (local copy `mitaoe-mate-wiring-463437b3.apk`, size-exact) |
+| Drive link | https://drive.google.com/file/d/1Q4XtO1QRmqh70AYynpHxLkOs-Qg91orx/view?usp=drivesdk (same filename, 12,444,757 bytes) |
+| App version / build shown in-app | `TODO-VERIFY` (unknown; note it from the installed APK at the sitting) |
+| Login-fix build | **Pending** — new head/CI/APK/Drive identity to be recorded here once built; the table above is not the login-test build |
 
 Rule: App Build and Rust Check must both be green **on the same head SHA**
-above. A green run on an older head does not count.
+— satisfied for `463437b3` on both branches. A green run on an older
+head does not count, and this green does not cover the later login fix.
 
 ## What was done overnight
 
 Each item is marked honestly: **done-in-source** = present in the tree as
-checked this morning; **CI-pending** = not yet proven by a green build/test
-run on the final head. Nothing here is "verified working" until CI is green
-and Kunal's sitting passes.
+checked this morning; **CI-green (`463437b3`)** = proven by the green App
+Build / Rust Check runs on that head (both branches). The login fix
+(item 2) landed in source after `463437b3`, so it is **pending a new
+build + Kunal's retest**. Nothing here is "verified working" live until
+Kunal's sitting passes.
 
-1. **Real ERP wiring, 11 pages — done-in-source, CI-pending.**
+1. **Real ERP wiring, 11 pages — done-in-source, CI-green (`463437b3`).**
    Read pages are wired through the page-spec registry
    (`rust/erp-proto/src/pagespec.rs`): navigation by visible menu label to
    the session-encrypted href (never a guessed/hard-coded URL, never a
@@ -40,7 +48,7 @@ and Kunal's sitting passes.
    check verified. `TODO-VERIFY`: the exact 11-page list against the final
    registry, and per-page proof at the sitting (fresh ERP vs app, exact
    values). Sample-page tests alone never counted as done.
-2. **Manual captcha login — done-in-source, CI-pending, live-unproven.**
+2. **Manual captcha login — done-in-source, login fix pending new build/retest, live-unproven.**
    `REAL_ERP_LOGIN_ENABLED = true`
    (`features/login/.../CaptchaChallenge.kt`); the student types the
    captcha by hand. Auto-captcha is enabled but **uncalibrated**
@@ -51,7 +59,46 @@ and Kunal's sitting passes.
    layout-changed) reach the UI; no raw ERP reason is shown. EN/HI/MR
    login strings are wired, with a truthful disclaimer (password goes to
    the ERP and may be saved sealed on the phone — never "never stored").
-3. **Demo isolation — done-in-source, CI-pending.**
+   **Live exercise outcome (23 Dec 2026) — exact cause captured, fix
+   implemented in source after `463437b3`:** the Continue step failed
+   pre-captcha with `LayoutChanged`, before any captcha was shown or
+   answered. The served form's fields are `txt_username`,
+   `txt_password` and `txtcaptcha`, submitted via the `btnLogin`
+   postback. The captcha image `imgCaptcha` is an inline **data-URI**
+   (`data:image/png;base64,…`), not a fetchable same-origin image
+   URL; the old form discovery resolved the captcha src against the
+   ERP origin (`rust/erp-client/src/login.rs`, "captcha image is off
+   the ERP origin"), so the data-URI was rejected as off-origin and
+   discovery stopped there. That rejection — not a wrong captcha and
+   not rejected credentials — was the failure. The password was
+   **not sent**: the failure happened during discovery, before
+   submit, so no login POST was made. **Fix now captured +
+   implemented:** discovery recognises the exact `imgCaptcha`
+   (never the forgot-password modal's `imgForgotCaptcha` /
+   `CaptchaImage.axd`), decodes and validates the inline data-URI
+   (png/jpeg/gif/webp only, magic-signature check, size cap) with no
+   fetch, keeping the origin pin for URL captchas. The page's
+   `encryptData` RSA mechanics are likewise **captured +
+   implemented**: `window.RSA_MOD_B64` / `RSA_EXP_B64` / `RSA_NONCE`
+   globals carry an RSA-2048 key (modulus 344-char standard base64 /
+   256 bytes, exponent `AQAB` = 65537) and a per-page-load
+   32-uppercase-hex nonce; both credentials are PKCS#1 v1.5-encrypted
+   as `nonce|value` into standard-base64 ciphertext in the hidden
+   `hdnusername` / `hdnpassword` fields
+   (`rust/erp-client/src/login_crypto.rs` + client send path;
+   key/nonce/value/ciphertext never logged, shape drift fails
+   closed, nothing hardcoded). Captcha **refresh is captured +
+   implemented** too: `default.aspx/GetLoginCaptcha` PageMethod
+   returning a fresh data-URI in JSON `.d`, sending no credentials
+   and consuming no credential budget; a refresh rotates the
+   server-side captcha, so the previous challenge is restored only
+   when the refresh provably never left the phone — a sent/unknown
+   refresh means the old answer must not be submitted. **Pending:**
+   a new build carrying this fix (new head/CI/APK/Drive identity)
+   and Kunal's retest; until then live login stays unproven and the
+   `463437b3` APK's login step will keep failing pre-captcha — do
+   not burn a captcha attempt on it.
+3. **Demo isolation — done-in-source, CI-green (`463437b3`).**
    Demo (`DEMO2026`) and real identities are separate namespaces, labelled
    as demo, and demo data never appears under a real name. The boot gate
    (`core/.../DemoGate.kt`) fails closed on crossed/malformed restored
@@ -59,39 +106,40 @@ and Kunal's sitting passes.
    accounts, blank/padded username) before anything can fetch as the
    wrong identity; a legitimately restored real or demo account stays
    signed in.
-4. **Dashboard entry — done-in-source, CI-pending.**
+4. **Dashboard entry — done-in-source, CI-green (`463437b3`).**
    Dashboard leads the Classes group (`shell/.../Features.kt`) with
    today's timetable, attendance and assignments widgets, and its tiles
    are the entry point into the per-screen checks at the sitting.
    `TODO-VERIFY` at the sitting: every tile opens its own screen, back
    returns to the dashboard, no dead/blocked tile, no demo data.
-5. **Licences screen + LICENSE fix — done-in-source, CI-pending.**
+5. **Licences screen + LICENSE fix — done-in-source, CI-green (`463437b3`).**
    Open-source licences screen in `shell/.../UpdatesScreen.kt` (MITAOE
    Mate and Vitap Mate MIT entries, Lucide ISC, Apache-2.0 group, etc.,
    with the Vitap Mate credit footer), and the repo `LICENSE` carries the
    MIT text with vitapmate / mitaoemate / Kunal Ugale copyright lines.
    `TODO-VERIFY` at the sitting: credit visible and readable, scroll and
    back work.
-6. **R8 keeps — done-in-source, CI-pending.**
+6. **R8 keeps — done-in-source, CI-green (`463437b3`).**
    `app/proguard-rules.pro` keeps the BoltFFI JNI surface
    (`mitaoemate.core.Native`, `*Callbacks`, `BoltFfiErrorBufferException`),
    the WorkManager-instantiated `SyncWorker` name/constructor, and the
    AppFunctions entry points, plus `SourceFile,LineNumberTable` for crash
-   deobfuscation. Only a minified release build proves these — that is
-   part of the CI-pending App Build above.
-7. **TLS fixes — done-in-source, CI-pending.**
+   deobfuscation. The green minified App Builds (#79 attempt 2 / #80)
+   prove the minified build itself; runtime behaviour is still
+   sitting-verified.
+7. **TLS fixes — done-in-source, CI-green (`463437b3`).**
    Cleartext traffic is off (`android:usesCleartextTraffic="false"` with
    `app/res/xml/network_security_config.xml`), the ERP WebView never
    allows mixed content, and the Rust client uses rustls + webpki roots
    (`rust/erp-client`). No trust-all manager, no hostname-verifier bypass.
-8. **MCP hostel fix — done-in-source, CI-pending.**
+8. **MCP hostel fix — done-in-source, CI-green (`463437b3`).**
    The MCP never serves hostel figures: the hostel-fees page is disabled
    in the registry (its only recon source was a payment page, which
    navigation excludes), so `hostel` stays an honest `null` with an
    explanatory note even if a stale/planted `hostel_fees` cache file
    exists (`rust/mmate-mcp/src/cache_core.rs`, `core.rs`). Re-enabling
    needs a verified non-payment read source and is Kunal's decision.
-9. **ERP browser guard fixes — done-in-source, CI-pending.**
+9. **ERP browser guard fixes — done-in-source, CI-green (`463437b3`).**
    Payment guard (`features/erp/.../ErpPaymentGuard.kt`): payment-like
    navigations are refused in the WebView (silently in subframes, since
    the ERP captcha frame is not a payment), dangerous schemes
@@ -110,14 +158,26 @@ Also owed and separate: the per-error report
 Full checklist: `docs/CAPTCHA-SITTING-CHECKLIST.md`. Summary:
 
 1. **Build identity first:** installed version/build, branch/commit and
-   install time must match the table above — if not, install the right
-   build before burning a captcha attempt.
+   install time must match the **login-fix build's** recorded identity
+   (pending, table above) — the `463437b3` APK predates the login fix,
+   so do not run the login sitting on it. If the installed build does
+   not match, install the right build before burning a captcha attempt.
 2. **Fresh live-ERP baseline** (timestamped): semester, attendance
    overall + per-course, timetable, marks, fees (read-only), results,
    profile. Old snapshots are not truth.
-3. **Login:** real fields, no demo disclaimer; one Continue → readable
+3. **Login:** real fields, no demo disclaimer. The old blocker
+   (item 2 above) — inline data-URI `imgCaptcha` rejected as
+   off-origin, Continue failing pre-captcha, password never sent —
+   is fixed in source (data-URI captcha + `encryptData` RSA +
+   `GetLoginCaptcha` refresh captured and implemented), but only a
+   new build carrying the fix can pass this step; Kunal's retest on
+   that build is the proof. Then: one Continue → readable
    captcha with the answer field **empty** (auto-filled = stop, do not
-   submit), password cleared from the UI. Type the captcha manually,
+   submit), password cleared from the UI. If the captcha is
+   unreadable, refresh once: a new image must arrive with the field
+   empty again, and only the new captcha may be answered (refresh
+   rotates the old one; a sent/unknown refresh failure means do not
+   submit the old answer). Type the captcha manually,
    exact case, one Sign-in tap — no double-tap, no instant retry, never
    a deliberately wrong attempt (wrong captcha eats the credential
    budget; cooldown escalates 30/60/120s).
@@ -209,5 +269,11 @@ a blocked screen or restart sign-out → build incomplete.
 
 ---
 
-*Draft prepared 23 Dec 2026. Fill every `TODO-VERIFY` from the green CI
-run on the final head, then Kunal's sitting is the proof — not this file.*
+*Updated 23 Dec 2026: `463437b3` build identity filled from the green
+CI runs (App #79 attempt 2 / #80, Rust #43 / #44, both branches) and
+the Drive APK; RSA/refresh/data-URI login fix recorded as captured +
+implemented in source, pending a new build and Kunal's retest.
+Remaining `TODO-VERIFY` = in-app version/build, exact 11-page list +
+per-page sitting proof, dashboard-tile and licences sitting checks,
+subframe-guard wording, and legacy-trio exclusion from the release
+artifact. Kunal's sitting is the proof — not this file.*

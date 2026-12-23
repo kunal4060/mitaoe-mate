@@ -9,7 +9,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.BookOpen
 import com.composables.icons.lucide.Lucide
 import mitaoemate.ui.AppTheme
@@ -42,8 +41,8 @@ internal fun CourseRegisteredScreen(data: CourseRegisteredRecord, isDemo: Boolea
         if (isDemo) {
             DemoDataLabel(
                 Modifier.padding(
-                    start = Space.sm,
-                    end = Space.sm,
+                    start = Space.lg,
+                    end = Space.lg,
                     top = Space.xs,
                     bottom = Space.xs,
                 ),
@@ -73,6 +72,7 @@ internal fun CourseRegisteredScreen(data: CourseRegisteredRecord, isDemo: Boolea
                     GroupItem(
                         title = "Registered courses",
                         tag = "course-registered.summary",
+                        icon = Lucide.BookOpen,
                         supporting = courseRegisteredSummary(data),
                     )
                 }
@@ -90,6 +90,7 @@ internal fun CourseRegisteredScreen(data: CourseRegisteredRecord, isDemo: Boolea
                         GroupItem(
                             title = "No courses printed yet",
                             tag = "course-registered.courses.empty",
+                            icon = Lucide.BookOpen,
                             supporting =
                                 "ERP offers a registration slip, but printed no courses",
                         )
@@ -102,13 +103,14 @@ internal fun CourseRegisteredScreen(data: CourseRegisteredRecord, isDemo: Boolea
                             // duplicate test tags make the rows
                             // indistinguishable.
                             tag = "course-registered.course.$index",
+                            icon = Lucide.BookOpen,
                             supporting = courseRegisteredSupporting(course, data),
                             trailing = {
                                 val flags = courseRegisteredFlags(course)
                                 if (flags.isNotEmpty()) {
                                     Column(
-                                        modifier = Modifier.padding(start = 8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(start = Space.sm),
+                                        verticalArrangement = Arrangement.spacedBy(Space.xs),
                                     ) {
                                         flags.forEach { flag ->
                                             StatusChip(

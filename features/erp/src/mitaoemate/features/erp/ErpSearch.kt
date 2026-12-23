@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import mitaoemate.ui.Space
 import mitaoemate.ui.autoMirrored
 import mitaoemate.ui.labelSmallSemiBold
+import mitaoemate.ui.occurrenceKeys
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -69,9 +70,7 @@ internal fun ErpSearch(pages: List<ErpPage>?, recent: List<ErpPage>, onSelect: (
     // and its current menu item are one page (label + safe route; the recent's
     // url has no enc segment to exact-match), so a query never lists it twice:
     // the menu item, first here, is the one offered.
-    val searchable = (all + recentShown).distinctBy {
-        normalizeErpLabel(it.title) + "\n" + erpSafeRoute(it.url).ifEmpty { it.url }
-    }
+    val searchable = erpSearchablePages(all, recentShown)
     val matches = searchable.filter { p ->
         val haystack = spaced("${p.title} ${sectionOf(p)}")
         words.all(haystack::contains) ||
@@ -110,7 +109,11 @@ internal fun ErpSearch(pages: List<ErpPage>?, recent: List<ErpPage>, onSelect: (
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    itemsIndexed(list, key = { _, page -> "$tag:${page.url}" }) { i, p ->
+                    // Occurrence keys as a belt over the dedup above: a
+                    // repeated URL in one group must never duplicate the
+                    // LazyColumn key and crash the sheet.
+                    val keys = list.occurrenceKeys { "$tag:${it.url}" }
+                    itemsIndexed(list, key = { i, _ -> keys[i] }) { i, p ->
                         val big = AppTheme.shapes.cornerRadius(20.dp)
                         val small = AppTheme.shapes.cornerRadius(4.dp)
                         val shape = RoundedCornerShape(
@@ -147,6 +150,19 @@ internal fun ErpSearch(pages: List<ErpPage>?, recent: List<ErpPage>, onSelect: (
         }
     }
 }
+
+/**
+ * Menu pages plus recents as one searchable list, each page once. A recent
+ * and its current menu item are one page (label + safe route; the recent's
+ * url has no enc segment to exact-match), so the menu item, first here, is
+ * the one offered. The exact URL dedups too: the same URL under a different
+ * recorded title survives the label+route judgement, and listing it twice
+ * duplicated the row key (`match:<url>`) and crashed the lazy list.
+ */
+internal fun erpSearchablePages(all: List<ErpPage>, recent: List<ErpPage>): List<ErpPage> =
+    (all + recent)
+        .distinctBy { normalizeErpLabel(it.title) + "\n" + erpSafeRoute(it.url).ifEmpty { it.url } }
+        .distinctBy { it.url }
 
 @Composable
 private fun Message(text: String) = Text(

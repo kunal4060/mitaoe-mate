@@ -235,6 +235,8 @@ pub enum WriteMode {
 pub enum WriteError {
     #[error("{action} is disabled in demo mode; nothing was submitted")]
     DemoDisabled { action: &'static str },
+    #[error("submitting {action} is turned off in MITAOE Mate for now; nothing was submitted")]
+    SubmitDisabled { action: &'static str },
     #[error("{action}: no POST form found on the page (layout drift or session expired)")]
     NoPostForm { action: &'static str },
     #[error(
@@ -692,6 +694,13 @@ impl<A: WriteActionKind> Confirmation<A> {
         session: &S,
         now_unix: u64,
     ) -> Result<WriteOutcome, WriteError> {
+        // The central switch first: while submit is disabled no
+        // confirmation sends, whatever state it is in.
+        if !crate::write_submit_allowed() {
+            return Err(WriteError::SubmitDisabled {
+                action: A::DESCRIPTOR.menu_label,
+            });
+        }
         // A clock that moved backwards (or a prepared_at in the
         // future) is stale too: saturating_sub would call it age 0
         // forever.

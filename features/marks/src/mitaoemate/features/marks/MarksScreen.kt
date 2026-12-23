@@ -31,6 +31,7 @@ import mitaoemate.ui.LocalContentPadding
 import mitaoemate.ui.ScrollToTopOnReselect
 import mitaoemate.ui.Space
 import mitaoemate.ui.UpdatedFooter
+import mitaoemate.ui.occurrenceKeys
 
 /**
  * Internal Marks, the bridge record rendered as printed
@@ -89,17 +90,13 @@ internal fun MarksScreen(data: MarksRecord, isDemo: Boolean) {
             ),
             verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Space.md),
         ) {
-            // Occurrence-suffixed keys: the ERP can list one course
-            // code twice (theory + practical), and duplicate
-            // LazyColumn keys crash the list outright. Unique keys
-            // keep their identity; repeats are told apart by
-            // listing order.
-            val seen = mutableMapOf<String, Int>()
-            val keys = data.courses.map { course ->
-                val occurrence = seen[course.courseCode] ?: 0
-                seen[course.courseCode] = occurrence + 1
-                if (occurrence == 0) course.courseCode else "${course.courseCode}#$occurrence"
-            }
+            // Occurrence keys: the ERP can list one course code
+            // twice (theory + practical), and duplicate LazyColumn
+            // keys crash the list outright. Repeats are told apart
+            // by listing order; the shared helper suffixes the
+            // first occurrence too, so a code literally ending in
+            // #1 cannot forge a repeat's key (A, A, A#1).
+            val keys = data.courses.occurrenceKeys { it.courseCode }
             itemsIndexed(data.courses, key = { i, _ -> keys[i] }) { _, course ->
                 MarksCard(
                     course,

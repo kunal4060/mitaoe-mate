@@ -51,5 +51,21 @@ internal fun isOrphanTabRoot(rootId: String?, stackSize: Int, tabs: List<String>
 
 val Nav.tab: String? get() = tabIn(navTabs)
 
+/**
+ * The tab a fresh cold start must move to, or null to stay: only while the
+ * stack is still the untouched sole cold-start root (an open request or a
+ * push in between means the student is already headed somewhere) and that
+ * root is not the configured first tab. A restored stack carries no
+ * [Nav.coldStartRoot], so it is never judged here.
+ */
+internal fun coldStartFirstTab(pendingRoot: String?, rootId: String?, stackSize: Int, tabs: List<String>): String? =
+    tabs.firstOrNull()?.takeIf { pendingRoot != null && stackSize == 1 && rootId == pendingRoot && it != pendingRoot }
+
 @Composable
-fun rememberNav(): Nav = rememberSaveable(saver = Nav.saver) { Nav(listOf(navTabs.first())) }
+fun rememberNav(): Nav = rememberSaveable(saver = Nav.saver) {
+    // navTabs here may still be the pre-load defaults (settings load off
+    // the main thread); coldStartRoot lets the shell re-judge this root
+    // against the configured tabs once it first renders.
+    val first = navTabs.first()
+    Nav(listOf(first)).apply { coldStartRoot = first }
+}

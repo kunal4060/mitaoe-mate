@@ -57,7 +57,7 @@ import mitaoemate.ui.Route
 import mitaoemate.ui.SettingsGroup
 import mitaoemate.ui.Tile
 import mitaoemate.ui.ToastTone
-import mitaoemate.ui.groupKey
+import mitaoemate.ui.keyedGroups
 import mitaoemate.ui.groups
 import mitaoemate.ui.rememberHaptics
 import mitaoemate.ui.showToast
@@ -274,7 +274,10 @@ private fun DeveloperScreenContent(host: DeveloperHost) {
         }
     }
 
-    val groups = remember(rows) { rows.groups() }
+    // keyedGroups, not groupKey alone: two developer sections with the
+    // same head and first row would duplicate the LazyColumn key and
+    // crash, exactly as Settings' groups could.
+    val groups = remember(rows) { rows.groups().keyedGroups() }
     Page("Developer", DEVELOPER) { padding ->
         if (rows.isEmpty()) {
             // Locked debug build (direct/restored route): Rust emits no rows
@@ -289,7 +292,7 @@ private fun DeveloperScreenContent(host: DeveloperHost) {
             }
         } else {
             LazyColumn(contentPadding = padding) {
-                items(groups, key = { it.groupKey() }) { SettingsGroup(it, custom, onSwitch, onAction) }
+                items(groups, key = { it.first }) { SettingsGroup(it.second, custom, onSwitch, onAction) }
             }
         }
     }

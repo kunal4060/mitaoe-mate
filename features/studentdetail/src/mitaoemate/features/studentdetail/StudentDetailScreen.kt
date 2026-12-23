@@ -96,7 +96,7 @@ internal fun StudentDetailScreen(data: StudentDetailRecord, isDemo: Boolean) {
                             Segment {
                                 Text(
                                     "No fields printed in ERP",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }

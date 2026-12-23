@@ -109,14 +109,14 @@ internal fun OdScreen(data: OdRecordsRecord, isDemo: Boolean) {
         ) {
             if (visible.isNotEmpty()) item("od.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("od.hero"),
-                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm).testTag("od.hero"),
+                    padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = tones.accentTone.subtle,
                     role = SurfaceRole.Card,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heroCookie(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Space.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(54.dp)) {
@@ -137,7 +137,7 @@ internal fun OdScreen(data: OdRecordsRecord, isDemo: Boolean) {
                                 } else {
                                     "As recorded in ERP · status exactly as printed"
                                 },
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = tones.accentTone.onSubtle,
                             )
                             latest?.let {
@@ -162,7 +162,7 @@ internal fun OdScreen(data: OdRecordsRecord, isDemo: Boolean) {
                     // only in case are distinct chips, never merged.
                     key = { it },
                     label = { it },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = Space.sm),
+                    modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.sm),
                 )
             }
             if (shown.isEmpty()) {
@@ -197,7 +197,7 @@ internal fun OdScreen(data: OdRecordsRecord, isDemo: Boolean) {
                                 onClick = { openDetail.open(record.routeId, record.displayReason()) },
                                 trailing = {
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(Space.xs),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         OdStatusChip(record)
@@ -255,14 +255,14 @@ internal fun OdDetailScreen(record: OdRecord, isDemo: Boolean) {
         ) {
             item("od.detail.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm),
+                    padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = tones.accentTone.subtle,
                     role = SurfaceRole.Card,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heroCookie(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Space.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(44.dp)) {
@@ -276,7 +276,7 @@ internal fun OdDetailScreen(record: OdRecord, isDemo: Boolean) {
                             )
                             Text(
                                 record.period,
-                                style = MaterialTheme.typography.bodyMedium.nums(),
+                                style = MaterialTheme.typography.bodySmall.nums(),
                                 color = tones.accentTone.onSubtle,
                             )
                         }
@@ -296,11 +296,13 @@ internal fun OdDetailScreen(record: OdRecord, isDemo: Boolean) {
                     GroupItem(
                         "From",
                         "od.detail.from",
+                        Lucide.CalendarDays,
                         supporting = record.fromDate?.trim()?.ifBlank { null } ?: "Not printed in ERP",
                     )
                     GroupItem(
                         "To",
                         "od.detail.to",
+                        Lucide.CalendarDays,
                         supporting = record.toDate?.trim()?.ifBlank { null } ?: "Not printed in ERP",
                     )
                     GroupItem(

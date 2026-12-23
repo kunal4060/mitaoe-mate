@@ -65,6 +65,49 @@ class LoginFailureMappingTest {
     }
 
     @Test
+    fun layoutChangedDetailSlugKeepsOnlyTheStaticParserDetail() {
+        // The core's static internal detail survives for the log, so a
+        // layout drift is diagnosable instead of a bare kind.
+        assertEquals(
+            "no password form on the page",
+            layoutChangedDetailSlug("Couldn't read the ERP login page: no password form on the page"),
+        )
+        // Case and punctuation are normalised away, not logged raw.
+        assertEquals(
+            "password form does not submit by post",
+            layoutChangedDetailSlug(
+                "Couldn't read the ERP login page: password form does not submit by POST",
+            ),
+        )
+        assertEquals(
+            "several password fields on the login form ambiguous",
+            layoutChangedDetailSlug(
+                "Couldn't read the ERP login page: " +
+                    "several password fields on the login form; ambiguous",
+            ),
+        )
+        // Anything outside [a-z0-9 _-] is stripped, and the slug is capped.
+        val hostile = layoutChangedDetailSlug(
+            "Couldn't read the ERP login page: <b>user@example.com</b> " + "x".repeat(200),
+        )
+        assertTrue(hostile != null && hostile.length <= 80, hostile.toString())
+        assertTrue(
+            hostile.orEmpty().all { it in 'a'..'z' || it in '0'..'9' || it == ' ' || it == '_' || it == '-' },
+            hostile.toString(),
+        )
+        // Only the core's exact layout shape yields a slug: other
+        // reasons (which can carry ERP wording), a page segment that is
+        // not a bare internal page name, and an empty detail yield none.
+        assertNull(layoutChangedDetailSlug("Authentication failed: account not provisioned"))
+        assertNull(layoutChangedDetailSlug("Couldn't read the ERP login form: form missing"))
+        assertNull(
+            layoutChangedDetailSlug("Couldn't read the ERP <html>body</html> page: form missing"),
+        )
+        assertNull(layoutChangedDetailSlug("Couldn't read the ERP login page: "))
+        assertNull(layoutChangedDetailSlug("Couldn't read the ERP login page: !!!"))
+    }
+
+    @Test
     fun cooldownAndLockoutCarryOnlyTheCoreReportedWait() {
         val cooling = loginFailureOf(CoreError.Other("Too many attempts. Try again in 45 seconds."))
         assertEquals(LoginFailureKind.CoolingDown, cooling.kind)

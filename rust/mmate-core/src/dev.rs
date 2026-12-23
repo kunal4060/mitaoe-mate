@@ -178,7 +178,7 @@ impl Core {
             {
                 account.registration_number = saved.registration_number;
             }
-            let fresh = Session::new(account.clone(), &self.shared)?;
+            let mut fresh = Session::new(account.clone(), &self.shared)?;
             match self.current() {
                 Ok(slot) => {
                     let mut session = slot.write().await;
@@ -205,7 +205,11 @@ impl Core {
                     // fresh cookies activate, so a synchronous `current()` restore
                     // still waiting to activate cannot land over them afterwards.
                     self.shared.session_epoch.fetch_add(1, Ordering::Release);
-                    self.restore(&fresh, Some(saved));
+                    self.restore(&mut fresh, Some(saved));
+                    // The ERP client moves too: `restore` adopted the
+                    // carried cookies into it, and dropping it left
+                    // the swapped session `SignedOut` on a live jar.
+                    session.erp = fresh.erp.take();
                     (session.client, session.cookies) = (fresh.client, fresh.cookies);
                     session.account = account.clone();
                     self.rename_student(&slot, &account.username);
@@ -220,7 +224,7 @@ impl Core {
                         saved.username = account.username.clone();
                         saved
                     });
-                    self.restore(&fresh, saved);
+                    self.restore(&mut fresh, saved);
                     self.install(fresh);
                 }
             }

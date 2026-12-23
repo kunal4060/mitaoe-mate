@@ -89,6 +89,30 @@
     )
 )]
 
+/// The one write-submit switch for the whole crate. Real submit is
+/// OFF until Kunal's order (the hub's `canSubmit` is hard-false and
+/// the ERP WebView refuses write forms too): every write action's
+/// submit entry point in this crate refuses before any request
+/// while this is `false`, so no caller — FFI wiring included, when
+/// it lands — can submit by reaching a seam directly. Login and
+/// read fetches are not write submits and are unaffected; payment
+/// stays excluded forever, separately.
+///
+/// Enabling submit means flipping this together with the hub and
+/// WebView guards on Kunal's order, after his test — never deleting
+/// a gate piecemeal.
+pub const WRITE_SUBMIT_ENABLED: bool = false;
+
+/// Whether a write submit may proceed in this build. Tests keep
+/// exercising the submit mechanics against mocks: `cfg(test)` for
+/// this crate's unit tests, and the `test-util` feature (scripted
+/// in-memory transport, never enabled in a shipped build — see
+/// Cargo.toml) for downstream/integration tests. A shipped build
+/// has neither, so [`WRITE_SUBMIT_ENABLED`] alone decides there.
+pub(crate) fn write_submit_allowed() -> bool {
+    WRITE_SUBMIT_ENABLED || cfg!(any(test, feature = "test-util"))
+}
+
 pub mod assignment_upload;
 pub mod client;
 pub mod cookies;
@@ -109,6 +133,7 @@ mod html;
 /// one POST, unknown outcome never retried.
 pub mod improvement_exam;
 pub mod login;
+pub mod login_crypto;
 pub mod menu;
 #[cfg(feature = "test-util")]
 pub mod mock;
@@ -153,3 +178,14 @@ pub use registration::{
 pub use reqwest_transport::ReqwestTransport;
 pub use transport::{Transport, TransportError, TransportErrorKind};
 pub use url::Origin;
+
+#[cfg(test)]
+mod write_submit_gate_tests {
+    #[test]
+    fn write_submit_is_disabled_until_kunals_order() {
+        // The shipped switch is off; test builds bypass it only to
+        // keep exercising submit mechanics against mocks.
+        const { assert!(!super::WRITE_SUBMIT_ENABLED) };
+        assert!(super::write_submit_allowed());
+    }
+}

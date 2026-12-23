@@ -52,10 +52,18 @@ const CALENDAR_DAYS: i32 = 14;
 const CALENDAR_HORIZON_DAYS: i32 = 3660;
 
 impl Core {
-    /// What's on at `at_ms` (unix ms).
+    /// What's on at `at_ms` (unix ms). In the demo account or its preview
+    /// the outside-app actuators are stripped (see
+    /// [`without_demo_actuators`]): fictional classes must not post a live
+    /// update or silence the phone as if they were the student's.
     pub fn now(&self, flow: String, at_ms: i64) -> Now {
         let inputs = self.now_inputs(&flow, at_ms);
         let now = now_of(at_ms, &inputs);
+        let now = if self.is_demo() || self.is_demo_preview() {
+            without_demo_actuators(now)
+        } else {
+            now
+        };
         info!(
             classes = inputs.days.as_ref().map(Vec::len),
             papers = now.papers_ahead.as_ref().map(Vec::len),
@@ -72,14 +80,18 @@ impl Core {
     /// classes, the dated papers and the academic calendar's holidays. (Exam sittings
     /// already ride `groups`; no-class days have no clean source and are not invented.)
     pub fn calendar_plan(&self, flow: String, at_ms: i64, rows: Vec<CalendarRow>) -> CalendarDiff {
-        // Demo preview serves sample pages from RAM over the real student's
-        // account: diffing them against the phone calendar would delete the
-        // student's future events and insert the sample ones, outside the
-        // preview's nothing-on-disk promise. No writes at all; the real
-        // calendar is left exactly as it was. (A genuine demo sign-in is
-        // not a preview and still syncs its sample schedule.)
-        if self.is_demo_preview() {
-            info!("calendar plan skipped in demo preview");
+        // Demo data never reaches the phone calendar, unlabelled among
+        // the student's real events (and from there watches and
+        // assistants). The preview serves sample pages from RAM over the
+        // real student's account: diffing them would delete the student's
+        // future events and insert the sample ones, outside the preview's
+        // nothing-on-disk promise. A genuine demo sign-in is the same
+        // fictional bundle with a persistent account; it synced its
+        // sample schedule bare. No writes at all in either — the default
+        // diff inserts, updates and deletes nothing, so a real calendar
+        // synced before the demo is left exactly as it was.
+        if self.is_demo() || self.is_demo_preview() {
+            info!("calendar plan skipped in demo");
             return CalendarDiff::default();
         }
         let (today, _) = ist(at_ms);
@@ -237,6 +249,24 @@ pub(crate) struct Inputs {
     /// By `<code>.theory` / `<code>.lab`; empty without calculated insights.
     pub(crate) attendance: HashMap<String, crate::erp_bridge::ErpAttendanceCourse>,
     pub(crate) settings: Settings,
+}
+
+/// `now` with the fields that act outside the app removed, for the demo
+/// account and its preview: no live class/exam update, no In-class
+/// (`quiet`) silencing, and no wake alarm arming either — a fictional
+/// class must not post a notification or turn on Do Not Disturb as the
+/// student's own, and neither surface carries a demo label. Kotlin reads
+/// the nulls as "nothing on", which cancels any live update already
+/// posted and clears the DND rule, so entering demo also undoes a stale
+/// one. `class_up` and `papers_ahead` stay: their readers are the
+/// home-screen widgets, which label demo data on the face, and the
+/// assistant, which refuses demo outright (`assistant.rs`).
+fn without_demo_actuators(mut now: Now) -> Now {
+    now.live_class = None;
+    now.exam_now = None;
+    now.quiet = None;
+    now.wake_at_ms = None;
+    now
 }
 
 pub(crate) fn now_of(at_ms: i64, inputs: &Inputs) -> Now {

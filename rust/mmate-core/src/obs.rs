@@ -592,7 +592,7 @@ struct SpanData {
 }
 
 /// Field name parts whose text values never reach a log line.
-const SECRET_PARTS: [&str; 45] = [
+const SECRET_PARTS: [&str; 49] = [
     "cookie",
     "password",
     "passwd",
@@ -633,6 +633,12 @@ const SECRET_PARTS: [&str; 45] = [
     "captcha",
     "signature",
     "salt",
+    // Crypto material (login RSA parameters, a one-time nonce): part-exact,
+    // so `rsa_modulus` / `rsaModulus` / `nonce_value` go whole.
+    "nonce",
+    "modulus",
+    "exponent",
+    "rsa",
     "mnemonic",
     "totp",
     "pan",
