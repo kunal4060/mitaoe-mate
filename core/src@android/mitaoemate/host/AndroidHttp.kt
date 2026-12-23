@@ -114,7 +114,11 @@ internal fun transportReason(
     status: Int?,
     code: Int? = null,
 ): String {
-    val safeExc = exc.filter { it.isLetterOrDigit() || it == '_' || it == '$' }.take(64).ifEmpty { "unknown" }
+    // Truncate at the first character that cannot appear in a class name,
+    // never filter-and-join across it: "Bad Class/../secret" must degrade
+    // to "BadClass", not smuggle "secret" in past the slashes.
+    val safeExc = exc.takeWhile { it.isLetterOrDigit() || it == '_' || it == '$' || it == ' ' }
+        .filter { it != ' ' }.take(64).ifEmpty { "unknown" }
     val safeStatus = status?.takeIf(::isValidHttpStatus)
     return buildString {
         append("kind=").append(kind)
