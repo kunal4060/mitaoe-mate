@@ -126,7 +126,7 @@ internal fun MarksScreen(data: MarksRecord, isDemo: Boolean) {
             if (!Settings.current.calculatedInsights) {
                 item("insights.hint") { InsightsHint(Modifier.animateItem()) }
             }
-            item("updated") { UpdatedFooter() }
+            item("updated") { UpdatedFooter(Modifier.animateItem()) }
         }
     }
 }

@@ -72,7 +72,7 @@ internal fun MarksBar(course: MarksCourseRecord, modifier: Modifier = Modifier, 
         parts.forEach { (max, fill, tone) ->
             val w = room * max / total
             val left = if (rtl) size.width - x - w else x
-            drawRoundRect(tone.base.copy(alpha = 0.25f), Offset(left, 0f), Size(w, size.height), radius)
+            drawRoundRect(rest, Offset(left, 0f), Size(w, size.height), radius)
             // The spring overshoots a little; never past the segment.
             val fillW = (w * fill * factor).coerceIn(0f, w)
             drawRoundRect(tone.base, Offset(if (rtl) left + w - fillW else left, 0f), Size(fillW, size.height), radius)

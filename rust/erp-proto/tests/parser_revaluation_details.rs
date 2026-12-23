@@ -345,7 +345,7 @@ fn unicode_values_survive_verbatim_without_panic() {
 #[test]
 fn parser_caps_fail_as_layout_errors_not_panics() {
     // Oversized body.
-    let huge = format!("{MARKER}{}", "x".repeat(4 * 1024 * 1024));
+    let huge = format!("{MARKER}{}", "x".repeat(16 * 1024 * 1024));
     assert_layout(parse_revaluation_details(&huge, NOW));
 
     // More rows than the page budget allows.

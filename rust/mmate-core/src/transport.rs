@@ -135,9 +135,10 @@ fn on_erp_origin(url: &str) -> bool {
 /// itself and refuses off-pin ones), no cookie store of its own — the
 /// client's host-pinned jar is the only jar, so the `Cookie` header the
 /// client set is forwarded verbatim and raw `Set-Cookie` values come back
-/// in the response headers for the jar. The body cap is checked on the
-/// answer (`erp-client` checks again); the platform stack buffering the
-/// body is the host's streaming-cap duty, as for the legacy hop.
+/// in the response headers for the jar. An over-cap body is handed on
+/// for the client's hop to reject after storing those cookies (the
+/// host stack's 16 MiB in-memory buffer is the streaming cap, matching
+/// `MAX_RESPONSE_BODY_BYTES`), never discarded here with its cookies.
 ///
 /// Failure classification for the attempt gate: a connect failure never
 /// sent anything ([`erp_client::TransportErrorKind::NeverSent`], no
@@ -182,13 +183,70 @@ pub(crate) fn erp_transport(shared: &Arc<Shared>) -> Option<ErpTransport> {
     })
 }
 
-impl erp_client::Transport for ErpTransport {
-    async fn send(
+/// Connect bound for every ERP hop, login or page fetch: a
+/// connection not established within this long is dead, however
+/// long the answer itself may take. The whole-hop budget stays
+/// per path (30 s default page fetch, 90 s login — see
+/// `erp_client`'s login timeouts).
+const ERP_CONNECT_TIMEOUT_MS: u32 = 15_000;
+
+impl ErpTransport {
+    /// One ERP hop, optionally under an explicit budget (the
+    /// login POST + redirect GETs). Logs one line per hop —
+    /// method, status, body length, header count, elapsed, and
+    /// the transport kind slug (`ok` / `never_sent` /
+    /// `sent_unknown` / `too_large` / `invalid_request`) — and
+    /// nothing else: no URL, headers, body or credentials, so a
+    /// slow/oversized dashboard hop is diagnosable from the log
+    /// alone.
+    async fn send_hop(
         &self,
         request: erp_proto::http::Request,
         body_limit: usize,
+        timeouts: Option<erp_client::HopTimeouts>,
     ) -> Result<erp_proto::http::Response, erp_client::TransportError> {
+        let method = match request.method {
+            erp_proto::http::Method::Get => "GET",
+            erp_proto::http::Method::Post => "POST",
+        };
+        let started = std::time::Instant::now();
+        let result = self.send_hop_inner(request, body_limit, timeouts).await;
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match &result {
+            Ok(response) => tracing::info!(
+                method,
+                status = response.status,
+                body_len = response.body.len(),
+                body_limit,
+                header_count = response.headers.len() + response.set_cookies.len(),
+                elapsed_ms,
+                kind = "ok",
+                "erp hop"
+            ),
+            Err(error) => tracing::warn!(
+                method,
+                body_limit,
+                elapsed_ms,
+                kind = error.kind.slug(),
+                "erp hop failed"
+            ),
+        }
+        result
+    }
+
+    async fn send_hop_inner(
+        &self,
+        request: erp_proto::http::Request,
+        body_limit: usize,
+        timeouts: Option<erp_client::HopTimeouts>,
+    ) -> Result<erp_proto::http::Response, erp_client::TransportError> {
+        #[cfg(test)]
+        use erp_client::Transport as _;
         use erp_client::TransportError as ErpTransportError;
+        // Only the scripted test transport reads the limit; the
+        // Net path hands over-cap bodies on (see below).
+        #[cfg(not(test))]
+        let _ = body_limit;
         match self {
             #[cfg(test)]
             Self::Scripted(scripted) => scripted.send(request, body_limit).await,
@@ -199,6 +257,28 @@ impl erp_client::Transport for ErpTransport {
                         "request URL is off the ERP origin; refused before sending",
                     ));
                 }
+                // Whole-hop budget: the caller's explicit budget
+                // (login: 90 s) or this transport's default (the
+                // Developer tunable, 30 s). A larger Developer
+                // tunable still wins over the login budget, so
+                // raising it in settings keeps working; a smaller
+                // one never shrinks the login allowance. Connect
+                // is capped separately at 15 s on every hop.
+                let whole_ms = match timeouts {
+                    Some(timeouts) => u32::try_from(timeouts.whole.as_millis())
+                        .unwrap_or(u32::MAX)
+                        .max(*timeout_ms),
+                    None => *timeout_ms,
+                }
+                .max(1);
+                let connect_ms = match timeouts {
+                    Some(timeouts) => u32::try_from(timeouts.connect.as_millis())
+                        .unwrap_or(u32::MAX)
+                        .min(ERP_CONNECT_TIMEOUT_MS),
+                    None => ERP_CONNECT_TIMEOUT_MS,
+                }
+                .min(whole_ms)
+                .max(1);
                 let mut headers: Vec<Header> = request
                     .headers
                     .into_iter()
@@ -223,8 +303,8 @@ impl erp_client::Transport for ErpTransport {
                         url: request.url,
                         headers,
                         body: request.body,
-                        timeout_ms: *timeout_ms,
-                        connect_timeout_ms: *timeout_ms,
+                        timeout_ms: whole_ms,
+                        connect_timeout_ms: connect_ms,
                         download_to: None,
                     })
                     .await
@@ -239,12 +319,25 @@ impl erp_client::Transport for ErpTransport {
                             ErpTransportError::sent_unknown("ERP did not answer")
                         }
                     })?;
-                if response.saved_size.is_some() || response.body.len() > body_limit {
+                if response.saved_size.is_some() {
+                    // `download_to` is never set on this path, so a
+                    // saved-to-disk answer is a host bug; its body
+                    // is not in memory to hand on.
                     return Err(ErpTransportError::new(
                         erp_client::TransportErrorKind::TooLarge,
                         "ERP response over the size cap",
                     ));
                 }
+                // An over-`body_limit` body is handed on, not
+                // rejected here: the host stack has already
+                // buffered it under its own 16 MiB in-memory cap
+                // (matching `MAX_RESPONSE_BODY_BYTES`), so
+                // returning it allocates nothing more, and the
+                // client's hop stores the `Set-Cookie` values
+                // before its caps check rejects the body.
+                // Rejecting here would discard the session
+                // cookies with the body — the original
+                // outcome-unknown login failure.
                 let set_cookies = response
                     .headers
                     .iter()
@@ -263,6 +356,25 @@ impl erp_client::Transport for ErpTransport {
                 })
             }
         }
+    }
+}
+
+impl erp_client::Transport for ErpTransport {
+    async fn send(
+        &self,
+        request: erp_proto::http::Request,
+        body_limit: usize,
+    ) -> Result<erp_proto::http::Response, erp_client::TransportError> {
+        self.send_hop(request, body_limit, None).await
+    }
+
+    async fn send_with_timeouts(
+        &self,
+        request: erp_proto::http::Request,
+        body_limit: usize,
+        timeouts: erp_client::HopTimeouts,
+    ) -> Result<erp_proto::http::Response, erp_client::TransportError> {
+        self.send_hop(request, body_limit, Some(timeouts)).await
     }
 }
 

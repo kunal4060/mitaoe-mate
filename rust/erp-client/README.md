@@ -35,8 +35,11 @@ clean for MasterSoft (PLAN §2c); design in
   outcome recorded exactly once (never-sent vs
   sent-outcome-unknown distinguished). No silent re-login, no
   credential replay.
-- Host-pinned cookie jar (`mitaoe.mastersofterp.in` only;
-  parent-domain/sibling-tenant cookies rejected), exported for
+- Host-pinned cookie jar (only cookies set by
+  `mitaoe.mastersofterp.in`, served back only to that host; a
+  `Domain` naming the host or its immediate parent
+  `mastersofterp.in` is accepted but stored host-only,
+  sibling-tenant/child/foreign domains rejected), exported for
   the host to seal at rest.
 - Menu-label navigation over session-encrypted hrefs (in-memory
   map, never persisted/logged); excluded payment labels never

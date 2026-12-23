@@ -183,6 +183,57 @@ class LoginFailureMappingTest {
     }
 
     @Test
+    fun onlyGateRefusalsPreserveThePendingChallenge() {
+        // Cooling down, locked out and attempt-in-flight refused the
+        // tap before anything was sent, so the core's pending
+        // challenge survives and the UI stays on the captcha step.
+        // Every other kind — outcome-unknown above all, where the ERP
+        // may already have accepted the sign-in — consumed or lost
+        // the challenge and must not keep it for an immediate retry.
+        val preserving = listOf(
+            LoginFailureKind.CoolingDown,
+            LoginFailureKind.LockedOut,
+            LoginFailureKind.AttemptInFlight,
+        )
+        preserving.forEach { kind -> assertTrue(isGateRefusal(kind), kind.name) }
+        val consumed = LoginFailureKind.entries - preserving.toSet()
+        consumed.forEach { kind -> assertEquals(false, isGateRefusal(kind), kind.name) }
+        assertEquals(LoginFailureKind.entries.size, preserving.size + consumed.size)
+    }
+
+    @Test
+    fun gateWaitCountsDownOnlyACoreReportedCoolingOrLockedWait() {
+        assertEquals(45L, gateWaitSeconds(LoginFailureKind.CoolingDown, 45L))
+        assertEquals(900L, gateWaitSeconds(LoginFailureKind.LockedOut, 900L))
+        // No reported wait: none is guessed and sign-in is not
+        // disabled indefinitely on an unknown duration.
+        assertNull(gateWaitSeconds(LoginFailureKind.CoolingDown, null))
+        assertNull(gateWaitSeconds(LoginFailureKind.LockedOut, null))
+        assertNull(gateWaitSeconds(LoginFailureKind.CoolingDown, 0L))
+        assertNull(gateWaitSeconds(LoginFailureKind.LockedOut, -5L))
+        // Attempt-in-flight has no wait to count, and a stray
+        // retry-after on a non-gate kind starts no countdown.
+        assertNull(gateWaitSeconds(LoginFailureKind.AttemptInFlight, 45L))
+        assertNull(gateWaitSeconds(LoginFailureKind.OutcomeUnknown, 45L))
+        assertNull(gateWaitSeconds(LoginFailureKind.Network, 45L))
+    }
+
+    @Test
+    fun outcomeUnknownCopySaysCheckErpBeforeAnyRetry() {
+        // The POST was sent and may have been accepted: the copy must
+        // say so and send the student to check the ERP first, never
+        // invite an immediate retry, in every language.
+        AppLanguage.entries.forEach { language ->
+            val copy = loginStrings(language)
+            assertTrue(copy.failureOutcomeUnknown.contains("MITAOE ERP"), language.name)
+        }
+        val english = loginStrings(AppLanguage.English).failureOutcomeUnknown
+        assertTrue(english.contains("may already have accepted"), english)
+        assertTrue(english.contains("Don't try again yet"), english)
+        assertTrue(english.contains("only sign in again if"), english)
+    }
+
+    @Test
     fun loginCopyExistsInAllThreeLanguages() {
         // Typed fields already make a missing translation a compile
         // error; this pins that no field is blank and the wait

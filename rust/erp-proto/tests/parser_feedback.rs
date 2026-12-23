@@ -213,7 +213,7 @@ fn hostile_and_truncated_input_errors_without_panic() {
 
 #[test]
 fn oversized_body_is_refused_not_scanned() {
-    let huge = format!("{MARKER}{}", "x".repeat(4 * 1024 * 1024));
+    let huge = format!("{MARKER}{}", "x".repeat(16 * 1024 * 1024));
     assert_layout_error(&huge);
 }
 

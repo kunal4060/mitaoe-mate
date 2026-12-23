@@ -355,11 +355,11 @@ fn ambiguous_shapes_never_invent_a_count() {
 
 #[test]
 fn oversized_body_is_drift_not_an_empty_page() {
-    // The parser body cap (4 MiB in the shared helper): a hostile or
+    // The parser body cap (16 MiB, the transport page cap): a hostile or
     // broken response past it fails loudly instead of scanning
     // unboundedly or reading as legitimately empty.
     let mut html = page("3");
-    html.push_str(&"x".repeat(4 * 1024 * 1024));
+    html.push_str(&"x".repeat(16 * 1024 * 1024));
     assert_layout(&html);
 }
 
@@ -690,7 +690,7 @@ fn real_count_is_never_invented_from_hidden_or_non_text() {
 fn real_oversized_deep_and_truncated_bodies_fail_safe() {
     // Oversized real body: drift, not an empty page.
     let mut html = String::from("<div><h5>Assignments</h5><span>0</span></div>");
-    html.push_str(&"x".repeat(4 * 1024 * 1024));
+    html.push_str(&"x".repeat(16 * 1024 * 1024));
     assert_layout(&html);
 
     // Hostile nesting past the depth cap: drift, not a stack blow-up.

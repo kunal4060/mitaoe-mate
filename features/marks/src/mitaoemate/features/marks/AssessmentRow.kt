@@ -12,6 +12,7 @@ import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.dp
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.ProgressBar
+import mitaoemate.ui.RollingText
 import mitaoemate.ui.Space
 import mitaoemate.ui.StatusChip
 import mitaoemate.ui.neutralTone
@@ -50,7 +51,7 @@ internal fun AssessmentRow(component: MarksComponentRecord, insights: Boolean = 
             if (insights) {
                 if (percent != null) {
                     Box(Modifier.widthIn(min = 48.dp).height(30.dp).background(tone.subtle, AppTheme.shapes.chip).padding(horizontal = 6.dp), Alignment.Center) {
-                        Text(percent.percentLabel(), style = MaterialTheme.typography.labelMedium.nums(), color = tone.onSubtle, maxLines = 1)
+                        RollingText(percent.percentLabel(), style = MaterialTheme.typography.labelMedium.nums(), color = tone.onSubtle)
                     }
                 } else {
                     Box(Modifier.size(10.dp).background(tone.base, AppTheme.shapes.bar))
@@ -60,21 +61,28 @@ internal fun AssessmentRow(component: MarksComponentRecord, insights: Boolean = 
             Text(
                 title,
                 Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmallEmphasized,
+                style = MaterialTheme.typography.titleSmall,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(Space.sm))
             if (component.isDeclared && obtained != null) {
-                Text(
-                    buildAnnotatedString {
-                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(obtained.marks()) }
-                        if (max != null) {
-                            withStyle(SpanStyle(color = scheme.onSurfaceVariant)) { append(" / ${max.marks()}") }
-                        }
-                    },
-                    style = MaterialTheme.typography.titleSmall.nums(),
-                )
+                // Obtained rolls on a refresh, as the card total does;
+                // the max is the fixed denominator beside it.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RollingText(
+                        obtained.marks(),
+                        style = MaterialTheme.typography.titleSmall.nums(fontWeight = FontWeight.Bold),
+                    )
+                    if (max != null) {
+                        Text(
+                            " / ${max.marks()}",
+                            style = MaterialTheme.typography.titleSmall.nums(),
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
             } else {
                 StatusChip(component.scoreLabel, tone)
             }

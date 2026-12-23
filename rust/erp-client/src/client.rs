@@ -25,13 +25,14 @@
 //!   answers and passwords never appear in `Debug` or errors.
 
 use std::fmt;
+use std::time::Duration;
 
 use erp_proto::auth::{AttemptPermit, FailureKind, GateRefusal, normalise_identifier};
 use erp_proto::captcha_solver::{CaptchaImage, CaptchaSolver, TemplateCaptchaSolver};
 use erp_proto::error::ErpError;
 use erp_proto::http::{
-    MAX_CAPTCHA_IMAGE_BYTES, MAX_DOWNLOAD_BODY_BYTES, MAX_RESPONSE_BODY_BYTES, Method, Request,
-    Response,
+    MAX_CAPTCHA_IMAGE_BYTES, MAX_DOWNLOAD_BODY_BYTES, MAX_RESPONSE_BODY_BYTES,
+    MAX_RESPONSE_HEADERS, Method, Request, Response,
 };
 use erp_proto::login_flow::{ChallengeOutcome, LoginFlow};
 use erp_proto::pagespec::{PageSpec, Query};
@@ -54,11 +55,40 @@ use crate::od_apply::{
     OdSubmission, OdSubmitGate, OdUnknownReason, classify_od_apply_response,
     discover_od_apply_form,
 };
-use crate::transport::{Transport, TransportErrorKind};
+use crate::transport::{HopTimeouts, Transport, TransportErrorKind};
 use crate::url::Origin;
 
 /// Most redirect hops followed manually (same-host GET hops only).
 const MAX_REDIRECT_HOPS: usize = 5;
+
+/// Whole-hop budget for the login POST and each post-login
+/// redirect GET. The dashboard answer is large and slow (observed
+/// ~28 s before the old 4 MiB cap discarded it); the ordinary
+/// 30 s page-fetch budget leaves no headroom for it. Only the
+/// login path gets this — page fetches keep the transport
+/// default.
+const LOGIN_HOP_TIMEOUT: Duration = Duration::from_secs(90);
+/// Connect bound inside the login budget: a connection that
+/// cannot be established in this long is dead, however long the
+/// answer itself may take.
+const LOGIN_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+const LOGIN_TIMEOUTS: HopTimeouts = HopTimeouts {
+    connect: LOGIN_CONNECT_TIMEOUT,
+    whole: LOGIN_HOP_TIMEOUT,
+};
+
+/// Wall-clock completion time of an attempt that started at
+/// `start_unix`, read from the caller's `clock` (this crate is
+/// clock-free: time is passed in). The abandon cooldown anchors
+/// here, not at attempt start: with a 90 s login budget a slow
+/// unknown-outcome attempt would otherwise burn most of its
+/// cooldown while still in flight and could be retried almost
+/// immediately after failing. Never before the start, whatever
+/// the clock does.
+fn completion_unix(start_unix: u64, clock: &(dyn Fn() -> u64 + Sync)) -> u64 {
+    clock().max(start_unix)
+}
 
 /// Why a client operation failed. `Erp` carries the shared
 /// taxonomy (`erp_proto::auth::classify`); `Gate` means nothing
@@ -576,9 +606,23 @@ impl<T: Transport> ErpClient<T> {
     /// jar, caps verified. Redirects are NOT followed here.
     async fn hop(
         &mut self,
+        request: Request,
+        body_limit: usize,
+        now_unix: u64,
+    ) -> Result<Response, ClientError> {
+        self.hop_with_timeouts(request, body_limit, now_unix, None)
+            .await
+    }
+
+    /// [`Self::hop`] under an explicit per-hop time budget
+    /// (`None` = the transport's default). The login POST and its
+    /// redirect GETs pass [`LOGIN_TIMEOUTS`]; nothing else does.
+    async fn hop_with_timeouts(
+        &mut self,
         mut request: Request,
         body_limit: usize,
         now_unix: u64,
+        timeouts: Option<HopTimeouts>,
     ) -> Result<Response, ClientError> {
         let origin = &self.config.origin;
         // The URL must already be absolute and on-pin; resolve()
@@ -608,25 +652,44 @@ impl<T: Transport> ErpClient<T> {
         {
             request.headers.push(("Cookie".to_string(), cookie));
         }
-        let response =
-            self.transport
-                .send(request, body_limit)
-                .await
-                .map_err(|error| match error.kind {
-                    TransportErrorKind::NeverSent | TransportErrorKind::InvalidRequest => {
-                        ClientError::Erp(ErpError::NetworkError)
-                    }
-                    TransportErrorKind::SentUnknown | TransportErrorKind::TooLarge => {
-                        ClientError::OutcomeUnknown
-                    }
-                })?;
+        let sent = match timeouts {
+            Some(timeouts) => {
+                self.transport
+                    .send_with_timeouts(request, body_limit, timeouts)
+                    .await
+            }
+            None => self.transport.send(request, body_limit).await,
+        };
+        let response = sent.map_err(|error| match error.kind {
+            TransportErrorKind::NeverSent | TransportErrorKind::InvalidRequest => {
+                ClientError::Erp(ErpError::NetworkError)
+            }
+            TransportErrorKind::SentUnknown | TransportErrorKind::TooLarge => {
+                ClientError::OutcomeUnknown
+            }
+        })?;
+        // Store `Set-Cookie` BEFORE the caps verdict: an over-cap
+        // or otherwise unusable body (the post-login dashboard
+        // past the old 4 MiB cap) must not take the session
+        // cookies down with it — the ERP did answer and may have
+        // counted the attempt, and the jar is what lets a later
+        // fetch prove the session. The jar re-validates every
+        // line (host pin, name/value syntax, length), so a
+        // response failing caps for bad headers cannot smuggle a
+        // cookie past it; the count slice keeps a flooding
+        // transport from making the jar scan unbounded lines.
+        let cookie_count = response.set_cookies.len().min(MAX_RESPONSE_HEADERS);
+        self.jar.store_from_response(
+            origin.host(),
+            &path,
+            response.set_cookies.get(..cookie_count).unwrap_or_default(),
+            now_unix,
+        );
         if !response.within_caps(body_limit) {
             // A transport that did not enforce the streaming cap:
             // the answer is unusable, the attempt (if any) counted.
             return Err(ClientError::OutcomeUnknown);
         }
-        self.jar
-            .store_from_response(origin.host(), &path, &response.set_cookies, now_unix);
         Ok(response)
     }
 
@@ -1115,6 +1178,23 @@ impl<T: Transport> ErpClient<T> {
         user_initiated: bool,
         now_unix: u64,
     ) -> Result<(), ClientError> {
+        self.submit_login_with_clock(credentials, user_initiated, now_unix, &|| now_unix)
+            .await
+    }
+
+    /// [`Self::submit_login`] with a live clock: `now_unix` is the
+    /// attempt-start reading (gate decision, cookie timestamps),
+    /// and `clock` is read again when the attempt completes so
+    /// the abandon cooldown anchors at completion, not at start
+    /// (see `completion_unix`). Production callers pass their
+    /// real clock; tests pass a fixed one via [`Self::submit_login`].
+    pub async fn submit_login_with_clock(
+        &mut self,
+        credentials: &LoginCredentials<'_>,
+        user_initiated: bool,
+        now_unix: u64,
+        clock: &(dyn Fn() -> u64 + Sync),
+    ) -> Result<(), ClientError> {
         let pending = self.pending.take().ok_or_else(|| {
             ClientError::Erp(ErpError::InvalidArgument(
                 "no login challenge; fetch one before submitting".to_string(),
@@ -1164,10 +1244,15 @@ impl<T: Transport> ErpClient<T> {
             encrypted,
             permit,
             now_unix,
+            clock,
         )
         .await
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one permit's whole context travels together; a struct would only rename the same fields"
+    )]
     async fn send_login_post(
         &mut self,
         pending: PendingChallenge,
@@ -1176,6 +1261,7 @@ impl<T: Transport> ErpClient<T> {
         encrypted: Option<EncryptedCredentials>,
         permit: AttemptPermit,
         now_unix: u64,
+        clock: &(dyn Fn() -> u64 + Sync),
     ) -> Result<(), ClientError> {
         let form = &pending.form;
         // No plaintext fallback, belt and braces: an RSA page
@@ -1247,6 +1333,15 @@ impl<T: Transport> ErpClient<T> {
         if let Some(captcha_field) = &form.captcha_field {
             pairs.push((captcha_field, captcha_answer.as_str()));
         }
+        // The forgot-password modal's text fields ride along
+        // empty, exactly as a browser posts every successful
+        // control in the form (discovery modelled them as
+        // `empty_fields`: `txtName` / `txt_emailid` /
+        // `txt_captcha` as captured). The modal's Reset/Cancel
+        // submits are never the login action and stay out.
+        for name in &form.empty_fields {
+            pairs.push((name, ""));
+        }
         if credentials.remember_me
             && let Some(remember_field) = &form.remember_field
         {
@@ -1260,10 +1355,18 @@ impl<T: Transport> ErpClient<T> {
         debug_assert_eq!(request.method, Method::Post);
         debug_assert!(!request.retry, "login POST is never retryable");
 
-        // The one POST. hop() maps never-sent to NetworkError and
-        // sent-unknown to OutcomeUnknown; record accordingly.
+        // The one POST, under the login budget. hop() maps
+        // never-sent to NetworkError and sent-unknown to
+        // OutcomeUnknown; record accordingly. The abandon
+        // cooldown anchors at completion via `clock` (see
+        // `completion_unix`), not at attempt start.
         let post_result = self
-            .hop(request.clone(), MAX_RESPONSE_BODY_BYTES, now_unix)
+            .hop_with_timeouts(
+                request.clone(),
+                MAX_RESPONSE_BODY_BYTES,
+                now_unix,
+                Some(LOGIN_TIMEOUTS),
+            )
             .await;
         // Zero the body copy we still hold (it carries the
         // password); the transport owned its copy for the send.
@@ -1287,8 +1390,10 @@ impl<T: Transport> ErpClient<T> {
             }
             Err(other) => {
                 // Sent, outcome unknown (or unusable answer): the
-                // ERP may have counted it — abandon cooldown.
-                self.login_flow.abandon(permit, now_unix);
+                // ERP may have counted it — abandon cooldown,
+                // anchored at completion.
+                self.login_flow
+                    .abandon(permit, completion_unix(now_unix, clock));
                 return Err(other);
             }
         };
@@ -1303,7 +1408,8 @@ impl<T: Transport> ErpClient<T> {
             {
                 Ok(pair) => pair,
                 Err(error) => {
-                    self.login_flow.abandon(permit, now_unix);
+                    self.login_flow
+                        .abandon(permit, completion_unix(now_unix, clock));
                     return Err(error);
                 }
             }
@@ -1316,7 +1422,8 @@ impl<T: Transport> ErpClient<T> {
         let html = match Self::body_text(&final_response, "login") {
             Ok(html) => html,
             Err(error) => {
-                self.login_flow.abandon(permit, now_unix);
+                self.login_flow
+                    .abandon(permit, completion_unix(now_unix, clock));
                 return Err(error);
             }
         };
@@ -1394,11 +1501,14 @@ impl<T: Transport> ErpClient<T> {
                         "post-submit redirect leaves the ERP origin; not followed",
                     ))
                 })?;
+            // The redirect target is the dashboard: same login
+            // budget as the POST, not the page-fetch default.
             response = self
-                .hop(
+                .hop_with_timeouts(
                     Request::get(next.clone()),
                     MAX_RESPONSE_BODY_BYTES,
                     now_unix,
+                    Some(LOGIN_TIMEOUTS),
                 )
                 .await?;
             current = next;

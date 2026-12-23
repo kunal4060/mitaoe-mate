@@ -202,7 +202,7 @@ fn unknown_and_ambiguous_forms_refuse_loudly() {
     );
     // Login bounce is session expiry, not a leave form.
     let login = r#"<form method="post" action="/login">
-        <input type="text" name="user"><input type="password" name="pwd">
+        <input type="text" name="user"><input type="password" name="txt_password">
         <input type="submit" value="Login"></form>"#;
     assert_eq!(
         discover_form(login, PAGE, &origin),
@@ -575,7 +575,7 @@ async fn fetch_form_uses_session_and_refuses_expiry() {
     // Expired session bounce: loud, no form, no POST.
     let transport = Arc::new(ScriptedTransport::new());
     transport.push_html(
-        "<form method='post' action='/login'><input type='password' name='p'>\
+        "<form method='post' action='/login'><input type='password' name='txt_password'>\
          <input type='submit' value='Login'></form>",
     );
     let mut jar = CookieJar::new(origin().host());

@@ -276,6 +276,69 @@ class CaptchaLoginControllerTest {
     }
 
     @Test
+    fun gateRefusalKeepsChallengeAndAnswerForCooldownAndInFlight() {
+        // The gate refused before anything was sent and the core
+        // preserved the pending challenge: the student stays on the
+        // captcha step with the same image and typed answer, instead
+        // of re-entering the password in a loop.
+        listOf(LoginFailureKind.CoolingDown, LoginFailureKind.AttemptInFlight).forEach { kind ->
+            val controller = CaptchaLoginController()
+            controller.onChallenge(1L, manual(CaptchaManualReason.NotCalibrated))
+            controller.onAnswerChange("xY9")
+            val state = controller.onGateRefusal(kind, wasAuto = controller.recordSubmitTap())
+            assertEquals("xY9", state.answer, kind.name)
+            assertEquals(1L, state.challengeId, kind.name)
+            assertEquals(CaptchaAutoStatus.ManualRequired, state.autoStatus, kind.name)
+        }
+    }
+
+    @Test
+    fun lockoutRefusalKeepsChallengeButClearsAnswer() {
+        // A lockout wait can be long or unknown: the challenge (and
+        // the password held by the core) survive, but the typed answer
+        // is cleared so the student re-checks the image — or takes a
+        // new one — instead of submitting a stale answer blind when
+        // the lock lifts.
+        val controller = CaptchaLoginController()
+        controller.onChallenge(1L, manual(CaptchaManualReason.NotCalibrated))
+        controller.onAnswerChange("xY9")
+        val state = controller.onGateRefusal(LoginFailureKind.LockedOut, wasAuto = false)
+        assertEquals("", state.answer)
+        assertEquals(1L, state.challengeId)
+        assertEquals(CaptchaAutoStatus.ManualRequired, state.autoStatus)
+    }
+
+    @Test
+    fun gateRefusalRefundsTheCountedAutoAttempt() {
+        // Nothing was sent, so the one auto attempt was not spent: a
+        // kept answer is the pending pre-fill again and counts only
+        // when a later tap actually submits it.
+        val controller = CaptchaLoginController(enabled = true, calibrated = true)
+        controller.onChallenge(1L, auto())
+        val wasAuto = controller.recordSubmitTap()
+        assertTrue(wasAuto)
+        assertEquals(1, controller.snapshot().autoAttemptsUsed)
+        val kept = controller.onGateRefusal(LoginFailureKind.CoolingDown, wasAuto)
+        assertEquals("Ab3d", kept.answer)
+        assertEquals(0, kept.autoAttemptsUsed)
+        assertEquals(CaptchaAutoStatus.AutoFilled, kept.autoStatus)
+        assertTrue(controller.recordSubmitTap())
+        assertEquals(1, controller.snapshot().autoAttemptsUsed)
+        // A lockout clears the answer and its auto status, but still
+        // refunds the attempt nothing was sent for.
+        val locked = CaptchaLoginController(enabled = true, calibrated = true)
+        locked.onChallenge(1L, auto())
+        val cleared = locked.onGateRefusal(
+            LoginFailureKind.LockedOut,
+            wasAuto = locked.recordSubmitTap(),
+        )
+        assertEquals("", cleared.answer)
+        assertEquals(0, cleared.autoAttemptsUsed)
+        assertEquals(CaptchaAutoStatus.ManualRequired, cleared.autoStatus)
+        assertEquals(1L, cleared.challengeId)
+    }
+
+    @Test
     fun answerIsCappedAndAutoAnswerRedactedFromToString() {
         val controller = CaptchaLoginController(enabled = true, calibrated = true)
         controller.onChallenge(1L, manual())

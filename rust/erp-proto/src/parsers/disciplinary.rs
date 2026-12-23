@@ -32,14 +32,11 @@
 //! inside a real remark cannot blank a real grid.
 
 use crate::error::{ErpError, ErpResult};
-use crate::parsers::mock_html::{PageBudget, has_mock_marker, mock_record_rows};
+use crate::parsers::mock_html::{MAX_BODY_BYTES, PageBudget, has_mock_marker, mock_record_rows};
 use crate::types::{DisciplinaryData, LabelValue, RecordRow};
 
 pub const PAGE: &str = "disciplinary";
 
-/// Largest body scanned, mirroring the mock extraction cap: a
-/// hostile/broken ERP response must not force unbounded allocation.
-const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 /// Most data rows materialised from one page.
 const MAX_ROWS: usize = 10_000;
 /// Most header labels (fields) in one row.

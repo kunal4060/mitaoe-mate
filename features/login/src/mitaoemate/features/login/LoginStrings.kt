@@ -112,8 +112,9 @@ private val EnglishLoginStrings = LoginStrings(
     failureCoolingDown = "Too many sign-in attempts. Wait a bit before trying again — don't keep tapping.",
     failureCoolingDownWait = "Too many sign-in attempts. Try again in %1\$d seconds — don't keep tapping.",
     failureAttemptInFlight = "A sign-in attempt is already in progress. Wait for it to finish.",
-    failureOutcomeUnknown = "The sign-in was sent, but the ERP's answer couldn't be confirmed. " +
-        "Check the MITAOE ERP website before trying again.",
+    failureOutcomeUnknown = "The sign-in was sent, but the ERP's answer couldn't be confirmed — " +
+        "it may already have accepted it. Don't try again yet: check the MITAOE ERP website " +
+        "first, and only sign in again if it shows you are not signed in.",
     failureErpUnavailable = "The MITAOE ERP isn't answering properly right now. Try again later.",
     failureLayoutChanged = "The ERP login page has changed, so the app couldn't read it. " +
         "Sign in on the MITAOE ERP website for now.",
@@ -158,8 +159,9 @@ private val HindiLoginStrings = LoginStrings(
     failureCoolingDown = "साइन इन की बहुत अधिक कोशिशें हो गईं। फिर कोशिश करने से पहले थोड़ी प्रतीक्षा करें — बार-बार न दबाएँ।",
     failureCoolingDownWait = "साइन इन की बहुत अधिक कोशिशें हो गईं। %1\$d सेकंड में फिर कोशिश करें — बार-बार न दबाएँ।",
     failureAttemptInFlight = "साइन इन की एक कोशिश पहले से चल रही है। उसके पूरे होने की प्रतीक्षा करें।",
-    failureOutcomeUnknown = "साइन इन भेज दिया गया, लेकिन ERP का उत्तर पक्का नहीं हो पाया। " +
-        "फिर कोशिश करने से पहले MITAOE ERP वेबसाइट जाँच लें।",
+    failureOutcomeUnknown = "साइन इन भेज दिया गया, लेकिन ERP का उत्तर पक्का नहीं हो पाया — " +
+        "हो सकता है ERP ने उसे स्वीकार कर लिया हो। अभी फिर कोशिश न करें: पहले MITAOE ERP " +
+        "वेबसाइट जाँच लें, और केवल तभी दोबारा साइन इन करें जब वहाँ दिखे कि आप साइन इन नहीं हैं।",
     failureErpUnavailable = "MITAOE ERP अभी ठीक से उत्तर नहीं दे रहा है। बाद में फिर कोशिश करें।",
     failureLayoutChanged = "ERP लॉगिन पेज बदल गया है, इसलिए ऐप उसे पढ़ नहीं पाया। " +
         "अभी MITAOE ERP वेबसाइट पर साइन इन करें।",
@@ -204,8 +206,9 @@ private val MarathiLoginStrings = LoginStrings(
     failureCoolingDown = "साइन इनचे खूप प्रयत्न झाले. पुन्हा प्रयत्न करण्यापूर्वी थोडी प्रतीक्षा करा — वारंवार दाबू नका.",
     failureCoolingDownWait = "साइन इनचे खूप प्रयत्न झाले. %1\$d सेकंदांत पुन्हा प्रयत्न करा — वारंवार दाबू नका.",
     failureAttemptInFlight = "साइन इनचा एक प्रयत्न आधीच सुरू आहे. तो पूर्ण होण्याची प्रतीक्षा करा.",
-    failureOutcomeUnknown = "साइन इन पाठवले, पण ERP चे उत्तर निश्चित करता आले नाही. " +
-        "पुन्हा प्रयत्न करण्यापूर्वी MITAOE ERP वेबसाइट तपासा.",
+    failureOutcomeUnknown = "साइन इन पाठवले, पण ERP चे उत्तर निश्चित करता आले नाही — " +
+        "ERP ने ते आधीच स्वीकारले असू शकते. आत्ताच पुन्हा प्रयत्न करू नका: आधी MITAOE ERP " +
+        "वेबसाइट तपासा, आणि तेथे तुम्ही साइन इन नसल्याचे दिसल्यासच पुन्हा साइन इन करा.",
     failureErpUnavailable = "MITAOE ERP सध्या नीट उत्तर देत नाही. नंतर पुन्हा प्रयत्न करा.",
     failureLayoutChanged = "ERP लॉगिन पेज बदलले आहे, त्यामुळे अ‍ॅप ते वाचू शकले नाही. " +
         "सध्या MITAOE ERP वेबसाइटवर साइन इन करा.",

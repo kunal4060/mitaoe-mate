@@ -78,26 +78,23 @@ fun MoreScreen() {
     val version = rememberAppVersion()
     val unseen = rememberUnseenChanges()
     val tileShape = AppTheme.design.surface.containerShape(SurfaceRole.Tile, ListItemDefaults.segmentedShapes(1, 3).shape)
-    val sectionShapes = listOf(
-        AppTheme.design.surface.badgeShape(BadgeRole.Icon, 0),
-        AppTheme.design.surface.badgeShape(BadgeRole.Icon, 1),
-        AppTheme.design.surface.badgeShape(BadgeRole.Icon, 2),
-        AppTheme.design.surface.badgeShape(BadgeRole.Icon, 3),
-    )
+    // Section badge shapes come from sectionShape(index) below: a fixed
+    // 4-entry list left the 5th group (Support) on the getOrElse fallback
+    // (variant 0) instead of its own variant, and any 6th group likewise.
     // Developer built-ins are internal navigation only (see developerBuiltIns): exclude the
     // whole developer set, not just today's Inspector, so a future developer built-in can
     // never surface as a More row by being added to the registry alone.
     val appItems = remember(tabs) { builtIns.filter { it.id != MORE && it.id !in developerFeatureIds && it.id !in tabs } }
     Page(strings.more, MORE) { padding ->
         LazyColumn(contentPadding = padding) {
-            item("wrapped") { WrappedCard() }
+            item("wrapped") { WrappedCard(Modifier.animateItem()) }
             if (unseen > 0) item("changes.new") {
                 val tones = AppTheme.tones
                 // Hero card (DESIGN-AUDIT §4.4): extraLarge clip, not Surface's
                 // default large (16dp) card shape.
                 AppTheme.design.surface.Container(
                     role = SurfaceRole.Card,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    modifier = Modifier.fillMaxWidth().animateItem().padding(horizontal = 16.dp, vertical = 8.dp)
                         .tappable({ nav.push(Route.Screen(INBOX)) }, if (unseen == 1) strings.newChange else strings.format(strings.newChanges, unseen), Role.Button)
                         .testTag("more.changes_card"),
                     shape = AppTheme.design.surface.containerShape(SurfaceRole.Card, MaterialTheme.shapes.extraLarge),
@@ -127,14 +124,14 @@ fun MoreScreen() {
             }
             featureGroups.forEachIndexed { index, (title, group) ->
                 item(title) {
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.animateItem().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             strings.groupLabel(title),
                             Modifier.padding(start = 16.dp).semantics { heading() },
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
-                        val shape = sectionShapes.getOrElse(index) { sectionShapes[0] }
+                        val shape = sectionShape(index)
                         val rows = remember(group, demo, user, localUser) { group.filter { available(it, localUser) }.chunked(COLUMNS) }
                         Column(Modifier.clip(MaterialTheme.shapes.extraLarge), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                             rows.forEach { row ->
@@ -156,7 +153,7 @@ fun MoreScreen() {
                 }
             }
             item("app") {
-                ListGroup(strings.appGroup) {
+                ListGroup(strings.appGroup, modifier = Modifier.animateItem()) {
                     InboxRow(unseen)
                     // Fetch all needs a real ERP session: shown only when FetchAll may
                     // actually run (either identity slice naming a real student, the

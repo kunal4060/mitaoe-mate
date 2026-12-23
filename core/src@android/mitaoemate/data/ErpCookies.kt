@@ -46,12 +46,17 @@ internal interface CookieSealer {
  *
  * Cookies are pinned to [ERP_HOST]: the ERP runs on a shared multi-tenant platform
  * (`*.mastersofterp.in`, one subdomain per college), so a `Domain=mastersofterp.in`
- * attribute — which no public-suffix list covers — would send the MITAOE session to
- * every other tenant college. Only cookies set by [ERP_HOST] itself are stored, a
- * `Domain` attribute naming anything but [ERP_HOST] (parent, sibling tenant, or any
- * other host) is rejected, an accepted `Domain=[ERP_HOST]` is stored host-only, and
- * cookies are only ever served back to [ERP_HOST]. Persisted cookies that predate
- * the pin and name another domain are dropped on load. The WebView mirror keeps
+ * attribute honoured as written — no public-suffix list covers it — would send the
+ * MITAOE session to every other tenant college. Only cookies set by [ERP_HOST]
+ * itself are stored, and a `Domain` attribute is accepted only when it names
+ * [ERP_HOST] or its immediate parent (`mastersofterp.in`, the ASP.NET-style
+ * post-login scoping whose silent drop would lose the session; as in the Rust
+ * jar) — either way stored host-only and served back only to [ERP_HOST], never
+ * to the parent or a sibling tenant. A `Domain` naming a sibling tenant, a
+ * child, a grandparent/public suffix, or any other host is rejected, and a
+ * `__Host-` cookie still rejects any `Domain` at all. Persisted cookies that
+ * predate the pin and name another domain (the parent included: their setter
+ * is unknown, unlike an [ERP_HOST] response) are dropped on load. The WebView mirror keeps
  * the same pin in both directions ([syncFromWebView]): [CookieManager.getCookie]
  * reports no domain provenance, so a parent-domain cookie Chromium would send to
  * ERP is identified by probing the parent domain and never absorbed into the jar,
@@ -245,10 +250,14 @@ object ErpCookies : CookiePort {
                         else -> decoded
                     }
                     // Drop cookies persisted before the host pin existed that name any
-                    // domain but ERP's own (e.g. the parent mastersofterp.in, which
-                    // would match every tenant college); an ERP domain cookie is
-                    // kept, narrowed to host-only. Malformed names/values/paths
-                    // (header injection if served or seeded) never enter either.
+                    // domain but ERP's own — the parent mastersofterp.in included,
+                    // even though setCookies now accepts it from an ERP response:
+                    // a persisted entry's setter is unknown (a sibling tenant could
+                    // have planted it), and cookies this jar accepts are persisted
+                    // already narrowed to ERP_HOST host-only, so nothing legitimate
+                    // is lost. An ERP domain cookie is kept, narrowed to host-only.
+                    // Malformed names/values/paths (header injection if served or
+                    // seeded) never enter either.
                     val domain = entry.domain.trimStart('.').trimEnd('.').lowercase()
                     if (!entry.expired(now) && domain == ERP_HOST && validCookie(entry.name, entry.value, entry.path) &&
                         validPrefix(entry.name, entry.secure, entry.path, hasDomain = !entry.hostOnly)
@@ -317,7 +326,7 @@ object ErpCookies : CookiePort {
          * Stores [headers] and returns the accepted ones as normalized host-only
          * `Set-Cookie` headers (empty if none was accepted) — the only form that may
          * be mirrored to WebView, whose Chromium store would otherwise honour a raw
-         * `Domain=mastersofterp.in` header this jar rejected and leak the session to
+         * `Domain=mastersofterp.in` header as written and leak the session to
          * other tenant colleges. With [expectedGeneration], a store begun before a
          * [clear] is refused instead of resurrecting the cleared (signed-out /
          * previous account's) cookies into the jar.
@@ -341,14 +350,20 @@ object ErpCookies : CookiePort {
                         val name = c.name?.trim().orEmpty()
                         if (name.isEmpty()) continue
                         val rawDomain = c.domain?.trim().orEmpty()
-                        // Pinned to ERP's host: a Domain attribute naming the parent
-                        // platform domain (mastersofterp.in), a sibling tenant college,
-                        // a subdomain, or any other host is rejected outright — the
-                        // parent is not a public suffix, so RFC 6265 domain matching
-                        // alone would happily send this session to every tenant.
-                        // Domain=ERP_HOST itself is accepted but stored host-only.
+                        // Pinned to ERP's host: a Domain attribute may name only
+                        // ERP_HOST itself or its immediate parent platform domain
+                        // (mastersofterp.in, with or without the legacy leading
+                        // dot) — ASP.NET-style post-login scoping, as in the Rust
+                        // jar — and is stored host-only either way below, so the
+                        // parent-scoped cookie is never served to the parent or a
+                        // sibling tenant (the parent is not a public suffix, so
+                        // RFC 6265 domain matching alone would happily send this
+                        // session to every tenant). A sibling tenant college, a
+                        // subdomain, a grandparent/public suffix, or any other
+                        // host is rejected outright. __Host- still rejects any
+                        // Domain, parent included, via validPrefix below.
                         if (rawDomain.isNotEmpty() &&
-                            rawDomain.trimStart('.').trimEnd('.').lowercase() != ERP_HOST
+                            !domainAccepted(rawDomain.trimStart('.').trimEnd('.').lowercase())
                         ) continue
                         val domain = ERP_HOST
                         val path = c.path?.takeIf { it.startsWith("/") } ?: defaultPath
@@ -764,6 +779,22 @@ object ErpCookies : CookiePort {
             validName(name) && validValue(name, value) && validPath(path)
 
         /**
+         * Whether a normalized (lowercase, dot-trimmed) `Domain` attribute may
+         * name a cookie for [ERP_HOST]: the host itself, or its immediate
+         * parent domain. The parent must itself contain a dot, so a pinned
+         * `example.com` would never accept `Domain=com` (a public suffix) and
+         * [ERP_HOST] never accepts `Domain=in`. Grandparents are rejected
+         * too — only the one parent ASP.NET-style scoping actually uses is
+         * let through, and the cookie is stored host-only regardless.
+         * Mirrors `domain_accepted` in the Rust jar (`cookies.rs`).
+         */
+        private fun domainAccepted(domain: String): Boolean {
+            if (domain == ERP_HOST) return true
+            val parent = ERP_HOST.substringAfter('.', "")
+            return parent.contains('.') && domain == parent
+        }
+
+        /**
          * RFC 6265bis cookie-name prefixes: `__Secure-` may only be set with
          * `Secure`, and `__Host-` only with `Secure`, `Path=/` and no `Domain`
          * attribute. Without this a plain-HTTP response (or a `Domain=` one)
@@ -833,7 +864,10 @@ object ErpCookies : CookiePort {
      * leaves only cookies ERP itself set for its own host. A name still left with
      * two different values (e.g. two paths) is ambiguous and dropped rather than
      * guessed, and a null [parentHeader] — the probe failed, so provenance is
-     * unproven — absorbs nothing. Pure, so the mirror's pin is JVM-testable;
+     * unproven — absorbs nothing. (Unlike an ERP response header, where a
+     * parent `Domain` is accepted host-only because the setter is proven to
+     * be ERP itself, a parent-domain pair here may be sibling-planted, so it
+     * is never absorbed.) Pure, so the mirror's pin is JVM-testable;
      * [CookieManager] itself is not.
      */
     internal fun hostOnlyCookieHeader(header: String?, parentHeader: String?): String {
@@ -863,7 +897,7 @@ object ErpCookies : CookiePort {
             val generation = jar.generation()
             // Only the jar's accepted, host-only-normalized headers are mirrored: the raw
             // response headers could carry Domain=mastersofterp.in, which Chromium would
-            // honour even though the jar rejected it.
+            // honour as written and send to every sibling tenant.
             val accepted = jar.setCookies(url, cookies, generation)
             if (accepted.isEmpty()) return@guard
             if (!webViewAttached) return@guard

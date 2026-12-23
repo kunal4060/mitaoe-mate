@@ -41,6 +41,10 @@ fun AgendaView(
     h24: Boolean,
     modifier: Modifier = Modifier,
     onBoundary: () -> Unit = {},
+    // Callers whose source carries no calendar/attendance/posted data
+    // (the ERP bridge record) force insights off, so no such claim is
+    // rendered from absent data whatever the setting says.
+    insightsOverride: Boolean? = null,
 ) {
     // The pager is built around whole weeks; with less than one week there is nothing to page
     // through (the screen's empty view covers the no-classes case).
@@ -99,7 +103,7 @@ fun AgendaView(
             val listState = rememberLazyListState()
             if (page == pager.currentPage) ScrollToTopOnReselect(listState)
             val d = remember(week[page], today, minuteNow) { AgendaDay(week[page], today, minuteNow) }
-            val insights = Settings.current.calculatedInsights
+            val insights = insightsOverride ?: Settings.current.calculatedInsights
             val groups = remember(d.schedule, d.dayOff) {
                 buildList<List<Int>> {
                     var current = mutableListOf<Int>()
@@ -131,7 +135,7 @@ fun AgendaView(
                 ),
             ) {
                 item("heading") {
-                    Column(Modifier.padding(horizontal = 4.dp)) {
+                    Column(Modifier.animateItem(placementSpec = null).padding(horizontal = 4.dp)) {
                         DayHeading(d.day.day, d.isToday, d.slots, d.note, d.noteIsLabFat, onToday = { goTo(today, "today")?.invoke() }, h24 = h24)
                         if (d.slots.isNotEmpty()) {
                             Spacer(Modifier.height(12.dp))
@@ -158,13 +162,13 @@ fun AgendaView(
                         Spacer(Modifier.height(20.dp))
                         Text(
                             zone,
-                            Modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("timetable.zone"),
+                            Modifier.animateItem(placementSpec = null).fillMaxWidth().padding(horizontal = 8.dp).testTag("timetable.zone"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                item("updated") { UpdatedFooter(Modifier.padding(top = 8.dp)) }
+                item("updated") { UpdatedFooter(Modifier.animateItem(placementSpec = null).padding(top = 8.dp)) }
             }
         }
     }
@@ -189,6 +193,9 @@ private fun LazyListScope.dayContent(
     val date = d.day.day
     val minuteNow = d.minuteNow
     item("hero") {
+        // animateItem on every agenda row, as the other lists do: a
+        // refresh or boundary flip moves rows instead of snapping them.
+        Box(Modifier.animateItem(placementSpec = null)) {
         when {
             d.done -> DaySummary(d.slots, d.labFats, d.isToday, showPosted = insights)
             d.current != null || d.next != null -> FocusCard(d, today, attendance, h24, onOpen, insights = insights, onBoundary = onBoundary)
@@ -201,14 +208,16 @@ private fun LazyListScope.dayContent(
                 h24 = h24,
             )
         }
+        }
     }
 
     if (d.schedule.isEmpty()) {
-        item("week_ahead") { WeekAhead(from = date, days = days, onOpen = onGo, h24 = h24) }
-        if (insights) item("attendance_watch") { AttendanceWatch(attendance) }
+        item("week_ahead") { Box(Modifier.animateItem(placementSpec = null)) { WeekAhead(from = date, days = days, onOpen = onGo, h24 = h24) } }
+        if (insights) item("attendance_watch") { Box(Modifier.animateItem(placementSpec = null)) { AttendanceWatch(attendance) } }
         return
     }
     item("section_title") {
+        Box(Modifier.animateItem(placementSpec = null)) {
         SectionTitle(
             if (d.isToday) "Classes" else "Schedule",
             when {
@@ -218,6 +227,7 @@ private fun LazyListScope.dayContent(
                 else -> "${d.slots.size} ${if (d.slots.size == 1) "class" else "classes"}"
             },
         )
+        }
     }
     groups.forEachIndexed { g, group ->
         val i0 = group.first()
@@ -227,6 +237,7 @@ private fun LazyListScope.dayContent(
                 // clash is not necessarily the immediately preceding class.
                 val prevEnd = d.gapStartBefore(i0)
                 val next = d.schedule[i0].slot
+                Box(Modifier.animateItem(placementSpec = null)) {
                 GapRow(
                     prevEnd,
                     next.start,
@@ -236,6 +247,7 @@ private fun LazyListScope.dayContent(
                     h24,
                     timeWidth = timeWidth,
                 )
+                }
             }
         }
         group.forEachIndexed { k, i ->
@@ -247,6 +259,7 @@ private fun LazyListScope.dayContent(
                 val outer = AppTheme.shapes.cornerRadius(22.dp)
                 val inner = AppTheme.shapes.cornerRadius(6.dp)
                 val shape = connected(k, group.size, outer, inner, vertical = true)
+                Box(Modifier.animateItem(placementSpec = null)) {
                 ClassItem(
                     slot = c.slot,
                     state = d.stateOf(c),
@@ -257,7 +270,7 @@ private fun LazyListScope.dayContent(
                     labFat = labFat,
                     off = off,
                     lastClass = insights && d.isLastClass(c),
-                    clash = insights && c in d.clashes,
+                    clash = c in d.clashes,
                     // On a class day, a lab that doesn't meet says so; a day off says it once, in the card.
                     note = if (off && d.dayOff == null && c.slot.kind == ClassKind.LAB) "No lab" else null,
                     showPosted = insights && d.done && !off && !labFat,
@@ -271,6 +284,7 @@ private fun LazyListScope.dayContent(
                     // Index in the tag: clashing classes share day+start, so classTag alone collides.
                     tag = "${classTag(c.slot)}.$i",
                 )
+                }
             }
         }
     }

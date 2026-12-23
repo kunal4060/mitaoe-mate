@@ -46,6 +46,7 @@ import mitaoemate.ui.Space
 import mitaoemate.ui.StatusChip
 import mitaoemate.ui.Surface
 import mitaoemate.ui.ThemeBadge
+import mitaoemate.ui.UpdatedFooter
 import mitaoemate.ui.heroCookie
 import mitaoemate.ui.system.BadgeRole
 import mitaoemate.ui.system.SurfaceRole
@@ -109,12 +110,15 @@ fun NoticesScreen(notices: List<Notice>) {
         ) {
             if (unreadCount > 0) item("notices.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm)
+                    modifier = Modifier.fillMaxWidth().animateItem().padding(horizontal = Space.lg, vertical = Space.sm)
                         .tappable({ filter = UNREAD }, "Show unread notices", Role.Button)
                         .testTag("notices.hero"),
                     padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = tones.accentTone.subtle,
                     role = SurfaceRole.Card,
+                    // Hero radius (DESIGN-AUDIT §4.4): extraLarge 24dp,
+                    // not Surface's default large (16dp) card shape.
+                    shape = AppTheme.shapes.extraLarge,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heroCookie(),
@@ -149,12 +153,12 @@ fun NoticesScreen(notices: List<Notice>) {
                     key = { it.lowercase() },
                     label = { it },
                     badge = { if (it == UNREAD) unreadCount else 0 },
-                    modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.sm),
+                    modifier = Modifier.animateItem().padding(horizontal = Space.lg, vertical = Space.sm),
                 )
             }
             // Only when the shown filter actually has unread notices to clear.
             if (shown.any { NoticeReadState.isUnread(account, it) }) item("notices.mark_all") {
-                ListGroup(null) {
+                ListGroup(null, modifier = Modifier.animateItem()) {
                     GroupItem(
                         // Scoped to the active filter: marking from the Exams
                         // filter must not silently clear unread Fees notices
@@ -172,7 +176,7 @@ fun NoticesScreen(notices: List<Notice>) {
             }
             if (shown.isEmpty()) {
                 item("notices.empty") {
-                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.fillMaxWidth().animateItem(), horizontalAlignment = Alignment.CenterHorizontally) {
                         EmptyView(
                             Lucide.Megaphone,
                             when {
@@ -198,7 +202,7 @@ fun NoticesScreen(notices: List<Notice>) {
                 // label can head two blocks (see noticeGroups), and duplicate
                 // LazyColumn keys crash the list.
                 item("notices.group.${dayNotices.first().id}") {
-                    ListGroup(group) {
+                    ListGroup(group, modifier = Modifier.animateItem()) {
                         dayNotices.forEach { notice ->
                             val unread = NoticeReadState.isUnread(account, notice)
                             GroupItem(
@@ -223,6 +227,9 @@ fun NoticesScreen(notices: List<Notice>) {
                     }
                 }
             }
+            // PageScaffold supplies LocalUpdated on the real path; the demo
+            // bundle has none, so this stays invisible there (no fake age).
+            item("updated") { UpdatedFooter(Modifier.animateItem()) }
         }
     }
 }
@@ -273,10 +280,12 @@ fun NoticeDetailScreen(item: String, notices: List<Notice>) {
         ) {
             item("notices.detail.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm),
+                    modifier = Modifier.fillMaxWidth().animateItem().padding(horizontal = Space.lg, vertical = Space.sm),
                     padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = tones.accentTone.subtle,
                     role = SurfaceRole.Card,
+                    // Same hero radius as the list hero (§4.4): extraLarge 24dp.
+                    shape = AppTheme.shapes.extraLarge,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heroCookie(),
@@ -315,7 +324,7 @@ fun NoticeDetailScreen(item: String, notices: List<Notice>) {
                 }
             }
             item("notices.detail.body") {
-                ListGroup(null) {
+                ListGroup(null, modifier = Modifier.animateItem()) {
                     // Not GroupItem: its headline caps at 2 lines with ellipsis, which
                     // truncates notice paragraphs. GroupSegment keeps the segmented
                     // card look while the Text wraps to the paragraph's full length.
@@ -346,6 +355,7 @@ fun NoticeDetailScreen(item: String, notices: List<Notice>) {
                 item("notices.detail.attachment") {
                     ListGroup(
                         "Attachment",
+                        modifier = Modifier.animateItem(),
                         footer = if (notice.isDemo) {
                             "Nothing is downloaded in demo data."
                         } else {
@@ -370,6 +380,7 @@ fun NoticeDetailScreen(item: String, notices: List<Notice>) {
                     }
                 }
             }
+            item("updated") { UpdatedFooter(Modifier.animateItem()) }
         }
     }
 }

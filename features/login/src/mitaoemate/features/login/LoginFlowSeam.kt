@@ -140,6 +140,49 @@ enum class LoginFailureKind {
     Other,
 }
 
+/**
+ * Whether a submit (or refresh) failure of [kind] is an attempt-gate
+ * refusal: the gate refused the tap before anything was sent to the
+ * ERP, so the core keeps the pending challenge (credentials and
+ * captcha image) alive and the UI must stay on the captcha step.
+ * Bouncing to the credentials step for these kinds discarded a live
+ * challenge and forced a password re-entry loop — re-type password,
+ * fetch a fresh challenge, tap, be refused again — while the wait the
+ * gate asked for never got a chance to run out on the step where the
+ * student already was. Every other kind either sent the attempt
+ * (judged, or outcome unknown) or lost the pending challenge, so the
+ * next attempt genuinely starts from a fresh fetch.
+ */
+internal fun isGateRefusal(kind: LoginFailureKind): Boolean = when (kind) {
+    LoginFailureKind.CoolingDown,
+    LoginFailureKind.LockedOut,
+    LoginFailureKind.AttemptInFlight -> true
+    LoginFailureKind.Network,
+    LoginFailureKind.InvalidCredentials,
+    LoginFailureKind.CaptchaWrong,
+    LoginFailureKind.CaptchaRequired,
+    LoginFailureKind.PasswordExpired,
+    LoginFailureKind.OutcomeUnknown,
+    LoginFailureKind.ErpUnavailable,
+    LoginFailureKind.LayoutChanged,
+    LoginFailureKind.InvalidArgument,
+    LoginFailureKind.Other -> false
+}
+
+/**
+ * The wait the UI counts down (sign-in disabled) after a gate refusal:
+ * the core-reported [retryAfterSeconds] for a cooling/locked gate, or
+ * null when the core reported no wait — the UI never guesses one, and
+ * an unknown wait must not disable sign-in indefinitely; the core gate
+ * stays authoritative and simply refuses an early tap again, on the
+ * same captcha step. Attempt-in-flight carries no wait to count: the
+ * attempt already running decides when it finishes.
+ */
+internal fun gateWaitSeconds(kind: LoginFailureKind, retryAfterSeconds: Long?): Long? =
+    retryAfterSeconds?.takeIf {
+        it > 0 && (kind == LoginFailureKind.CoolingDown || kind == LoginFailureKind.LockedOut)
+    }
+
 /** A form field a login failure may be attached to (semantics `error`
  * plus the visual error state), as opposed to the live-region message
  * under the form, which always carries the failure. */
@@ -214,7 +257,9 @@ sealed interface LoginSubmitResult {
  * captcha answer the student typed, and may be called only from the
  * student's sign-in tap; on success the core installs and saves the
  * session itself. No retry exists at any layer; a failed submit
- * consumed the pending challenge, so the next attempt is a fresh
+ * consumed the pending challenge — except a gate refusal
+ * ([isGateRefusal]), which sent nothing and leaves the challenge
+ * pending — so the next attempt after any other failure is a fresh
  * [fetchChallenge] and a fresh tap. There is no reset: the core
  * attempt gate's budget/cooldown deliberately survive every fetch.
  *
@@ -406,6 +451,38 @@ internal class CaptchaLoginController(
             autoStatus = CaptchaAutoStatus.ManualRequired
         }
         statusBeforeChecking = null
+    }
+
+    /**
+     * The attempt gate refused the submit tap before anything was sent
+     * ([isGateRefusal]): the core preserved the pending challenge, so
+     * the challenge id — and the image the screen is showing for it —
+     * stay, and the student waits on the captcha step instead of
+     * re-typing the password. The typed answer stays too for a
+     * cooldown or an attempt already in flight: nothing judged it, it
+     * still belongs to the shown image, and the next tap after the
+     * wait submits exactly it. A lockout clears it instead: that wait
+     * can be long or unknown, so the student re-checks the image (or
+     * takes a new one) and re-types, rather than submitting a stale
+     * answer blind when the lock lifts — still without re-entering
+     * the password. An auto-filled answer the refused tap counted is
+     * refunded either way: nothing was sent, so the one auto attempt
+     * was not spent; a kept answer becomes the pending pre-fill again,
+     * a cleared one leaves manual entry.
+     */
+    fun onGateRefusal(kind: LoginFailureKind, wasAuto: Boolean): CaptchaLoginState {
+        statusBeforeChecking = null
+        if (wasAuto && autoAttemptsUsed > 0) autoAttemptsUsed--
+        if (kind == LoginFailureKind.LockedOut) {
+            answer = ""
+            pendingAutoAnswer = null
+            if (autoStatus == CaptchaAutoStatus.AutoFilled || autoStatus == CaptchaAutoStatus.Edited) {
+                autoStatus = CaptchaAutoStatus.ManualRequired
+            }
+        } else if (wasAuto) {
+            pendingAutoAnswer = answer
+        }
+        return snapshot()
     }
 
     /** Genuinely new login session: per-login auto budget and self-disable

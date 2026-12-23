@@ -13,8 +13,14 @@ green, Rust Check #43 (`wiring-real-erp`) + #44 (`main`) green.
 Us head ka APK 12,444,757 bytes hai, Drive par known hai:
 https://drive.google.com/file/d/1Q4XtO1QRmqh70AYynpHxLkOs-Qg91orx/view?usp=drivesdk
 **Lekin ye APK login fix se pehle ka hai** (neeche) — is par login
-sitting / captcha attempt mat jalao; login fix wala naya build aane
-ke baad hi sitting hogi, phir Kunal ka retest hi proof hai.
+sitting / captcha attempt mat jalao. **Update 23 Dec 2026 10:04 IST:**
+login-fix build par captcha **live dikha**, lekin submit
+**`OutcomeUnknown` (transport-level)** par ruka — response
+classification tak pahuncha hi nahi, isliye ye na success hai na
+captcha/credential rejection, aur **login abhi bhi proven nahi hai**
+(neeche "10:04 update"). Agla step browser sitting hai jahan Kunal
+khud captcha padhkar bharega aur dashboard ka size/redirect/
+`Set-Cookie` capture hoga — tab tak login-works claim mat karo.
 1. [x] `REAL_ERP_LOGIN_ENABLED=true` (features/login CaptchaChallenge.kt:60),
    manual captcha only. Sitting par verify: `login_path="/"`
    (rust/erp-client client.rs) login form serve/redirect kare; form
@@ -46,12 +52,19 @@ ke baad hi sitting hogi, phir Kunal ka retest hi proof hai.
   to stop (sitting step 4).
 - Wrong captcha credential budget khata hai; cooldown 30/60/120s escalate.
   Deliberately wrong test kabhi nahi, failure par turant retry nahi.
+- **Cooldown "2s" sirf arithmetic hai, ERP ka wait nahi:** unknown/
+  abandoned attempt par app-side gate 30s base cooldown lagata hai
+  (`until = abandon_time + 30s`) aur UI remainder `until − now`
+  dikhata hai — "2s" matlab 30s me se ~28s beet chuke. Ye na 2s ki
+  ERP/policy cooldown hai, na lockout ka saboot.
 
 ## Login failure — exact cause + fix captured/implemented (23 Dec 2026)
 Gate flip done hone ka matlab login live-proven nahi hai. Pehle live
 exercise me Continue step captcha dikhne se pehle hi `LayoutChanged` par
 fail hua. Capture se exact cause, aur usi capture par fix source me
-implemented hai — **pending sirf naya build + Kunal retest hai**:
+implemented hai — aur 10:04 IST par captcha live bhi dikha, lekin
+submit transport-level `OutcomeUnknown` par ruka (neeche "10:04
+update"), isliye **login abhi bhi proven nahi hai**:
 - Served login form ke field names: `txt_username`, `txt_password`,
   `txtcaptcha`; submit `btnLogin` postback hai.
 - Captcha image `imgCaptcha` inline **data-URI**
@@ -87,21 +100,51 @@ implemented hai — **pending sirf naya build + Kunal retest hai**:
   refresh provably bheja hi nahi gaya; bheja gaya / outcome
   unknown ho to purana captcha answer mat karo — naya image lo
   ya ruk jao.
-- Ye fix `463437b3` APK ke **baad** source me aaya hai. Jab tak
-  login-fix wala naya build (naya head/CI/APK/Drive identity ke
-  saath) nahi aata aur Kunal retest nahi karta, live login
-  unproven hai; purane APK par sitting ka login step (neeche 4–5)
-  pre-captcha hi fail hoga — captcha attempt jalane ki koshish
-  mat karo.
+- Ye fix `463437b3` APK ke **baad** source me aaya hai; purane APK
+  par sitting ka login step (neeche 4–5) pre-captcha hi fail hoga —
+  captcha attempt jalane ki koshish mat karo. Login-fix build par
+  captcha live dikh chuka hai (10:04 update), lekin us build ki
+  head/CI/APK/Drive identity yahan abhi record nahi hai — agli
+  sitting se pehle record karo, aur live login tab tak unproven
+  hai jab tak classified success par real data website se match
+  na kare.
+
+### 10:04 update — captcha live, submit `OutcomeUnknown` (23 Dec 2026)
+- **Captcha ab live dikhta hai** (10:04 IST): Continue pre-captcha
+  `LayoutChanged` se aage gaya aur captcha screen par aaya. Ye
+  sirf captcha-display ka proof hai, login success ka nahi.
+- **Submit = `OutcomeUnknown`, transport-level:** response login
+  classification tak pahuncha hi nahi, isliye isse captcha-wrong /
+  credentials-rejected / locked-out / success — kuch bhi conclude
+  mat karo. ERP ne attempt count kiya ya nahi, ye bhi unknown hai;
+  possibly-counted maano, blind retry bilkul nahi.
+- **Cooldown 2s = arithmetic:** abandoned/unknown attempt par
+  app-side 30s base cooldown (`until = abandon_time + 30s`), UI
+  remainder `until − now` dikhata hai; "2s" matlab ~28s beet
+  chuke. ERP ka 2s wait ya lockout nahi hai.
+- **Unauthenticated capture (proven):** root **`302`** deta hai
+  session-encrypted path segment par (~1.6s observed; segment
+  value kabhi record nahi), login page **63,127 B** observed
+  (per-load observation, hamesha itna hi hoga ye claim nahi), aur
+  pre-login cookie **`ASP.NET_SessionId`** — host-only (`Domain`
+  attribute nahi), `Path=/`, `Secure`, `HttpOnly` (value kabhi
+  record nahi). Ye sirf pre-login cookie hai; post-login cookie
+  isse prove nahi hota.
+- **Abhi uncaptured:** post-login **dashboard ka size, redirect
+  chain aur `Set-Cookie`**. Ye browser sitting me capture hoga
+  jahan **Kunal khud captcha padhkar bharega**. Tab tak — aur
+  classified success + website-match tak — **login works claim
+  mat karo**.
 
 ## Sitting steps
 1. Build identity check pehle: installed app version/build, branch/commit
    (jo build me dikhe) aur install time note karo. Known purana build:
    `wiring-real-erp`/`main` `463437b3`, App #79 attempt 2 / #80 +
    Rust #43 / #44 green, APK 12,444,757 bytes — **ye login-fix build
-   nahi hai**, is par login sitting mat karo. Sitting sirf us naye
-   build par hogi jiska head/CI/APK identity login fix ke baad
-   record ho; usse match na kare to captcha attempt mat jalao —
+   nahi hai**, is par login sitting mat karo. 10:04 IST par captcha
+   live dikhane wale login-fix build ki head/CI/APK/Drive identity
+   yahan abhi record nahi hai — sitting se pehle wo record karo;
+   recorded identity se match na kare to captcha attempt mat jalao —
    sahi build install karke sitting restart karo. In-app
    version/build string abhi `TODO-VERIFY` hai (sitting par note karo).
 2. Fresh live-ERP baseline pehle (timestamp, semester, attendance overall +
@@ -115,7 +158,11 @@ implemented hai — **pending sirf naya build + Kunal retest hai**:
    sirf naye captcha ka answer bharo (refresh purana rotate kar deta
    hai); refresh fail/unknown ho to purana answer submit mat karo.
 5. Ek Sign-in tap, exact case captcha, double-tap/retry nahi. Success par
-   Ready/Onboarding, blocked screen nahi.
+   Ready/Onboarding, blocked screen nahi. `OutcomeUnknown` aaye to
+   ruk jao — ye transport-level hai, classification hua hi nahi
+   (10:04 par yahi hua tha); captcha-wrong assume karke dobara
+   submit mat karo, pehle browser sitting me dashboard size/
+   redirect/`Set-Cookie` capture karo (Kunal khud captcha padhega).
 6. Semester pick: login/onboarding ke baad baseline wala current semester
    hi pick karo, selected semester label note karo. Galat semester select
    ho ya picker na mile to per-screen compare shuru mat karo, pehle note
@@ -148,6 +195,11 @@ implemented hai — **pending sirf naya build + Kunal retest hai**:
   to purana captcha bhi submit mat karo (rotate ho chuka ho sakta hai).
 - Generic failure: captcha-wrong assume mat karo (cooldown/lockout/unknown/
   expired/layout ho sakta hai); owner live ERP check kare, cooldown wait.
+- `OutcomeUnknown`: transport-level failure hai, response classify
+  hua hi nahi — success/failure dono ka saboot nahi. Blind retry
+  nahi; cooldown ka "2s" jaisa figure sirf `until − now` remainder
+  hai (30s base), ERP wait/lockout nahi. Dashboard size/redirect/
+  `Set-Cookie` browser sitting (Kunal-read captcha) se capture karo.
 - Success ke baad blocked screen / restart sign-out: build incomplete.
 - Fees me pay action: turant stop, ship blocker.
 

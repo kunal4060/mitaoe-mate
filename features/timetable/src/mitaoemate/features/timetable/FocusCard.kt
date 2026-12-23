@@ -16,6 +16,8 @@ import mitaoemate.core.DayClass
 import mitaoemate.data.istSecond
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.StatusChip
+import mitaoemate.ui.flashOnChange
+import mitaoemate.ui.tappable
 import mitaoemate.ui.Tone
 import mitaoemate.ui.clock
 import mitaoemate.ui.compactMinutes
@@ -53,8 +55,14 @@ fun FocusCard(
     val secondary = if (d.isToday) content.copy(alpha = 0.82f) else scheme.onSurfaceVariant
     val labFat = c in d.labFats
     Card(
-        onClick = { onOpen(c) },
-        modifier = Modifier.fillMaxWidth().testTag("timetable.focus"),
+        // Press scale + haptic via tappable, as the other cards;
+        // Card(onClick) alone is ripple-only. The flash marks the
+        // Now/Next rollover when the hero's class changes under it.
+        modifier = Modifier
+            .fillMaxWidth()
+            .flashOnChange(listOf(c.slot.code, c.slot.start, live), AppTheme.shapes.extraLargeIncreased, tones.accent)
+            .tappable({ onOpen(c) }, slotTitle(s), Role.Button, haptic = true, pressedScale = 0.98f)
+            .testTag("timetable.focus"),
         shape = AppTheme.shapes.extraLargeIncreased,
         colors = CardDefaults.cardColors(containerColor = container, contentColor = content),
     ) {
@@ -121,17 +129,8 @@ fun FocusCard(
                 // Read in the draw lambda only: the line moves each second without recomposing.
                 val now = rememberNow(1_000)
                 LinearWavyProgressIndicator(
-                    progress = {
-                        // Long duration: an extreme drift end overflowed the Int
-                        // subtraction and pinned the bar at 0 for a live class.
-                        val duration = s.end.toLong() - s.start
-                        if (duration > 0) {
-                            ((istSecond(now.value) / 60f - s.start) / duration.toFloat()).coerceIn(0f, 1f)
-                        } else {
-                            1f
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
+                    progress = { liveClassProgress(s.start, s.end, istSecond(now.value)) },
+                    modifier = Modifier.fillMaxWidth().testTag("timetable.progress"),
                     color = content,
                     trackColor = content.copy(alpha = 0.24f),
                 )
@@ -139,6 +138,18 @@ fun FocusCard(
             }
         }
     }
+}
+
+/**
+ * Fraction of a live class elapsed at [secondOfDay] (IST), clamped
+ * to 0..1; a non-positive span reads complete. Long duration: an
+ * extreme drift end overflowed the Int subtraction and pinned the
+ * bar at 0 for a live class.
+ */
+internal fun liveClassProgress(startMin: Int, endMin: Int, secondOfDay: Int): Float {
+    val duration = endMin.toLong() - startMin
+    if (duration <= 0) return 1f
+    return ((secondOfDay / 60f - startMin) / duration.toFloat()).coerceIn(0f, 1f)
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -151,7 +162,7 @@ private fun UpNext(c: DayClass, minuteNow: Int, h24: Boolean, content: Color, on
             .fillMaxWidth()
             .clip(AppTheme.shapes.largeIncreased)
             .background(content.copy(alpha = 0.12f))
-            .clickable(onClickLabel = "Open ${slotTitle(c.slot)}", role = Role.Button, onClick = onOpen)
+            .tappable(onOpen, "Open ${slotTitle(c.slot)}", Role.Button, haptic = true, pressedScale = 0.98f)
             .testTag("timetable.focus.next")
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

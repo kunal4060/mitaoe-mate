@@ -131,7 +131,7 @@ mod tests {
         let session = MockWriteSession::new();
         session.push_html(
             200,
-            "<form method='post'><input name='u'><input type='password' name='p'></form>",
+            "<form method='post'><input name='u'><input type='password' name='txt_password'></form>",
         );
         let outcome = form
             .prepare(filled_draft(), WriteMode::Real, NOW)

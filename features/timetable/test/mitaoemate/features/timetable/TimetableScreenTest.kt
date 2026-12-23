@@ -123,6 +123,25 @@ class TimetableScreenTest {
     }
 
     @Test
+    fun liveProgressIsElapsedFractionClamped() {
+        // 09:00-10:00 class: start 0, half at 09:30, done at end.
+        assertEquals(0f, liveClassProgress(540, 600, 540 * 60))
+        assertEquals(0.5f, liveClassProgress(540, 600, 570 * 60))
+        assertEquals(1f, liveClassProgress(540, 600, 600 * 60))
+        // Drifted clock either side clamps, never overshoots the bar.
+        assertEquals(0f, liveClassProgress(540, 600, 0))
+        assertEquals(1f, liveClassProgress(540, 600, 23 * 3600))
+        // Seconds count: 09:00:30 of a 60-minute class is 1/120 in.
+        assertEquals(1f / 120f, liveClassProgress(540, 600, 540 * 60 + 30), 0.0001f)
+    }
+
+    @Test
+    fun liveProgressNonPositiveSpanReadsComplete() {
+        assertEquals(1f, liveClassProgress(600, 600, 600 * 60))
+        assertEquals(1f, liveClassProgress(600, 540, 570 * 60))
+    }
+
+    @Test
     fun emptyWeekHasNoTodayOrNext() {
         val result = todayAndNext(emptyList(), todayIso = 4, minuteNow = 600)
         assertTrue(result.todaySlots.isEmpty())

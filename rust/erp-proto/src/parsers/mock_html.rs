@@ -14,15 +14,21 @@ use crate::error::{ErpError, ErpResult};
 use crate::types::{LabelValue, RecordRow};
 
 /// Largest body a parser will scan. A hostile/broken ERP response must
-/// not force unbounded allocation in string scanning or row vectors;
-/// real pages are orders of magnitude smaller.
-pub(crate) const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// not force unbounded allocation in string scanning or row vectors.
+/// Deliberately the transport page cap itself, not a smaller number:
+/// the post-login dashboard exceeds the old 4 MiB cap, so a parser cap
+/// below [`crate::http::MAX_RESPONSE_BODY_BYTES`] would accept the
+/// body (and its session cookies) at transport, then reject the very
+/// page login just fetched. Tying the two constants together keeps
+/// them from drifting apart again; the row/attr/field budgets below
+/// still bound what a cap-sized body can materialise.
+pub(crate) const MAX_BODY_BYTES: usize = crate::http::MAX_RESPONSE_BODY_BYTES;
 /// Most rows a parser will materialise across one page parse, all row
 /// kinds combined (see [`PageBudget`]).
 pub(crate) const MAX_ROWS: usize = 10_000;
 /// Most `data-*` attributes on one row tag (real rows print a handful
-/// of columns). Without this, one tag in a 4 MiB body can carry
-/// ~400k tiny attributes and force hundreds of thousands of pairs of
+/// of columns). Without this, one tag in a 16 MiB body can carry
+/// ~1.6M tiny attributes and force hundreds of thousands of pairs of
 /// `String` allocations.
 pub(crate) const MAX_ATTRS_PER_ROW: usize = 64;
 /// Most attributes materialised across one page parse, all rows
@@ -423,8 +429,8 @@ pub(crate) fn parse_fields(
             ));
         }
         // Page-total cap, charged before allocating the pair: per-row
-        // MAX_FIELDS alone lets ~3.9k rows x 256 fields materialise
-        // ~984k LabelValues from one 4 MiB body.
+        // MAX_FIELDS alone lets ~15.6k rows x 256 fields materialise
+        // ~3.9M LabelValues from one 16 MiB body.
         budget.charge_field(page)?;
         fields.push(LabelValue {
             label: label.to_string(),
@@ -1594,6 +1600,27 @@ mod tests {
         assert_eq!(value, 0.0);
         assert!(!value.is_sign_negative(), "-0.0 must not be stored");
         assert_eq!(parse_non_negative_f32("8.5"), Some(8.5));
+    }
+
+    #[test]
+    fn parser_body_cap_matches_transport_page_cap() {
+        // Regression pin: the transport cap was raised 4 MiB -> 16 MiB
+        // because the post-login dashboard exceeds 4 MiB, but the
+        // parser cap stayed at 4 MiB, so login could fetch the
+        // dashboard and then fail parsing it. The two caps are one
+        // constant; a >4 MiB body is inside the parser cap and only a
+        // body past 16 MiB is refused for size.
+        assert_eq!(MAX_BODY_BYTES, crate::http::MAX_RESPONSE_BODY_BYTES);
+        assert_eq!(MAX_BODY_BYTES, 16 * 1024 * 1024);
+        let over_old_cap = format!(
+            "<!-- MOCK FIXTURE --><tr data-mock-row=\"x\" data-code=\"M1\"><!--{}-->",
+            "x".repeat(5 * 1024 * 1024)
+        );
+        assert!(over_old_cap.len() > 4 * 1024 * 1024);
+        assert!(over_old_cap.len() < MAX_BODY_BYTES);
+        let rows =
+            mock_rows("test", &over_old_cap, "x", &mut PageBudget::new()).expect("row parses");
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]

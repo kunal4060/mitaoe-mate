@@ -4,13 +4,23 @@
 //! `*.mastersofterp.in`, so a cookie accepted with
 //! `Domain=mastersofterp.in` would ride to every other tenant. The
 //! jar therefore pins to exactly one host (the ERP host in
-//! production, `mitaoe.mastersofterp.in` — the same rule the Android
-//! custody layer enforces, PHASE-F §2.3):
+//! production, `mitaoe.mastersofterp.in` — the same serving pin the
+//! Android custody layer enforces, PHASE-F §2.3; that jar still
+//! rejects a parent `Domain` outright where this one accepts and
+//! pins it, see below):
 //!
 //! - Only cookies set by the pinned host are stored. A `Domain`
 //!   attribute is accepted only when it names the pinned host
-//!   itself; parent-domain, sibling-tenant and foreign domains are
-//!   rejected, and accepted cookies are stored host-only.
+//!   itself or its immediate parent domain
+//!   (`mastersofterp.in` for `mitaoe.mastersofterp.in`, with or
+//!   without the legacy leading dot): ASP.NET apps commonly scope
+//!   a post-login cookie to the parent domain, and dropping it
+//!   silently would lose the session. Either way the cookie is
+//!   stored host-only and served back only to the pinned host —
+//!   never to the parent or a sibling tenant — so accepting the
+//!   parent domain cannot leak it across tenants. Sibling-tenant,
+//!   child, grandparent/public-suffix and foreign domains are
+//!   rejected.
 //! - Cookies are served back only to the pinned host, only on a
 //!   matching path, and `Secure` cookies only over https.
 //! - Session cookies (no server expiry) are bounded to
@@ -174,12 +184,17 @@ impl CookieJar {
                 None => (attr, None),
             };
             if key.eq_ignore_ascii_case("domain") {
-                // The pin: only the pinned host itself may be named.
-                // Parent (mastersofterp.in), sibling tenant or any
-                // other domain rejects the whole cookie.
+                // The pin: only the pinned host itself or its
+                // immediate parent may be named (module docs).
+                // The cookie is stored host-only either way, so a
+                // parent-scoped cookie is never served to the
+                // parent or a sibling tenant. Sibling, child,
+                // grandparent or any other domain rejects the
+                // whole cookie.
                 domain_named = true;
-                let domain = val.unwrap_or_default().trim_start_matches('.');
-                if !domain.eq_ignore_ascii_case(&self.host) {
+                let domain = val.unwrap_or_default();
+                let domain = domain.strip_prefix('.').unwrap_or(domain);
+                if !domain_accepted(&self.host, domain) {
                     return;
                 }
             } else if key.eq_ignore_ascii_case("path") {
@@ -371,13 +386,55 @@ fn valid_cookie_name(name: &str) -> bool {
         })
 }
 
-/// Values must not carry `;` (a second cookie), controls, or be
-/// implausibly long. Other bytes the server set are echoed as-is.
+/// Whether a `Domain` attribute (leading dot already stripped)
+/// may name a cookie for the pinned `host`: the host itself, or
+/// its immediate parent domain. The parent must itself contain a
+/// dot, so a pinned `example.com` never accepts `Domain=com`
+/// (a public suffix) and `mitaoe.mastersofterp.in` never accepts
+/// `Domain=in`. Grandparents are rejected too — only the one
+/// parent ASP.NET-style scoping actually uses is let through,
+/// and the cookie is stored host-only regardless.
+fn domain_accepted(host: &str, domain: &str) -> bool {
+    if domain.eq_ignore_ascii_case(host) {
+        return true;
+    }
+    match host.split_once('.') {
+        Some((_, parent)) => parent.contains('.') && domain.eq_ignore_ascii_case(parent),
+        None => false,
+    }
+}
+
+/// Values must not carry `;` (a second cookie), controls,
+/// backslash, or be implausibly long. Commas and internal spaces
+/// are accepted and echoed as-is: the `Cookie` header separates
+/// pairs with `;`, so neither can smuggle or swallow another
+/// cookie, and ASP.NET values in the wild carry both. A value
+/// wrapped in a balanced pair of double quotes (the RFC 6265bis
+/// quoted form, e.g. `"hello world, again"`) is likewise stored
+/// and echoed verbatim. An unbalanced or inner double quote is
+/// rejected: echoed into the header it could make a
+/// quoted-string parser swallow the `;` separator and every
+/// cookie after it, so it is not safely round-trippable.
+/// Leading/trailing spaces on an unquoted value are rejected for
+/// the same reason (`store_one` trims them before this check, so
+/// only a hand-edited persisted blob can present one).
 fn valid_cookie_value(value: &str) -> bool {
-    value.len() <= MAX_HEADER_VALUE_BYTES
-        && !value
-            .bytes()
-            .any(|b| b.is_ascii_control() || matches!(b, b';' | b' ' | b'"' | b',' | b'\\' | 0x7f))
+    if value.len() > MAX_HEADER_VALUE_BYTES {
+        return false;
+    }
+    let inner = match value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
+        Some(inner) => inner,
+        None if value.contains('"') || value.starts_with(' ') || value.ends_with(' ') => {
+            return false;
+        }
+        None => value,
+    };
+    !inner
+        .bytes()
+        .any(|b| b.is_ascii_control() || matches!(b, b';' | b'"' | b'\\' | 0x7f))
 }
 
 /// RFC 6265 default-path: the request path's directory.
@@ -427,20 +484,15 @@ mod tests {
     }
 
     #[test]
-    fn parent_and_sibling_domains_are_rejected() {
+    fn parent_domain_cookies_are_stored_host_only() {
+        // The pinned host, its immediate parent (ASP.NET-style
+        // post-login scoping), each with or without the legacy
+        // leading dot and in any case, and no Domain at all are
+        // all stored — host-only.
         for raw in [
             "sid=abc; Domain=mastersofterp.in; Path=/",
-            "sid=abc; Domain=other.mastersofterp.in; Path=/",
-            "sid=abc; Domain=evil.example; Path=/",
             "sid=abc; Domain=.mastersofterp.in; Path=/",
-        ] {
-            let mut jar = jar_with(raw);
-            assert!(jar.is_empty(), "{raw}");
-            assert_eq!(jar.cookie_header("https", HOST, "/", NOW), None);
-        }
-        // The pinned host itself, with or without the leading dot,
-        // and no Domain at all, are stored host-only.
-        for raw in [
+            "sid=abc; Domain=.MASTERSOFTERP.IN; Path=/",
             "sid=abc; Domain=mitaoe.mastersofterp.in; Path=/",
             "sid=abc; Domain=.mitaoe.mastersofterp.in; Path=/",
             "sid=abc; Path=/",
@@ -451,15 +503,116 @@ mod tests {
                 Some("sid=abc"),
                 "{raw}"
             );
-            // Never served to a sibling tenant or the parent.
+            // Never served to a sibling tenant or the parent,
+            // even when the server scoped it to the parent.
             assert_eq!(
                 jar.cookie_header("https", "other.mastersofterp.in", "/", NOW),
-                None
+                None,
+                "{raw}"
             );
             assert_eq!(
                 jar.cookie_header("https", "mastersofterp.in", "/", NOW),
-                None
+                None,
+                "{raw}"
             );
+        }
+
+        // A parent-scoped deletion still deletes the host-only
+        // cookie (logout must work), and a parent-scoped cookie
+        // survives export/import without widening its audience.
+        let mut jar = jar_with("sid=abc; Domain=.mastersofterp.in; Path=/");
+        let persisted = jar.export(NOW);
+        let mut restored = CookieJar::import(HOST, persisted, NOW);
+        assert_eq!(
+            restored.cookie_header("https", HOST, "/", NOW).as_deref(),
+            Some("sid=abc")
+        );
+        assert_eq!(
+            restored.cookie_header("https", "other.mastersofterp.in", "/", NOW),
+            None
+        );
+        jar.store_from_response(
+            HOST,
+            "/",
+            &["sid=; Domain=mastersofterp.in; Path=/; Max-Age=0".to_string()],
+            NOW,
+        );
+        assert!(jar.is_empty(), "parent-scoped Max-Age=0 deletes");
+
+        // `__Host-` still forbids any Domain, parent included.
+        let jar = jar_with("__Host-sid=abc; Domain=mastersofterp.in; Path=/; Secure");
+        assert!(jar.is_empty(), "__Host- with a parent Domain is rejected");
+        let mut jar = jar_with("__Host-sid=abc; Path=/; Secure");
+        assert_eq!(
+            jar.cookie_header("https", HOST, "/", NOW).as_deref(),
+            Some("__Host-sid=abc")
+        );
+    }
+
+    #[test]
+    fn sibling_and_unrelated_domains_are_rejected() {
+        for raw in [
+            "sid=abc; Domain=other.mastersofterp.in; Path=/",
+            "sid=abc; Domain=.other.mastersofterp.in; Path=/",
+            "sid=abc; Domain=sub.mitaoe.mastersofterp.in; Path=/",
+            "sid=abc; Domain=in; Path=/",
+            "sid=abc; Domain=evil.example; Path=/",
+            "sid=abc; Domain=mastersofterp.in.evil.example; Path=/",
+            "sid=abc; Domain=notmastersofterp.in; Path=/",
+            "sid=abc; Domain=..mastersofterp.in; Path=/",
+            "sid=abc; Domain=; Path=/",
+        ] {
+            let mut jar = jar_with(raw);
+            assert!(jar.is_empty(), "{raw}");
+            assert_eq!(jar.cookie_header("https", HOST, "/", NOW), None);
+        }
+    }
+
+    #[test]
+    fn comma_space_and_quoted_values_round_trip() {
+        // Commas and internal spaces echo verbatim and cannot
+        // swallow the following cookie: `;` is the separator.
+        let mut jar = CookieJar::new(HOST);
+        jar.store_from_response(
+            HOST,
+            "/",
+            &[
+                "pref=hello world, again; Path=/".to_string(),
+                "sid=abc; Path=/".to_string(),
+            ],
+            NOW,
+        );
+        assert_eq!(
+            jar.cookie_header("https", HOST, "/", NOW).as_deref(),
+            Some("pref=hello world, again; sid=abc")
+        );
+
+        // Balanced quoted form, spaces/commas inside included.
+        let mut jar = jar_with("pref=\"hello world, again\"; Path=/");
+        assert_eq!(
+            jar.cookie_header("https", HOST, "/", NOW).as_deref(),
+            Some("pref=\"hello world, again\"")
+        );
+
+        // Such values also survive export/import re-validation.
+        let persisted = jar.export(NOW);
+        let mut restored = CookieJar::import(HOST, persisted, NOW);
+        assert_eq!(
+            restored.cookie_header("https", HOST, "/", NOW).as_deref(),
+            Some("pref=\"hello world, again\"")
+        );
+
+        // Unbalanced/inner quotes and backslashes are not safely
+        // round-trippable and are dropped.
+        for raw in [
+            "pref=\"hello; Path=/",
+            "pref=hello\"; Path=/",
+            "pref=he\"llo; Path=/",
+            "pref=\"he\"llo\"; Path=/",
+            "pref=he\\llo; Path=/",
+        ] {
+            let jar = jar_with(raw);
+            assert!(jar.is_empty(), "{raw}");
         }
     }
 

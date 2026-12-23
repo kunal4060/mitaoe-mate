@@ -7,9 +7,11 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Sitting lines (ExamsScreen.kt): the printed slot label is exact,
- * the per-row semester survives on real data (record semester is
- * null there), and blank/corrupt fields invent nothing.
+ * Sitting lines (ExamsScreen.kt / ExamCard.kt / DayHeader.kt): the
+ * printed slot label and date are exact, the per-row semester
+ * survives on real data (record semester is null there) as a fact
+ * tile, and blank/corrupt fields invent nothing — no venue, no
+ * seat, no weekday for a raw date.
  */
 class ExamsScreenTest {
     private fun exam(
@@ -32,20 +34,75 @@ class ExamsScreenTest {
     )
 
     @Test
-    fun realRowShowsCodePrintedSlotAndItsOwnSemester() {
+    fun supportingIsThePrintedCodeOnly() {
+        // Slot lives in the card time column, semester in its fact
+        // tiles; the supporting line repeats neither.
+        assertEquals("23CS301", examSupporting(exam()))
+    }
+
+    @Test
+    fun factTilesCarryPrintedRegistrationAndRowSemesterOnly() {
         // Real bridge shape: record semester null, Semester per row.
         assertEquals(
-            "23CS301 · 10:00 AM - 01:00 PM · III",
-            examSupporting(exam(), recordSemester = null),
+            listOf("Registration" to "Regular", "Semester" to "III"),
+            examFactValues(exam(), recordSemester = null),
+        )
+        // Row semester blank: the record's printed semester stands.
+        assertEquals(
+            listOf("Registration" to "Regular", "Semester" to "Semester 3"),
+            examFactValues(exam(semester = " "), recordSemester = " Semester 3 "),
+        )
+        // Nothing printed, no tiles — never a venue/seat invention.
+        assertEquals(
+            emptyList(),
+            examFactValues(
+                exam(semester = null).copy(registrationKind = " "),
+                recordSemester = null,
+            ),
         )
     }
 
     @Test
-    fun semesterMatchingTheRecordIsNotRepeated() {
+    fun printedSlotSplitsOnlyWhenItPrintsTwoTimes() {
         assertEquals(
-            "23CS301 · 10:00 AM - 01:00 PM",
-            examSupporting(exam(semester = "Semester 3"), recordSemester = " semester 3 "),
+            "10:00 AM" to "01:00 PM",
+            examTimeParts(exam()),
         )
+        assertEquals(
+            "10:00" to "13:00",
+            examTimeParts(exam(slotLabel = "10:00-13:00")),
+        )
+        // Named slot and range-plus-text stay one verbatim line.
+        assertEquals(
+            "Slot 2" to null,
+            examTimeParts(exam(slotLabel = "Slot 2", startMin = null, endMin = null)),
+        )
+        assertEquals(
+            "10:00 - 13:00 (Slot 2)" to null,
+            examTimeParts(exam(slotLabel = "10:00 - 13:00 (Slot 2)")),
+        )
+        // Blank label: derived minutes one line; corrupt: nothing.
+        assertEquals("10:00 - 13:00" to null, examTimeParts(exam(slotLabel = " ")))
+        assertNull(examTimeParts(exam(slotLabel = "", startMin = null, endMin = null)))
+    }
+
+    @Test
+    fun isoDateEarnsCalendarExactDayBlockParts() {
+        assertEquals(
+            ExamDayParts(weekday = "Tue", dayOfMonth = "5", title = "Tue 5 Jan"),
+            examDayParts("2027-01-05"),
+        )
+        // Leap day is a real date; its weekday is its own.
+        assertEquals("Thu", examDayParts("2024-02-29")?.weekday)
+    }
+
+    @Test
+    fun rawOrImpossibleDateGetsNoInventedWeekday() {
+        assertNull(examDayParts("05/01/2027"))
+        assertNull(examDayParts("5 Jan 2027"))
+        assertNull(examDayParts("2027-02-30"))
+        assertNull(examDayParts("2027-13-01"))
+        assertNull(examDayParts(""))
     }
 
     @Test
@@ -88,10 +145,7 @@ class ExamsScreenTest {
         assertEquals("Data Structures", examTitle(exam(courseName = " Data  Structures ")))
         assertEquals("23CS301", examTitle(exam(courseName = null)))
         assertEquals("Exam", examTitle(exam(courseName = " ", courseCode = " ")))
-        // Code already the title: supporting carries slot/semester only.
-        assertEquals(
-            "10:00 AM - 01:00 PM · III",
-            examSupporting(exam(courseName = null), recordSemester = null),
-        )
+        // Code already the title: no supporting line repeats it.
+        assertNull(examSupporting(exam(courseName = null)))
     }
 }

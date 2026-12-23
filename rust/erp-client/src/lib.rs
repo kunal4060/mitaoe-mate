@@ -23,10 +23,15 @@
 //!   outcome recorded by value exactly once, never-sent vs
 //!   sent-outcome-unknown distinguished. No silent re-login, no
 //!   credential replay, ever.
-//! - **Host-pinned cookie jar**: only `mitaoe.mastersofterp.in`
-//!   cookies are stored or served; parent-domain/sibling-tenant
-//!   cookies are rejected (MasterSoft is multi-tenant). The host
-//!   seals the exported jar at rest.
+//! - **Host-pinned cookie jar**: only cookies set by
+//!   `mitaoe.mastersofterp.in` are stored, and they are served back
+//!   only to that host. A `Domain` naming the host itself or its
+//!   immediate parent (`mastersofterp.in`, where ASP.NET commonly
+//!   scopes the post-login cookie) is accepted but stored host-only,
+//!   so it never rides to the parent or a sibling tenant;
+//!   sibling-tenant, child and foreign domains are rejected
+//!   (MasterSoft is multi-tenant). The host seals the exported jar
+//!   at rest.
 //! - **Menu-label navigation**: post-login hrefs are
 //!   session-encrypted, so pages resolve by visible label through
 //!   an in-memory [`MenuMap`] that is never persisted or logged.
@@ -162,7 +167,7 @@ pub use improvement_exam::{
     ImprovementSelection, ImprovementSubmitOutcome, ImprovementSummaryLine, PAYMENT_GUIDANCE,
     PaymentFlag, PaymentSignal, PreparedImprovementExam,
 };
-pub use login::{LoginForm, LoginOutcome};
+pub use login::{LoginForm, LoginOutcome, page_has_login_form};
 pub use menu::{MenuMap, discover_row_href};
 pub use od_apply::{
     MAX_OD_ATTACHMENT_BYTES, OD_ATTACHMENT_EXTENSIONS, OdApplyError, OdApplyForm, OdApplyOutcome,
@@ -176,7 +181,7 @@ pub use registration::{
 };
 #[cfg(feature = "reqwest")]
 pub use reqwest_transport::ReqwestTransport;
-pub use transport::{Transport, TransportError, TransportErrorKind};
+pub use transport::{HopTimeouts, Transport, TransportError, TransportErrorKind};
 pub use url::Origin;
 
 #[cfg(test)]

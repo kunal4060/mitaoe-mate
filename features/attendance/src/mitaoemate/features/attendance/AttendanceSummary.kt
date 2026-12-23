@@ -19,12 +19,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import mitaoemate.ui.AppTheme
+import mitaoemate.ui.RollingText
 import mitaoemate.ui.SectionCard
 import mitaoemate.ui.Space
 import mitaoemate.ui.connected
+import mitaoemate.ui.flashOnChange
 import mitaoemate.ui.nums
-import kotlin.math.roundToInt
 
 /**
  * Overall summary + per-course Absent/OD columns over the ERP
@@ -142,18 +144,23 @@ internal fun summaryMismatchNote(summary: AttendanceSummaryRecord): String? =
 @Composable
 internal fun OverallSummaryCard(summary: AttendanceSummaryRecord, modifier: Modifier = Modifier) {
     SectionCard(
-        modifier.fillMaxWidth().testTag("attendance.summary"),
+        modifier
+            .fillMaxWidth()
+            // Same change glow as the course cards when ERP's summary
+            // boxes move on a refresh.
+            .flashOnChange(summary, AppTheme.shapes.extraLargeIncreased, AppTheme.tones.accentTone.base)
+            .testTag("attendance.summary"),
         title = "Overall attendance",
         action = {
             // Percent at the cookie-badge size (titleLargeEmphasized,
             // 19sp W800 — DESIGN-AUDIT §4.1), one step over the card's
             // 18sp titleMediumEmphasized title, not headline scale.
-            Text(
+            // RollingText, as the badge figure rolls.
+            RollingText(
                 summary.percentLabel(),
                 style = MaterialTheme.typography.titleLargeEmphasized
                     .nums(fontSize = 19.sp, fontWeight = FontWeight.W800),
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
             )
         },
         shape = AppTheme.shapes.extraLargeIncreased,
@@ -242,13 +249,11 @@ internal fun StatCells(cells: List<SummaryCell>, modifier: Modifier = Modifier) 
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh, connected(i, cells.size, outer, inner))
                     .padding(horizontal = Space.sm, vertical = Space.sm),
             ) {
-                Text(
+                RollingText(
                     cell.value,
                     style = MaterialTheme.typography.titleLargeEmphasized
                         .nums(fontSize = 19.sp, fontWeight = FontWeight.W800),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     cell.label,

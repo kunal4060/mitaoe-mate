@@ -28,6 +28,7 @@ import mitaoemate.ui.StatusChip
 import mitaoemate.ui.Tone
 import mitaoemate.ui.clock
 import mitaoemate.ui.compactMinutes
+import mitaoemate.ui.flashOnChange
 import mitaoemate.ui.nums
 import mitaoemate.ui.system.isReducedMotion
 
@@ -65,8 +66,8 @@ fun ClassItem(
     // Reduced motion: the elapsed fill steps with the minute instead of
     // animating, as the node below already does for its ping and pop.
     val reducedMotion = isReducedMotion()
-    val throughFraction = if (live && minuteNow != null && slot.end > slot.start) {
-        ((minuteNow.toLong() - slot.start) / (slot.end.toLong() - slot.start)).toFloat().coerceIn(0f, 1f)
+    val throughFraction = if (live && minuteNow != null) {
+        elapsedFraction(slot.start, slot.end, minuteNow)
     } else 0f
     val through = if (live && minuteNow != null && slot.end > slot.start && !reducedMotion) {
         animateFloatAsState(
@@ -97,7 +98,11 @@ fun ClassItem(
         SegmentedListItem(
             onClick = onOpen,
             shapes = shapes,
-            modifier = Modifier.weight(1f).testTag(tag).then(
+            // Glow when the row's state rolls over (Next -> Now -> Done)
+            // or attendance posts, instead of the fill swapping silently.
+            modifier = Modifier.weight(1f)
+                .flashOnChange(listOf(state, posted, showPosted), shapes.shape, tones.accent)
+                .testTag(tag).then(
                 if (live) Modifier.drawBehind {
                     val outline = shapes.shape.createOutline(size, layoutDirection, this)
                     drawOutline(outline, liveFill)
@@ -266,3 +271,15 @@ private fun Countdown(state: ClassState, slot: ClassSlot, minuteNow: Int?, showP
         color = if (accent) scheme.primary else scheme.onSurfaceVariant,
     )
 }
+
+/**
+ * Elapsed share of a slot at [minuteNow], 0..1. Float division:
+ * the Long division this replaced truncated to 0 for the whole
+ * class, so the live fill (and DayBar's) never moved.
+ */
+internal fun elapsedFraction(start: Int, end: Int, minuteNow: Int): Float =
+    if (end > start) {
+        ((minuteNow.toLong() - start).toFloat() / (end.toLong() - start).toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }

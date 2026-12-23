@@ -35,6 +35,7 @@ import mitaoemate.ui.Space
 import mitaoemate.ui.StatusChip
 import mitaoemate.ui.Surface
 import mitaoemate.ui.ThemeBadge
+import mitaoemate.ui.UpdatedFooter
 import mitaoemate.ui.heroCookie
 import mitaoemate.ui.system.BadgeRole
 import mitaoemate.ui.system.SurfaceRole
@@ -84,6 +85,7 @@ internal fun AdmitCardScreen(data: AdmitCardRecord, isDemo: Boolean) {
                         "Your admit card from ERP will appear here once it is issued."
                     },
                 )
+                UpdatedFooter()
             }
         }
         return
@@ -103,7 +105,7 @@ internal fun AdmitCardScreen(data: AdmitCardRecord, isDemo: Boolean) {
         ) {
             item("admit-card.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm).testTag("admit-card.hero"),
+                    modifier = Modifier.fillMaxWidth().animateItem().padding(horizontal = Space.lg, vertical = Space.sm).testTag("admit-card.hero"),
                     padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = tones.accentTone.subtle,
                     role = SurfaceRole.Card,
@@ -113,20 +115,20 @@ internal fun AdmitCardScreen(data: AdmitCardRecord, isDemo: Boolean) {
                         horizontalArrangement = Arrangement.spacedBy(Space.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(54.dp)) {
-                            Icon(Lucide.IdCard, null, Modifier.size(24.dp), tint = tones.onAccent)
+                        ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(44.dp)) {
+                            Icon(Lucide.IdCard, null, Modifier.size(20.dp), tint = tones.onAccent)
                         }
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "Exam hall ticket",
-                                style = MaterialTheme.typography.titleLargeEmphasized,
+                                style = MaterialTheme.typography.titleMediumEmphasized,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 admitHeroSupporting(rows.size, data.downloadAvailable, isDemo),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = tones.accentTone.onSubtle,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -146,6 +148,7 @@ internal fun AdmitCardScreen(data: AdmitCardRecord, isDemo: Boolean) {
             item("admit-card.rows") {
                 ListGroup(
                     "Admit card",
+                    modifier = Modifier.animateItem(),
                     footer = if (isDemo) {
                         "Fictional demo rows — not printed in ERP."
                     } else {
@@ -176,6 +179,7 @@ internal fun AdmitCardScreen(data: AdmitCardRecord, isDemo: Boolean) {
             item("admit-card.actions") {
                 ListGroup(
                     null,
+                    modifier = Modifier.animateItem(),
                     footer = "Carry the ERP-issued admit card to the exam hall.",
                 ) {
                     GroupItem(
@@ -201,6 +205,7 @@ internal fun AdmitCardScreen(data: AdmitCardRecord, isDemo: Boolean) {
                     )
                 }
             }
+            item("updated") { UpdatedFooter(Modifier.animateItem()) }
         }
     }
 }

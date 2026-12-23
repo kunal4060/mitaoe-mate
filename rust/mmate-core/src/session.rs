@@ -13,7 +13,10 @@
 
 use std::sync::Arc;
 
-use erp_client::{ChallengeFetch, ClientError, LoginCredentials, SessionState as ErpSessionState};
+use erp_client::{
+    ChallengeFetch, ClientError, LoginCredentials, SessionState as ErpSessionState,
+    page_has_login_form,
+};
 use page_client::types::PersistedErpSession;
 use tracing::{info, warn};
 
@@ -470,7 +473,14 @@ impl Core {
         // still owns the live gate.
         self.shared
             .persist_erp_gate_attempt(erp.login_flow().gate(), now);
-        let submitted = erp.submit_login(&credentials, true, now).await;
+        // Live clock for the completion anchor: the abandon
+        // cooldown starts when the attempt ends (the login budget
+        // is 90 s), not when it began.
+        let shared = self.shared.clone();
+        let clock = move || u64::try_from(shared.unix_now()).unwrap_or(0);
+        let submitted = erp
+            .submit_login_with_clock(&credentials, true, now, &clock)
+            .await;
         self.shared.persist_erp_gate(erp.login_flow().gate());
         match submitted {
             Ok(()) => {
@@ -779,14 +789,16 @@ impl Core {
                 return None;
             }
             let html = String::from_utf8(response.body).ok()?;
-            // A login bounce is not the profile page: the login
-            // form's password field is the signal (a bare tab page
-            // may carry no menu anchors to count).
-            let lower = html.to_ascii_lowercase();
-            if lower.contains("type=\"password\"")
-                || lower.contains("type='password'")
-                || lower.contains("type=password")
-            {
+            // A login bounce is not the profile page: the
+            // captured login markers (`txt_password` / `btnLogin`
+            // / `txtcaptcha`, `erp_client::page_has_login_form` —
+            // the same check the client's expiry detection uses)
+            // are the signal, a bare tab page may carry no menu
+            // anchors to count. Deliberately not "any password
+            // input": a signed-in page's change-password modal
+            // carries those too, and vetoing on them dropped
+            // real profile pages as if the session had bounced.
+            if page_has_login_form(&html) {
                 return None;
             }
             return Some((html, url));

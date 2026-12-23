@@ -40,6 +40,7 @@ import mitaoemate.ui.Space
 import mitaoemate.ui.StatusChip
 import mitaoemate.ui.Surface
 import mitaoemate.ui.ThemeBadge
+import mitaoemate.ui.UpdatedFooter
 import mitaoemate.ui.heroCookie
 import mitaoemate.ui.neutralTone
 import mitaoemate.ui.nums
@@ -109,7 +110,7 @@ internal fun OdScreen(data: OdRecordsRecord, isDemo: Boolean) {
         ) {
             if (visible.isNotEmpty()) item("od.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm).testTag("od.hero"),
+                    modifier = Modifier.fillMaxWidth().animateItem().padding(horizontal = Space.lg, vertical = Space.sm).testTag("od.hero"),
                     padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = tones.accentTone.subtle,
                     role = SurfaceRole.Card,
@@ -119,8 +120,8 @@ internal fun OdScreen(data: OdRecordsRecord, isDemo: Boolean) {
                         horizontalArrangement = Arrangement.spacedBy(Space.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(54.dp)) {
-                            Icon(Lucide.CalendarCheck, null, Modifier.size(24.dp), tint = tones.onAccent)
+                        ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(44.dp)) {
+                            Icon(Lucide.CalendarCheck, null, Modifier.size(20.dp), tint = tones.onAccent)
                         }
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -128,7 +129,7 @@ internal fun OdScreen(data: OdRecordsRecord, isDemo: Boolean) {
                                     1 -> "1 OD record"
                                     else -> "${visible.size} OD records"
                                 },
-                                style = MaterialTheme.typography.titleLargeEmphasized.nums(),
+                                style = MaterialTheme.typography.titleMediumEmphasized.nums(),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
@@ -137,7 +138,7 @@ internal fun OdScreen(data: OdRecordsRecord, isDemo: Boolean) {
                                 } else {
                                     "As recorded in ERP · status exactly as printed"
                                 },
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = tones.accentTone.onSubtle,
                             )
                             latest?.let {
@@ -162,12 +163,12 @@ internal fun OdScreen(data: OdRecordsRecord, isDemo: Boolean) {
                     // only in case are distinct chips, never merged.
                     key = { it },
                     label = { it },
-                    modifier = Modifier.padding(horizontal = Space.lg, vertical = Space.sm),
+                    modifier = Modifier.animateItem().padding(horizontal = Space.lg, vertical = Space.sm),
                 )
             }
             if (shown.isEmpty()) {
                 item("od.empty") {
-                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(Modifier.fillMaxWidth().animateItem(), horizontalAlignment = Alignment.CenterHorizontally) {
                         EmptyView(
                             Lucide.CalendarCheck,
                             when {
@@ -187,7 +188,7 @@ internal fun OdScreen(data: OdRecordsRecord, isDemo: Boolean) {
                 }
             } else {
                 item("od.records") {
-                    ListGroup("Records") {
+                    ListGroup("Records", modifier = Modifier.animateItem()) {
                         shown.forEach { record ->
                             GroupItem(
                                 record.displayReason(),
@@ -212,6 +213,7 @@ internal fun OdScreen(data: OdRecordsRecord, isDemo: Boolean) {
             item("od.apply") {
                 ListGroup(
                     null,
+                    modifier = Modifier.animateItem(),
                     footer = if (isDemo) {
                         "Demo data — these records are fictional. " +
                             "OD days also show in the attendance date view."
@@ -231,6 +233,7 @@ internal fun OdScreen(data: OdRecordsRecord, isDemo: Boolean) {
                     )
                 }
             }
+            item("updated") { UpdatedFooter(Modifier.animateItem()) }
         }
     }
 }
@@ -255,7 +258,7 @@ internal fun OdDetailScreen(record: OdRecord, isDemo: Boolean) {
         ) {
             item("od.detail.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm),
+                    modifier = Modifier.fillMaxWidth().animateItem().padding(horizontal = Space.lg, vertical = Space.sm),
                     padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = tones.accentTone.subtle,
                     role = SurfaceRole.Card,
@@ -276,7 +279,7 @@ internal fun OdDetailScreen(record: OdRecord, isDemo: Boolean) {
                             )
                             Text(
                                 record.period,
-                                style = MaterialTheme.typography.bodySmall.nums(),
+                                style = MaterialTheme.typography.bodyMedium.nums(),
                                 color = tones.accentTone.onSubtle,
                             )
                         }
@@ -287,6 +290,7 @@ internal fun OdDetailScreen(record: OdRecord, isDemo: Boolean) {
             item("od.detail.fields") {
                 ListGroup(
                     "Details",
+                    modifier = Modifier.animateItem(),
                     footer = if (isDemo) {
                         "Fictional demo record — not printed in ERP."
                     } else {
@@ -323,6 +327,7 @@ internal fun OdDetailScreen(record: OdRecord, isDemo: Boolean) {
                     }
                 }
             }
+            item("updated") { UpdatedFooter(Modifier.animateItem()) }
         }
     }
 }

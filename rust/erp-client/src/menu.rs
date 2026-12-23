@@ -576,10 +576,21 @@ impl MenuMap {
     /// True when this page carries the signed-in menu: at least two
     /// known menu/tab labels among its anchors. One stray label
     /// (a footer link, a help page mentioning "ADMIT CARD") is not
-    /// a session. Heading and payment anchors never count (they are
-    /// dropped by [`discover_anchors`]).
+    /// a session. Heading and payment anchors never count.
+    ///
+    /// Classification only, wider than navigation: an anchor
+    /// whose href is a WebForms `javascript:__doPostBack(…)`
+    /// counts as a label signal (a postback menu is still a
+    /// signed-in menu), and decoration around the label —
+    /// nested span/icon text, icon-ligature tokens, badge
+    /// counts, bullets/arrows — is stripped before matching.
+    /// Neither makes the anchor navigable: [`MenuMap::discover`]
+    /// and [`discover_anchors`] still drop postback hrefs, so
+    /// no postback target is ever stored or resolved. Other
+    /// `javascript:` hrefs (`void(0)` toggles), bare `#`
+    /// fragments and off-pin hrefs do not count.
     pub fn page_looks_signed_in(html: &str, page_url: &str, origin: &Origin) -> bool {
-        let known: Vec<String> = MENU_SECTIONS
+        let known: HashSet<String> = MENU_SECTIONS
             .iter()
             .flat_map(|(_, _, items)| items.iter().map(|item| normalise_label(item)))
             .chain(
@@ -588,16 +599,173 @@ impl MenuMap {
                     .map(|tab| normalise_label(tab)),
             )
             .collect();
-        let anchors = discover_anchors(html, page_url, origin);
         // Distinct labels: the same known label twice (a repeated
         // footer/tab link) is one signal, not a session.
-        let hits: HashSet<String> = anchors
-            .iter()
-            .map(|a| normalise_label(&a.label))
+        let hits: HashSet<String> = classification_anchor_labels(html, page_url, origin)
+            .into_iter()
             .filter(|label| known.contains(label))
             .collect();
         hits.len() >= 2
     }
+}
+
+/// Cleaned labels of anchors that may signal a signed-in menu
+/// for classification: on-pin hrefs and WebForms
+/// `__doPostBack` hrefs, decoration stripped
+/// ([`clean_classification_label`]), payment and heading
+/// labels dropped. Hrefs are not returned — nothing here is
+/// navigable or stored.
+fn classification_anchor_labels(html: &str, page_url: &str, origin: &Origin) -> Vec<String> {
+    let mut events = scan(html);
+    close_nested_anchors(&mut events);
+    events.push(Event::EndTag {
+        name: "a".to_string(),
+    });
+    let mut labels = Vec::new();
+    let mut current: Option<String> = None; // label-so-far, eligible anchors only
+    // Elements whose text is icon decoration, not label text
+    // (`<span class="material-icons">schedule</span>`): a stack
+    // of open tag names inside such an element.
+    let mut ignored: Vec<String> = Vec::new();
+    for event in &events {
+        match event {
+            Event::StartTag { name, .. } if name == "a" && ignored.is_empty() => {
+                current = event.attr("href").and_then(|href| {
+                    (origin.resolve(page_url, href).is_some() || is_do_postback_href(href))
+                        .then(String::new)
+                });
+            }
+            Event::StartTag { name, .. } => {
+                if current.is_some() && (!ignored.is_empty() || has_icon_class(event)) {
+                    ignored.push(name.clone());
+                }
+            }
+            Event::EndTag { name } if ignored.last().is_some_and(|open| open == name) => {
+                ignored.pop();
+            }
+            Event::EndTag { name } if name == "a" => {
+                if let Some(raw_label) = current.take() {
+                    let label = clean_classification_label(&raw_label);
+                    if !label.is_empty()
+                        && !is_excluded_menu_label("", &label)
+                        && !is_menu_heading(&label)
+                    {
+                        labels.push(label);
+                    }
+                }
+            }
+            Event::Text(text) => {
+                if ignored.is_empty()
+                    && let Some(label) = current.as_mut()
+                {
+                    // Cap: a menu label is a few words; a
+                    // pathological anchor must not accumulate
+                    // the whole page.
+                    if label.len() < 1024 {
+                        label.extend(text.chars().take(1024));
+                        label.push(' ');
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    labels
+}
+
+/// True when an element's class marks it as an icon
+/// (Material Icons/Symbols ligature spans, Font Awesome
+/// `<i>`s, `*-icon`/`icon-*` classes): its text is a glyph
+/// name, never label text. A class that also says `label`
+/// is a label element, not an icon.
+fn has_icon_class(event: &Event) -> bool {
+    let Some(class) = event.attr("class") else {
+        return false;
+    };
+    let tokens: Vec<String> = class
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if tokens.iter().any(|token| token.contains("label")) {
+        return false;
+    }
+    tokens.iter().any(|token| {
+        token.starts_with("material-")
+            || token.starts_with("fa-")
+            || matches!(token.as_str(), "fa" | "fas" | "far" | "fab" | "icon")
+            || token.starts_with("icon-")
+            || token.ends_with("-icon")
+    })
+}
+
+/// True for `javascript:__doPostBack('<target>',…)` hrefs
+/// (either quote style, whitespace tolerated, non-empty
+/// target). Any other script href is not a postback menu
+/// item and never counts toward signed-in classification.
+fn is_do_postback_href(href: &str) -> bool {
+    let href = href.trim();
+    let Some(script) = href
+        .get(..11)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("javascript:"))
+        .and_then(|_| href.get(11..))
+    else {
+        return false;
+    };
+    let Some(args) = script
+        .trim()
+        .strip_prefix("__doPostBack")
+        .map(str::trim_start)
+        .and_then(|rest| rest.strip_prefix('('))
+        .map(str::trim_start)
+    else {
+        return false;
+    };
+    let Some(quote) = args.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+        return false;
+    };
+    let Some(rest) = args.get(quote.len_utf8()..) else {
+        return false;
+    };
+    // A non-empty quoted target, then the argument separator
+    // or the closing paren.
+    match rest.split_once(quote) {
+        Some((target, after)) => {
+            !target.is_empty()
+                && !target.contains('\\')
+                && matches!(after.trim_start().chars().next(), Some(',' | ')'))
+        }
+        None => false,
+    }
+}
+
+/// Normalised label with menu decoration stripped: icon
+/// elements' text is already excluded by the scan, so what
+/// remains is token decoration — bullets/arrows and other punctuation
+/// (trimmed from token edges, dropped when a token is all
+/// punctuation), icon-ligature tokens (`calendar_month`,
+/// `chevron_right`: underscore-bearing, which no known label
+/// token is), badge counts (`2`, `(2)`) and single-character
+/// glyphs at either end. Alphabetic words are never stripped:
+/// an icon word that is also a label word (`Assignment`)
+/// must not eat the label.
+fn clean_classification_label(raw: &str) -> String {
+    let mut tokens: Vec<&str> = raw
+        .split_whitespace()
+        .map(|token| token.trim_matches(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|token| !token.is_empty())
+        .collect();
+    let is_decoration = |token: &str| {
+        token.contains('_')
+            || token.chars().count() == 1
+            || token.chars().all(|c| c.is_ascii_digit())
+    };
+    while tokens.first().is_some_and(|token| is_decoration(token)) {
+        tokens.remove(0);
+    }
+    while tokens.last().is_some_and(|token| is_decoration(token)) {
+        tokens.pop();
+    }
+    normalise_label(&tokens.join(" "))
 }
 
 #[cfg(test)]
@@ -899,5 +1067,72 @@ mod tests {
             PAGE,
             &origin
         ));
+    }
+
+    #[test]
+    fn signed_in_detection_counts_postback_anchors_with_decoration() {
+        let origin = Origin::erp();
+        // A postback menu: known labels only in
+        // `__doPostBack` anchors, wrapped in nested span/icon
+        // markup with icon-ligature text, a badge count and
+        // arrow decoration. Classification counts them…
+        let postback_menu = r#"<html><body>
+            <a href="javascript:__doPostBack('ctl00$lnkTimeTable','')">
+              <i class="fa fa-calendar"></i>
+              <span class="material-icons">calendar_month</span>
+              <span>My Time Table</span><span>›</span>
+            </a>
+            <a href="javascript:__doPostBack(&quot;ctl00$lnkAdmitCard&quot;,&quot;&quot;)">
+              <span>• ADMIT CARD</span><span class="badge">(2)</span>
+            </a>
+            <a href="javascript:__doPostBack('ctl00$lnkPayment','')">
+              <span>Online Payment</span>
+            </a>
+            <a href="javascript:__doPostBack('ctl00$lnkSection','')">
+              <span>Student Related</span><span>chevron_right</span>
+            </a>
+            </body></html>"#;
+        assert!(MenuMap::page_looks_signed_in(postback_menu, PAGE, &origin));
+        // …but they are never navigable: discovery stores no
+        // postback anchor, payment/heading included, and
+        // resolving a postback-only label is drift.
+        let map = MenuMap::discover(postback_menu, PAGE, &origin);
+        assert!(map.is_empty(), "{:?}", map.labels());
+        assert_eq!(map.menu_item_label_count(), 0);
+        assert!(
+            map.resolve("Academic", "Student Related", "My Time Table")
+                .is_err()
+        );
+        assert!(discover_anchors(postback_menu, PAGE, &origin).is_empty());
+        // Decoration also strips on ordinary on-pin anchors.
+        assert!(MenuMap::page_looks_signed_in(
+            "<a href='/enc/a'><span class='material-icons'>schedule</span> \
+             <span>Assignment Marks</span></a>\
+             <a href='/enc/b'>» EXAM REGISTRATION 3</a>",
+            PAGE,
+            &origin
+        ));
+        // One distinct postback label, however decorated or
+        // repeated, is not a session; neither are payment /
+        // heading postbacks, `void(0)` toggles, bare fragments
+        // or off-pin hrefs carrying known labels.
+        for page in [
+            "<a href=\"javascript:__doPostBack('a','')\">calendar_month My Time Table</a>\
+             <a href=\"javascript:__doPostBack('b','')\">My Time Table ›</a>",
+            "<a href=\"javascript:__doPostBack('a','')\">Online Payment</a>\
+             <a href=\"javascript:__doPostBack('b','')\">Student Related chevron_right</a>",
+            "<a href=\"javascript:void(0)\">My Time Table</a>\
+             <a href=\"javascript:void(0)\">ADMIT CARD</a>",
+            "<a href=\"#\">My Time Table</a><a href=\"#menu\">ADMIT CARD</a>",
+            "<a href=\"https://evil.example/x\">My Time Table</a>\
+             <a href=\"https://evil.example/y\">ADMIT CARD</a>",
+            "<a href=\"javascript:__doPostBack('','')\">My Time Table</a>\
+             <a href=\"javascript:__doPostBack('b','')\">ADMIT CARD</a>",
+        ] {
+            assert!(
+                !MenuMap::page_looks_signed_in(page, PAGE, &origin),
+                "{page} must not look signed in"
+            );
+        }
     }
 }

@@ -332,7 +332,7 @@ fn unicode_values_survive_verbatim_without_panic() {
 #[test]
 fn parser_caps_fail_as_layout_errors_not_panics() {
     // Oversized body.
-    let huge = format!("{MARKER}{}", "x".repeat(4 * 1024 * 1024));
+    let huge = format!("{MARKER}{}", "x".repeat(16 * 1024 * 1024));
     assert_layout(parse_disciplinary(&huge, NOW));
 
     // More rows than the page budget allows.
@@ -627,7 +627,7 @@ fn real_truncated_body_is_drift_not_a_partial_grid() {
 #[test]
 fn real_caps_fail_as_layout_errors_not_panics() {
     // Oversized body without the mock marker.
-    let huge = format!("<table>{}</table>", "x".repeat(4 * 1024 * 1024));
+    let huge = format!("<table>{}</table>", "x".repeat(16 * 1024 * 1024));
     assert_layout(parse_disciplinary(&huge, NOW));
 
     // More data rows than the page budget allows.

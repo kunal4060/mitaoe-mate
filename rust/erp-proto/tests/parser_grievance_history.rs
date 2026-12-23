@@ -239,9 +239,9 @@ fn fetched_at_is_passed_through_verbatim() {
 
 #[test]
 fn oversized_body_is_layout_error_not_a_panic() {
-    // One byte past the shared 4 MiB parser cap.
+    // Past the shared 16 MiB parser cap (= transport page cap).
     let mut html = page(&row("Status=Pending"));
-    html.push_str(&"x".repeat(4 * 1024 * 1024));
+    html.push_str(&"x".repeat(16 * 1024 * 1024));
     assert_eq!(layout_page(&html), "grievance_history");
 }
 

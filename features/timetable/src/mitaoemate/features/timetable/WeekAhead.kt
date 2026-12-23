@@ -22,6 +22,7 @@ import mitaoemate.ui.dayOfMonth
 import mitaoemate.ui.formatDay
 import mitaoemate.ui.nums
 import mitaoemate.ui.system.BadgeRole
+import mitaoemate.ui.tappable
 import mitaoemate.ui.system.SurfaceRole
 
 // off marks a no-classes row: only those merge into a run. Exam rows also have no slots,
@@ -137,7 +138,9 @@ fun WeekAhead(from: Int, days: (Int) -> TimetableDay?, onOpen: (Int) -> (() -> U
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .then(if (open == null) Modifier else Modifier.clickable(onClickLabel = "Open ${formatDay(r.date, "EEEE")}", role = Role.Button, onClick = open))
+                            // Press scale + haptic like the cards; a null
+                            // open stays inert (tappable's null path).
+                            .tappable(open, "Open ${formatDay(r.date, "EEEE")}", Role.Button, haptic = true, pressedScale = 0.98f)
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use erp_proto::http::{MAX_RESPONSE_HEADERS, Method, Request, Response};
 
-use crate::transport::{Transport, TransportError, TransportErrorKind};
+use crate::transport::{HopTimeouts, Transport, TransportError, TransportErrorKind};
 
 /// One-hop reqwest transport. Clone shares the connection pool.
 #[derive(Clone)]
@@ -86,8 +86,13 @@ impl ReqwestTransport {
     }
 }
 
-impl Transport for ReqwestTransport {
-    async fn send(&self, request: Request, body_limit: usize) -> Result<Response, TransportError> {
+impl ReqwestTransport {
+    async fn send_inner(
+        &self,
+        request: Request,
+        body_limit: usize,
+        whole_timeout: Option<Duration>,
+    ) -> Result<Response, TransportError> {
         let method = match request.method {
             Method::Get => reqwest::Method::GET,
             Method::Post => reqwest::Method::POST,
@@ -112,6 +117,13 @@ impl Transport for ReqwestTransport {
             builder = builder.header(name, value);
         }
         builder = builder.body(request.body);
+        if let Some(whole) = whole_timeout {
+            // Per-request whole-hop budget (the login path).
+            // reqwest has no per-request connect timeout — the
+            // client-level one from `with_timeouts` still bounds
+            // connecting.
+            builder = builder.timeout(whole);
+        }
         let mut response = builder.send().await.map_err(classify_error)?;
 
         // Cap up front when the server declares a length, then
@@ -180,6 +192,22 @@ impl Transport for ReqwestTransport {
             set_cookies,
             body,
         })
+    }
+}
+
+impl Transport for ReqwestTransport {
+    async fn send(&self, request: Request, body_limit: usize) -> Result<Response, TransportError> {
+        self.send_inner(request, body_limit, None).await
+    }
+
+    async fn send_with_timeouts(
+        &self,
+        request: Request,
+        body_limit: usize,
+        timeouts: HopTimeouts,
+    ) -> Result<Response, TransportError> {
+        self.send_inner(request, body_limit, Some(timeouts.whole))
+            .await
     }
 }
 

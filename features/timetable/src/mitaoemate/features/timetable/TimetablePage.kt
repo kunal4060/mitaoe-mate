@@ -26,9 +26,8 @@ import mitaoemate.ui.PageScaffold
  * Shape note: the ERP timetable is slot + course code only — the
  * bridge record has no faculty/room fields to invent, and
  * [TimetableSlotRecord.courseName] stays null until the Course
- * Registered join fills it. The legacy screen's room/faculty/agenda
- * surfaces have no bridge source and are not carried over as
- * blank-but-present data.
+ * Registered join fills it. The agenda surfaces render with those
+ * fields blank/absent, never filled in.
  */
 @Composable
 fun TimetablePage() {
@@ -43,6 +42,9 @@ fun TimetablePage() {
         // legitimate ERP data, and the demo label rides along).
         isEmpty = { false },
         empty = {},
+        // Timetable-geometry skeleton, not the generic 16dp list:
+        // WeekStrip, DayHeading/DayBar and the 28dp-radius hero.
+        loading = { TimetableSkeleton() },
     ) { data ->
         TimetableScreen(data.toTimetableRecord(), demo = demoAccount)
     }

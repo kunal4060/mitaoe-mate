@@ -21,6 +21,8 @@ import com.composables.icons.lucide.X
 import mitaoemate.core.ClassStatus
 import mitaoemate.core.DayClass
 import mitaoemate.ui.AppTheme
+import mitaoemate.ui.RollingText
+import mitaoemate.ui.flashOnChange
 import mitaoemate.ui.nums
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -56,7 +58,11 @@ fun DaySummary(classes: List<DayClass>, labFats: Set<DayClass>, isToday: Boolean
     ).filter { it.first > 0 }
 
     Card(
-        Modifier.fillMaxWidth().testTag("timetable.summary"),
+        Modifier
+            .fillMaxWidth()
+            // Glow as posted marks land through the evening.
+            .flashOnChange(marks.map { it.second }, AppTheme.shapes.extraLargeIncreased, tones.accent)
+            .testTag("timetable.summary"),
         shape = AppTheme.shapes.extraLargeIncreased,
         colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainerLow),
     ) {
@@ -69,7 +75,7 @@ fun DaySummary(classes: List<DayClass>, labFats: Set<DayClass>, isToday: Boolean
                 )
                 Box(Modifier.size(78.dp).background(scheme.surfaceContainerHigh, MaterialShapes.Cookie9Sided.toShape()), Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("${classes.size}", style = MaterialTheme.typography.headlineLargeEmphasized.nums(fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 1.em))
+                        RollingText("${classes.size}", style = MaterialTheme.typography.headlineLargeEmphasized.nums(fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, lineHeight = 1.em))
                         Text(if (classes.size == 1) "class" else "classes", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
                     }
                 }

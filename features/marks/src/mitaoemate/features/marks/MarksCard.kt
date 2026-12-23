@@ -73,7 +73,14 @@ internal fun MarksCard(
     val chevron by animateFloatAsState(if (expanded) 180f else 0f, motion.defaultSpatialSpec())
     SectionCard(
         modifier.fillMaxWidth()
-            .flashOnChange(total to percent, AppTheme.shapes.extraLargeIncreased, course.displayBand.tone().base)
+            // Glow on any figure the card prints moving — a component
+            // declaring (declaredCount) or the printed fallback landing
+            // changes the card even when total/percent happen to hold.
+            .flashOnChange(
+                listOf(total, percent, fallback, course.declaredCount, course.componentCount),
+                AppTheme.shapes.large,
+                course.displayBand.tone().base,
+            )
             .tappable(onToggle, name, Role.Button, pressedScale = 0.99f)
             .testTag("marks.course.${course.courseCode}")
             .semantics {
@@ -97,16 +104,16 @@ internal fun MarksCard(
                     },
                 ).joinToString(", ")
             },
-        // Vitap course-card radius (DESIGN-AUDIT 4.1): 28dp, not
-        // SectionCard's 16dp default.
-        shape = AppTheme.shapes.extraLargeIncreased,
+        // Vitap marks course-card radius: 16dp (large), matching
+        // SectionCard's default and the flash outline above.
+        shape = AppTheme.shapes.large,
     ) {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
                 Text(
                     name,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -153,7 +160,7 @@ internal fun MarksCard(
             Icon(
                 Lucide.ChevronDown,
                 null,
-                Modifier.size(20.dp).rotate(chevron),
+                Modifier.size(16.dp).rotate(chevron),
                 tint = scheme.onSurfaceVariant,
             )
         }
@@ -184,7 +191,7 @@ private fun Components(course: MarksCourseRecord, insights: Boolean) {
                 )
             }
             course.components.forEachIndexed { i, component ->
-                if (i > 0) HorizontalDivider(color = scheme.outlineVariant)
+                if (i > 0) HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.6f))
                 AssessmentRow(
                     component,
                     insights = insights,
@@ -216,13 +223,14 @@ private fun Components(course: MarksCourseRecord, insights: Boolean) {
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.titleSmall,
                 )
-                Text(
-                    listOfNotNull(
-                        total.marks(),
-                        course.displayPercent?.percentLabel(),
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.titleSmall.nums(),
-                )
+                // The total rolls as the headline figure does; the
+                // percent rides beside it as plain text.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RollingText(total.marks(), style = MaterialTheme.typography.titleSmall.nums())
+                    course.displayPercent?.let {
+                        Text(" · ${it.percentLabel()}", style = MaterialTheme.typography.titleSmall.nums())
+                    }
+                }
             }
         }
     }

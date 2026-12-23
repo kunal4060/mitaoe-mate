@@ -220,7 +220,7 @@ fn discovery_refuses_ambiguous_or_unsafe_forms_loudly() {
     // Login bounce.
     refuse(
         "<form method='post'><input name='u'>\
-         <input type='password' name='p'></form>",
+         <input type='password' name='txt_password'></form>",
         "login form was served",
     );
     // Payment-shaped form: never part of feedback.
@@ -441,7 +441,7 @@ async fn redirect_server_error_and_unreadable_answers_are_unknown_not_success() 
         (
             200,
             "<form method='post'><input name='u'>\
-             <input type='password' name='p'></form>",
+             <input type='password' name='txt_password'></form>",
         ),
     ] {
         let schema = schema(&form_html());

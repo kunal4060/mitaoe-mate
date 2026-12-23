@@ -196,7 +196,13 @@ read-only. Already built for Phase F, ahead of any login:
   machine; cookie jar lives in transport/host, sealed at rest. `Request`
   `Debug` shows scheme+host only (`http.rs:89-127`); form POSTs are
   non-retryable by default — "login attempts count" (`http.rs:57-69`).
-  Caps: page 4 MiB, download 16 MiB, **captcha image 512 KiB**
+  Caps: page 16 MiB (raised from 4 MiB 23 Dec — the post-login
+  dashboard exceeds 4 MiB and rejecting it discarded the session
+  cookies; 16 MiB matches the Android host buffer; the parser body
+  cap `parsers::mock_html::MAX_BODY_BYTES` is the same constant, so
+  a dashboard the transport accepts is not then refused by the
+  parser), download 16 MiB,
+  **captcha image 512 KiB**
   (`http.rs:129-144`), enforced while streaming.
 
 Update 22 Dec: an `erp-client` crate now exists (`rust/erp-client/`,
@@ -223,19 +229,31 @@ legacy; behaviour is not):
   (drop) (`:16-27`) — a transient Keystore failure must never delete the
   only copy of the session.
 - **Host pinning for the multi-tenant platform**: only cookies set by
-  `mitaoe.mastersofterp.in` are stored; `Domain=mastersofterp.in` (parent),
-  sibling-tenant or any other domain is rejected; accepted
-  `Domain=<erp-host>` stored host-only; cookies served back only to the
-  ERP host (`:47-60`, enforcement `:296-353`). This is the single most
-  important MasterSoft-specific custody rule: without it the MITAOE
-  session would ride to every other college on `*.mastersofterp.in`.
+  `mitaoe.mastersofterp.in` are stored and cookies are served back only
+  to the ERP host; sibling-tenant, child and foreign domains are
+  rejected in every jar. The parent domain is where the layers
+  currently differ: this Android jar rejects `Domain=mastersofterp.in`
+  outright (accepted `Domain=<erp-host>` stored host-only;
+  `:47-60`, enforcement `:296-353`), while the Rust jar
+  (`rust/erp-client/src/cookies.rs`,
+  `parent_domain_cookies_are_stored_host_only`) accepts a `Domain`
+  naming the host or its immediate parent and stores it host-only —
+  ASP.NET commonly scopes the post-login cookie to the parent, and
+  dropping it loses the session, while host-only storage means it
+  still never rides to the parent or a sibling tenant. Aligning the
+  Android jar to accept-and-pin (instead of reject) is still open;
+  until then a parent-scoped session cookie survives only on the
+  Rust path. This is the single most important MasterSoft-specific
+  custody rule: without the pin the MITAOE session would ride to
+  every other college on `*.mastersofterp.in`.
 - Session cookies (no server expiry) bounded to `SESSION_TTL_MS` = 7 days
   from set (`:74-75`) so nothing persists indefinitely. [I] Phase F
   revisits this bound against measured lifetime/Remember-Me (§1 [O] 3–4);
   7 days is a custody cap, not a freshness promise.
 - WebView mirror is lazy (Chromium not loaded for Rust hops) and keeps the
   same pin in both directions; parent-domain cookies Chromium holds are
-  probed, never absorbed, and Chromium's store is emptied/reseeded
+  probed, never absorbed into the Android jar (the divergence above),
+  and Chromium's store is emptied/reseeded
   host-only (`:35-38`, `:54-60`, `syncToWebView` `:909`,
   `syncFromWebView` `:956`, `clear` `:868`). Values never logged; entry
   `toString` redacted (`:105-107`).
@@ -593,9 +611,14 @@ steps):
    Keystore-unavailable ≠ wrong-key: keep sealed material and retry,
    never delete-or-downgrade (`ErpCookies.kt:16-27`;
    `store/account.rs:222-268` shape).
-3. **Host pinning.** Cookies only from/to `mitaoe.mastersofterp.in`;
-   parent-domain/sibling-tenant cookies rejected in jar and WebView
-   mirror (§2.3). All ERP requests https-only, system CAs, cleartext
+3. **Host pinning.** Cookies only from/to `mitaoe.mastersofterp.in`:
+   a `Domain` naming the host or its immediate parent
+   (`mastersofterp.in`) is stored host-only and served only to the
+   ERP host, never to the parent or a sibling tenant;
+   sibling-tenant/child/foreign domains are rejected. (The Android
+   scaffold jar and WebView mirror still reject the parent outright
+   — §2.3 divergence, alignment open.) All ERP requests https-only,
+   system CAs, cleartext
    refused (`app/res/xml/network_security_config.xml`); no bundled CA
    without explicit sourced addition. Redirects never followed silently;
    a redirect off-host is drift, not a hop to follow.
@@ -739,7 +762,9 @@ placeholder hrefs.
    `cache_guard` keeps good data). Concurrent-session warning path if
    Phase E finds invalidation.
 4. **Cookie custody (exists, extend)**: `ErpCookiesTest` 20 tests —
-   host pinning, parent/sibling rejection, sealing/no-plaintext,
+   host pinning, parent-domain handling (accepted host-only in the
+   Rust jar, still rejected in the Android scaffold — §2.3),
+   sibling rejection, sealing/no-plaintext,
    unavailable-vs-wrong-key, WebView mirror pin, clear incl. marker.
    Add: jar retention/drop per F-D4 outcome; expiry TTL bound.
 5. **Demo separation**: boot with mixed demo+real state fails closed;

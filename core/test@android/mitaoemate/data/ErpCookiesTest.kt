@@ -71,25 +71,26 @@ class ErpCookiesTest {
     }
 
     @Test
-    fun rejectsParentSiblingAndOtherDomainAttributes() {
+    fun parentDomainCookiesAreStoredHostOnlyAndOtherDomainsRejected() {
         val jar = ErpCookies.Jar(nowMs = { 1_000_000L }, sealer = FakeSealer())
         val erp = "https://mitaoe.mastersofterp.in/"
 
         // The ERP is one tenant of a shared platform: a Domain attribute naming
-        // the parent platform domain (not a public suffix, so RFC 6265 matching
-        // alone would accept it), a sibling tenant college, a subdomain, a
-        // public suffix, or any other host is refused, in any case/dot form,
-        // and nothing is accepted for mirroring to WebView either.
+        // a sibling tenant college, a subdomain, a grandparent/public suffix, a
+        // lookalike, or any other host is refused, in any case/dot form, and
+        // nothing is accepted for mirroring to WebView either. (The immediate
+        // parent is the one exception, accepted host-only below, as in the
+        // Rust jar: ASP.NET-style post-login scoping must not lose the session.)
         val rejected = jar.setCookies(
             erp,
             listOf(
-                "a=1; Path=/; Domain=mastersofterp.in",
-                "b=1; Path=/; Domain=.mastersofterp.in",
-                "c=1; Path=/; Domain=.MASTERSOFTERP.IN.",
                 "d=1; Path=/; Domain=other.mastersofterp.in",
-                "e=1; Path=/; Domain=sub.mitaoe.mastersofterp.in",
-                "f=1; Path=/; Domain=in",
-                "g=1; Path=/; Domain=example.com",
+                "e=1; Path=/; Domain=.other.mastersofterp.in",
+                "f=1; Path=/; Domain=sub.mitaoe.mastersofterp.in",
+                "g=1; Path=/; Domain=in",
+                "h=1; Path=/; Domain=example.com",
+                "i=1; Path=/; Domain=notmastersofterp.in",
+                "j=1; Path=/; Domain=mastersofterp.in.evil.example",
             ),
         )
         assertTrue(rejected.isEmpty())
@@ -99,39 +100,93 @@ class ErpCookiesTest {
         assertNull(jar.cookie("https://mastersofterp.in/"))
 
         // Only ERP itself may set cookies: a sibling tenant (or any other host)
-        // cannot plant one, host-only or claiming ERP's domain.
-        assertTrue(jar.setCookies("https://other.mastersofterp.in/", listOf("h=1; Path=/")).isEmpty())
+        // cannot plant one, host-only or claiming ERP's or the parent domain.
+        assertTrue(jar.setCookies("https://other.mastersofterp.in/", listOf("k=1; Path=/")).isEmpty())
         assertTrue(
             jar.setCookies(
                 "https://other.mastersofterp.in/",
-                listOf("i=1; Path=/; Domain=mitaoe.mastersofterp.in"),
+                listOf("l=1; Path=/; Domain=mitaoe.mastersofterp.in"),
             ).isEmpty(),
         )
-        assertTrue(jar.setCookies("https://example.com/", listOf("j=1; Path=/")).isEmpty())
+        assertTrue(
+            jar.setCookies(
+                "https://other.mastersofterp.in/",
+                listOf("m=1; Path=/; Domain=mastersofterp.in"),
+            ).isEmpty(),
+        )
+        assertTrue(jar.setCookies("https://example.com/", listOf("n=1; Path=/")).isEmpty())
         assertEquals(0, jar.snapshot().size)
 
-        // Host-only cookies for ERP, and Domain naming ERP's exact host (stored
-        // host-only), still work — and are served to ERP alone, never to a
-        // sibling tenant, the parent, or a subdomain. The accepted headers
-        // handed to WebView carry no Domain attribute at all.
+        // Host-only cookies for ERP, Domain naming ERP's exact host, and Domain
+        // naming its immediate parent (plain, legacy leading dot, any case) are
+        // all accepted — stored host-only, so served to ERP alone, never to a
+        // sibling tenant, the parent, or a subdomain, even when the server
+        // scoped them to the parent. The accepted headers handed to WebView
+        // (and the seed headers from the snapshot) carry no Domain at all, so
+        // Chromium cannot honour the parent scope either.
         val accepted = jar.setCookies(
             erp,
             listOf(
                 "host=1; Path=/; Secure; HttpOnly",
                 "exact=1; Path=/; Domain=.MITAOE.MASTERSOFTERP.IN.",
+                "parent=1; Path=/; Domain=mastersofterp.in",
+                "dotparent=1; Path=/; Domain=.mastersofterp.in",
+                "caseparent=1; Path=/; Domain=.MASTERSOFTERP.IN.",
             ),
         )
-        assertEquals(2, accepted.size)
+        assertEquals(5, accepted.size)
         assertTrue(accepted.none { it.contains("Domain=", ignoreCase = true) })
-        assertEquals("host=1; exact=1", jar.cookie(erp))
+        assertEquals("host=1; exact=1; parent=1; dotparent=1; caseparent=1", jar.cookie(erp))
         assertTrue(jar.snapshot().all { it.domain == "mitaoe.mastersofterp.in" && it.hostOnly })
+        assertTrue(
+            jar.snapshot().map { it.toSetCookieHeader() }
+                .none { it.contains("Domain=", ignoreCase = true) },
+        )
         assertNull(jar.cookie("https://other.mastersofterp.in/"))
         assertNull(jar.cookie("https://mastersofterp.in/"))
         assertNull(jar.cookie("https://sub.mitaoe.mastersofterp.in/"))
 
         // A WebView read-back from a sibling tenant never enters the jar.
         assertFalse(jar.mergeCookieHeader("https://other.mastersofterp.in/", "host=evil; planted=1"))
-        assertEquals("host=1; exact=1", jar.cookie(erp))
+        assertEquals("host=1; exact=1; parent=1; dotparent=1; caseparent=1", jar.cookie(erp))
+    }
+
+    @Test
+    fun parentScopedCookiePersistsHostOnlyAndParentScopedDeletionDeletes() {
+        val dir = Files.createTempDirectory("erp-cookies-test").toFile()
+        try {
+            val erp = "https://mitaoe.mastersofterp.in/"
+            val jar = ErpCookies.Jar(nowMs = { 1_000_000L }, sealer = FakeSealer())
+            jar.init(dir)
+            jar.setCookies(erp, listOf("sid=abc; Path=/; Domain=.mastersofterp.in; Secure; HttpOnly"))
+            jar.flush()
+
+            // Persisted already narrowed to ERP host-only, so a reload serves it
+            // to ERP alone — never widened back to the parent or a sibling.
+            val reloaded = ErpCookies.Jar(nowMs = { 1_000_000L }, sealer = FakeSealer())
+            reloaded.init(dir)
+            assertEquals("sid=abc", reloaded.cookie(erp))
+            assertNull(reloaded.cookie("https://other.mastersofterp.in/"))
+            assertNull(reloaded.cookie("https://mastersofterp.in/"))
+            assertTrue(
+                reloaded.snapshot().single()
+                    .let { it.domain == "mitaoe.mastersofterp.in" && it.hostOnly },
+            )
+
+            // A parent-scoped deletion still deletes the host-only cookie
+            // (logout must work), and the accepted deletion header mirrored to
+            // WebView carries no Domain attribute.
+            val deleted = reloaded.setCookies(
+                erp,
+                listOf("sid=; Path=/; Domain=mastersofterp.in; Max-Age=0"),
+            )
+            assertEquals(1, deleted.size)
+            assertTrue(deleted.none { it.contains("Domain=", ignoreCase = true) })
+            assertNull(reloaded.cookie(erp))
+            assertEquals(0, reloaded.snapshot().size)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test
@@ -249,9 +304,11 @@ class ErpCookiesTest {
         val dir = Files.createTempDirectory("erp-cookies-test").toFile()
         try {
             // A jar file as written before the host pin existed: a parent-domain
-            // cookie for the whole platform, a sibling tenant's cookie, a
-            // host-only cookie for another host, and one legitimate ERP cookie
-            // (a domain cookie, narrowed to host-only on load).
+            // cookie for the whole platform (still dropped on load — its setter
+            // is unknown, unlike a parent Domain on an ERP response, which is
+            // accepted host-only), a sibling tenant's cookie, a host-only
+            // cookie for another host, and one legitimate ERP cookie (a domain
+            // cookie, narrowed to host-only on load).
             fun line(domain: String, name: String, hostOnly: String): String {
                 val enc = Base64.getEncoder()
                 fun b64(s: String) = enc.encodeToString(s.toByteArray(Charsets.UTF_8))
@@ -683,6 +740,10 @@ class ErpCookiesTest {
                 "__Host-session=ok; Path=/; Secure",
                 "__Host-badpath=1; Path=/erp; Secure",
                 "__Host-baddomain=1; Path=/; Secure; Domain=mitaoe.mastersofterp.in",
+                // The parent Domain other cookies may now name is still a
+                // Domain: __Host- rejects it too.
+                "__Host-parentdomain=1; Path=/; Secure; Domain=mastersofterp.in",
+                "__Host-dotparent=1; Path=/; Secure; Domain=.mastersofterp.in",
                 "__host-insecure=1; Path=/",
                 "__Secure-token=ok; Path=/; Secure",
                 "__Secure-plain=1; Path=/",
@@ -690,6 +751,14 @@ class ErpCookiesTest {
         )
         assertEquals("__Host-session=ok; __Secure-token=ok", jar.cookie(https))
         jar.setCookies(http, listOf("__Host-session=; Path=/; Max-Age=0", "__Host-planted=1; Path=/"))
+        assertEquals("__Host-session=ok; __Secure-token=ok", jar.cookie(https))
+        // A parent-scoped deletion is likewise refused for a __Host- cookie:
+        // accepting the parent Domain for other cookies must not let it
+        // delete one whose guarantee is no Domain at all.
+        jar.setCookies(
+            https,
+            listOf("__Host-session=; Path=/; Secure; Domain=mastersofterp.in; Max-Age=0"),
+        )
         assertEquals("__Host-session=ok; __Secure-token=ok", jar.cookie(https))
         assertNull(jar.cookie(http))
         // A WebView read-back over HTTP cannot plant a prefix cookie either;

@@ -162,9 +162,15 @@ impl fmt::Debug for Request {
     }
 }
 
-/// Largest ERP page body a transport may buffer. Matches the parser
-/// cap in `parsers::mock_html`; real pages are far smaller.
-pub const MAX_RESPONSE_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// Largest ERP page body a transport may buffer. Matches the Android
+/// host's in-memory buffer (`MAX_IN_MEMORY_BODY_BYTES` in
+/// `AndroidHttp.kt`): the post-login dashboard can exceed the old
+/// 4 MiB cap, and rejecting it discarded the session cookies with
+/// the body, surfacing as a login outcome-unknown after a long wait.
+/// The parser cap (`parsers::mock_html::MAX_BODY_BYTES`) is this
+/// same constant: a smaller parse bound would reject, after login,
+/// the dashboard this cap was raised to accept.
+pub const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Largest host download (admit-card / registration-slip PDF, notice
 /// attachment) a transport may buffer in memory. Larger files must
 /// stream to disk under the same abort-past-the-cap rule, not into a
@@ -324,13 +330,26 @@ mod tests {
         assert!(ok.within_caps(MAX_RESPONSE_BODY_BYTES));
         assert_eq!(ok.body_text().as_deref(), Some("<html></html>"));
 
+        // The page cap matches the Android host's 16 MiB in-memory
+        // buffer, so a dashboard between the old 4 MiB cap and this
+        // one is accepted whole instead of discarded with its
+        // session cookies.
+        assert_eq!(MAX_RESPONSE_BODY_BYTES, 16 * 1024 * 1024);
+        let mut at_cap = ok.clone();
+        at_cap.body = vec![b'x'; MAX_RESPONSE_BODY_BYTES];
+        assert!(at_cap.within_caps(MAX_RESPONSE_BODY_BYTES));
+        assert!(at_cap.body_text().is_some());
+
         let mut big_body = ok.clone();
         big_body.body = vec![b'x'; MAX_RESPONSE_BODY_BYTES + 1];
         assert!(!big_body.within_caps(MAX_RESPONSE_BODY_BYTES));
         assert_eq!(big_body.body_text(), None);
-        // The same body is still inside the download cap: the limit
-        // is per fetch kind, not one global number.
-        assert!(big_body.within_caps(MAX_DOWNLOAD_BODY_BYTES));
+        // The limit is per fetch kind, not one global number: a
+        // body over the page cap can still be inside a larger
+        // caller-supplied limit, and the download cap is its own
+        // bound.
+        assert!(big_body.within_caps(MAX_RESPONSE_BODY_BYTES + 1));
+        assert_eq!(MAX_DOWNLOAD_BODY_BYTES, 16 * 1024 * 1024);
 
         let mut many_headers = ok.clone();
         many_headers.headers = (0..=MAX_RESPONSE_HEADERS)

@@ -1,5 +1,6 @@
 package mitaoemate.features.timetable
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -11,6 +12,7 @@ import kotlin.math.roundToInt
 import mitaoemate.core.AttendanceCourse
 import mitaoemate.data.Settings
 import mitaoemate.ui.AppTheme
+import mitaoemate.ui.RollingText
 import mitaoemate.ui.Tone
 import mitaoemate.ui.nums
 
@@ -130,15 +132,21 @@ fun AttendancePill(record: AttendanceCourse, modifier: Modifier = Modifier, hint
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // Ring eases to a refreshed percent; the figure rolls with it.
+        val ring by animateFloatAsState(
+            progressFraction(record),
+            MaterialTheme.motionScheme.slowSpatialSpec(),
+            label = "pill.ring",
+        )
         CircularProgressIndicator(
-            progress = { progressFraction(record) },
+            progress = { ring },
             modifier = Modifier.size(14.dp),
             color = tone.base,
             trackColor = tone.subtle,
             strokeWidth = 2.5.dp,
             gapSize = 0.dp,
         )
-        Text(percent, style = MaterialTheme.typography.labelMediumEmphasized.nums(), color = tone.onSubtle, maxLines = 1, softWrap = false)
+        RollingText(percent, style = MaterialTheme.typography.labelMediumEmphasized.nums(), color = tone.onSubtle)
         if (skips) {
             Text(skipHint(record), style = MaterialTheme.typography.labelSmall.nums(), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
         }

@@ -179,10 +179,14 @@ fn route(request: &Recorded) -> Vec<u8> {
                 && request.body.contains("password=mock-password")
                 && request.body.contains("captcha=Ab3dE")
                 && request.body.contains("_token=mock-token")
-                && request
-                    .cookie
-                    .as_deref()
-                    .is_some_and(|c| c.contains("pre=mock-pre") && !c.contains("shared="));
+                && request.cookie.as_deref().is_some_and(|c| {
+                    // The jar here pins to the loopback host, so
+                    // Domain=mastersofterp.in is a foreign domain
+                    // (not the pinned host's parent) and must still
+                    // be rejected. Parent-domain acceptance for the
+                    // real ERP pin is covered in login_dance.rs.
+                    c.contains("pre=mock-pre") && !c.contains("shared=")
+                });
             if ok {
                 respond(
                     "302 Found",

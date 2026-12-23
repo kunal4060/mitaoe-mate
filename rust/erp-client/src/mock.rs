@@ -12,7 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use erp_proto::http::{Request, Response};
 
-use crate::transport::{Transport, TransportError, TransportErrorKind};
+use crate::transport::{Transport, TransportError};
 
 /// Poison-tolerant lock: a panicking test must not cascade into
 /// every later scripted step.
@@ -128,10 +128,15 @@ impl Transport for ScriptedTransport {
             ));
         };
         match step {
-            Step::Respond(response) if response.body.len() > body_limit => Err(
-                TransportError::new(TransportErrorKind::TooLarge, "response body over cap"),
-            ),
-            Step::Respond(response) => Ok(response),
+            // Over-cap bodies are handed on like the phone
+            // transport does (its host stack already buffered
+            // them): the client's hop stores Set-Cookie before
+            // its caps check rejects the body. Rejecting here
+            // would discard the session cookies with the body.
+            Step::Respond(response) => {
+                let _ = body_limit;
+                Ok(response)
+            }
             Step::Fail(error) => Err(error),
         }
     }

@@ -66,6 +66,9 @@ fun ClassSheet(
     labFat: Boolean,
     h24: Boolean,
     showAttendance: Boolean = true,
+    // ERP prints no theory/lab kind: callers on that record pass false
+    // so the eyebrow is the code alone, never an invented "Theory".
+    showKind: Boolean = true,
     onDismiss: () -> Unit,
     onOpenAttendance: (AttendanceCourse) -> Unit = {},
 ) {
@@ -103,7 +106,10 @@ fun ClassSheet(
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        listOf(if (labFat) "Lab FAT" else if (lab) "Lab" else "Theory", slot.code).filter { it.isNotBlank() }.joinToString(" · "),
+                        listOfNotNull(
+                            if (labFat) "Lab FAT" else if (!showKind) null else if (lab) "Lab" else "Theory",
+                            slot.code.takeIf { it.isNotBlank() },
+                        ).joinToString(" · "),
                         style = MaterialTheme.typography.labelLarge,
                         color = tone.onSubtle,
                     )

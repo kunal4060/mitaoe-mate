@@ -2735,7 +2735,7 @@ mod tests {
              <input name='a'><input type='submit'></form>",
             // Login form, not OD.
             "<form method='post'><input name='u'>\
-             <input type='password' name='p'><input type='submit'></form>",
+             <input type='password' name='txt_password'><input type='submit'></form>",
             // No submit control (JS-only submit is unknowable).
             "<form method='post'><input name='a'>\
              <button type='button'>Go</button></form>",
@@ -3021,7 +3021,7 @@ mod tests {
             classify_od_apply_response(
                 200,
                 "<form method='post'><input name='u'>\
-                 <input type='password' name='p'></form>"
+                 <input type='password' name='txt_password'></form>"
             ),
             OdApplyOutcome::Unknown(OdUnknownReason::SessionExpired)
         );

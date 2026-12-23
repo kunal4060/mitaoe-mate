@@ -39,7 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun WrappedCard() {
+fun WrappedCard(modifier: Modifier = Modifier) {
     val nav = LocalNav.current
     val cookie9 = MaterialShapes.Cookie9Sided.toShape()
     val sunny = MaterialShapes.Sunny.toShape()
@@ -81,7 +81,7 @@ fun WrappedCard() {
     val demoSuffix = if (demo) ", demo data, fictional" else ""
     val semesterName = wrappedSemesterName(r.semesterName)
     val open = { nav.push(Route.Screen(wrappedFeature.id)) }
-    val outer = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+    val outer = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
     if (r.semesterId in Settings.current.wrappedSeen) {
         Row(
             outer.heightIn(min = 60.dp).clip(CircleShape).background(tones.accentTone.subtle).heroCookie()

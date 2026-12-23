@@ -42,11 +42,7 @@ fun DayBar(slots: List<ClassSlot>, minuteNow: Int?, modifier: Modifier = Modifie
                 .coerceIn(0f, maxOf(0f, size.width - width))
             drawRoundRect(if (minuteNow == null) tone.base else tone.subtle, Offset(left, top), Size(width, h), r)
             if (minuteNow != null && minuteNow > slot.start) {
-                val done = if (slot.end > slot.start) {
-                    ((minuteNow.toLong() - slot.start) / (slot.end.toLong() - slot.start)).toFloat().coerceIn(0f, 1f)
-                } else {
-                    1f
-                }
+                val done = elapsedFraction(slot.start, slot.end, minuteNow)
                 if (rtl) {
                     clipRect(left = left + width * (1f - done)) { drawRoundRect(tone.base, Offset(left, top), Size(width, h), r) }
                 } else {

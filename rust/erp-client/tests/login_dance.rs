@@ -55,14 +55,15 @@ fn setup() -> (Arc<ScriptedTransport>, Client) {
     (transport, client)
 }
 
-/// Script: GET / -> 302 /login (cookies: one host-only accepted,
-/// one parent-domain rejected) -> login page -> captcha image.
+/// Script: GET / -> 302 /login (cookies: one host-only, one
+/// parent-domain accepted and pinned host-only) -> login page ->
+/// captcha image.
 fn script_challenge(transport: &ScriptedTransport) {
     transport.push_redirect(
         "/login",
         vec![
             "pre=mock-pre; Path=/; HttpOnly".to_string(),
-            "shared=evil; Domain=mastersofterp.in; Path=/".to_string(),
+            "shared=mock-shared; Domain=mastersofterp.in; Path=/".to_string(),
         ],
     );
     transport.push_html(LOGIN_PAGE);
@@ -131,8 +132,10 @@ async fn full_login_dance_one_permit_one_post() {
     assert_eq!(transport.remaining(), 0);
 
     // Exactly one POST, carrying the discovered fields + hidden
-    // token, the host-only pre-cookie, and NOT the parent-domain
-    // cookie. No request ever touched a payment URL.
+    // token, the host-only pre-cookie, and the parent-domain
+    // cookie pinned host-only (sent to the pinned host, never to
+    // the parent or a sibling tenant). No request ever touched a
+    // payment URL.
     let requests = transport.requests();
     let posts: Vec<_> = requests
         .iter()
@@ -158,8 +161,8 @@ async fn full_login_dance_one_permit_one_post() {
         .unwrap_or_default();
     assert!(cookie.contains("pre=mock-pre"), "{cookie}");
     assert!(
-        !cookie.contains("shared="),
-        "parent-domain cookie leaked: {cookie}"
+        cookie.contains("shared=mock-shared"),
+        "parent-domain cookie must ride to the pinned host: {cookie}"
     );
     assert!(
         requests.iter().all(|r| !r.url.contains("payment")),
@@ -332,6 +335,27 @@ async fn never_sent_is_free_sent_unknown_cools_down() {
 }
 
 #[tokio::test]
+async fn abandon_cooldown_anchors_at_completion_not_start() {
+    // A slow unknown-outcome attempt (80 s of the 90 s login
+    // budget) must not burn its cooldown while in flight: the
+    // cooldown runs from completion, read off the caller's
+    // clock.
+    let (transport, mut client) = setup();
+    script_challenge(&transport);
+    transport.push_error(TransportError::sent_unknown("timeout"));
+    fetch_challenge(&mut client).await;
+    let error = client
+        .submit_login_with_clock(&credentials("Ab3dE"), true, NOW, &|| NOW + 80)
+        .await
+        .expect_err("unknown outcome");
+    assert_eq!(error, ClientError::OutcomeUnknown);
+    assert_eq!(
+        client.login_flow().gate().cooldown_until_unix(),
+        NOW + 80 + 30
+    );
+}
+
+#[tokio::test]
 async fn off_host_post_login_redirect_is_never_followed() {
     let (transport, mut client) = setup();
     script_challenge(&transport);
@@ -387,6 +411,60 @@ async fn oversized_captcha_is_refused() {
     // (which would wrongly imply a login may have been sent).
     assert_eq!(error, ClientError::Erp(ErpError::NetworkError));
     assert_eq!(transport.count_method(Method::Post), 0);
+}
+
+#[tokio::test]
+async fn dashboard_over_old_4mib_cap_still_signs_in() {
+    // The real post-login dashboard can exceed the old 4 MiB
+    // transport cap; rejecting it discarded the session cookies
+    // and surfaced as outcome-unknown. The cap now matches the
+    // Android host's 16 MiB buffer.
+    let (transport, mut client) = setup();
+    script_challenge(&transport);
+    transport.push_redirect(
+        "/enc-session-1/home",
+        vec!["sid=mock-session; Path=/; Secure; HttpOnly".to_string()],
+    );
+    let big_dashboard = format!("{DASHBOARD_PAGE}<!--{}-->", "x".repeat(5 * 1024 * 1024));
+    assert!(big_dashboard.len() > 4 * 1024 * 1024);
+    transport.push_html(&big_dashboard);
+    fetch_challenge(&mut client).await;
+    client
+        .submit_login(&credentials("Ab3dE"), true, NOW)
+        .await
+        .expect("login succeeds on a >4 MiB dashboard");
+    assert_eq!(client.state(), SessionState::Active);
+}
+
+#[tokio::test]
+async fn over_cap_dashboard_keeps_its_session_cookies() {
+    // Even past the raised cap, the hop stores Set-Cookie before
+    // rejecting the body: the attempt is outcome-unknown, but
+    // the jar keeps the session the ERP issued.
+    let (transport, mut client) = setup();
+    script_challenge(&transport);
+    transport.push_redirect(
+        "/enc-session-1/home",
+        vec!["sid=mock-session; Path=/; Secure; HttpOnly".to_string()],
+    );
+    transport.push_response(
+        200,
+        Vec::new(),
+        vec!["dash=mock-dash; Path=/; Secure; HttpOnly".to_string()],
+        vec![b'x'; erp_proto::http::MAX_RESPONSE_BODY_BYTES + 1],
+    );
+    fetch_challenge(&mut client).await;
+    let error = client
+        .submit_login(&credentials("Ab3dE"), true, NOW)
+        .await
+        .expect_err("over-cap dashboard");
+    assert_eq!(error, ClientError::OutcomeUnknown);
+    let header = client
+        .jar_mut()
+        .cookie_header("https", "mitaoe.mastersofterp.in", "/", NOW)
+        .expect("session cookies survived the over-cap body");
+    assert!(header.contains("sid=mock-session"), "{header}");
+    assert!(header.contains("dash=mock-dash"), "{header}");
 }
 
 #[tokio::test]
@@ -591,7 +669,8 @@ async fn sign_out_keeps_gate_budget() {
 /// Sanitized real-structure login page (captured 23 Dec 2026):
 /// WebForms Form1 under an invented enc segment, inline
 /// data-URI captcha, Sign In postback anchor, forgot modal
-/// with its own captcha image and Reset/Cancel submits, RSA
+/// with its text fields, its own captcha image and
+/// Reset/Cancel submits, RSA
 /// globals with an invented modulus/nonce. No real values.
 const REAL_STRUCTURE_PAGE: &str = r#"<!DOCTYPE html><html><body>
 <form id="Form1" method="post" action="/enc-invented-123/default.aspx">
@@ -610,7 +689,10 @@ const REAL_STRUCTURE_PAGE: &str = r#"<!DOCTYPE html><html><body>
   <a id="btnLogin" href="javascript:__doPostBack('btnLogin','')"
      onclick="encryptData();">Sign In</a>
   <div id="forgotModal">
+    <input type="text" name="txtName" id="txtName" placeholder="Name">
+    <input type="text" name="txt_emailid" id="txt_emailid" placeholder="Email ID">
     <img src="CaptchaImage.axd?guid=invented" alt="">
+    <input type="text" name="txt_captcha" id="txt_captcha" placeholder="Enter Captcha">
     <input type="submit" name="btn_Reset" value="Reset">
     <input type="submit" name="btnCancel" value="Cancel">
   </div>
@@ -766,6 +848,28 @@ async fn real_structure_inline_captcha_refresh_and_rsa_post() {
     );
     assert_eq!(pair_value(&body, "txt_password").as_deref(), Some(""));
     assert_eq!(pair_value(&body, "txtcaptcha").as_deref(), Some("AB3D"));
+    // The forgot modal's text fields ride along empty, each
+    // exactly once and after the login captcha pair, exactly
+    // as a browser posts every successful control in the form.
+    // The modal captcha `txt_captcha` is empty — the answer
+    // went only to the login captcha `txtcaptcha` above.
+    let captcha_at = body.find("txtcaptcha=").expect("captcha pair");
+    for modal_field in ["txtName", "txt_emailid", "txt_captcha"] {
+        assert_eq!(
+            body.matches(&format!("{modal_field}=")).count(),
+            1,
+            "{modal_field} exactly once: {body}"
+        );
+        assert_eq!(
+            pair_value(&body, modal_field).as_deref(),
+            Some(""),
+            "{modal_field} posts empty: {body}"
+        );
+        assert!(
+            body.find(&format!("{modal_field}=")).expect("modal pair") > captcha_at,
+            "{modal_field} after the captcha pair: {body}"
+        );
+    }
     for carrier in ["hdnusername", "hdnpassword"] {
         let ciphertext = pair_value(&body, carrier).expect("ciphertext pair");
         assert_eq!(ciphertext.len(), 344, "{carrier} is base64 RSA-2048");

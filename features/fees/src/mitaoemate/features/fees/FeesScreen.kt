@@ -38,6 +38,7 @@ import mitaoemate.ui.StatusChip
 import mitaoemate.ui.Surface
 import mitaoemate.ui.ThemeBadge
 import mitaoemate.ui.TrailingValue
+import mitaoemate.ui.UpdatedFooter
 import mitaoemate.ui.heroCookie
 import mitaoemate.ui.nums
 import mitaoemate.ui.rememberNow
@@ -101,7 +102,7 @@ fun FeesScreen(data: FeesData = demoFees) {
         ) {
             if (data.rows.isNotEmpty()) item("fees.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm)
+                    modifier = Modifier.fillMaxWidth().animateItem().padding(horizontal = Space.lg, vertical = Space.sm)
                         .testTag("fees.hero"),
                     padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = when {
@@ -110,6 +111,9 @@ fun FeesScreen(data: FeesData = demoFees) {
                         else -> tones.accentTone.subtle
                     },
                     role = SurfaceRole.Card,
+                    // Hero radius (DESIGN-AUDIT §4.4): extraLarge 24dp,
+                    // not Surface's default large (16dp) card shape.
+                    shape = AppTheme.shapes.extraLarge,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().heroCookie(),
@@ -184,6 +188,7 @@ fun FeesScreen(data: FeesData = demoFees) {
             if (data.rows.isNotEmpty()) item("fees.summary") {
                 ListGroup(
                     "Summary",
+                    modifier = Modifier.animateItem(),
                     footer = if (data.isDemo) {
                         "Read-only demo figures, not from ERP. MITAOE Mate doesn't take payments — " +
                             "there's no pay button here or anywhere in the app."
@@ -229,7 +234,7 @@ fun FeesScreen(data: FeesData = demoFees) {
             }
             data.rowGroups.forEachIndexed { groupIndex, (label, rows) ->
                 item("fees.rows.$groupIndex") {
-                    ListGroup(label) {
+                    ListGroup(label, modifier = Modifier.animateItem()) {
                         rows.forEachIndexed { index, row ->
                             val receipt = row.receiptLabel()
                             GroupItem(
@@ -300,7 +305,7 @@ fun FeesScreen(data: FeesData = demoFees) {
             }
             // Instalments render only when the read page prints them (docs/SCREENS.md #18).
             if (data.instalments.isNotEmpty()) item("fees.instalments") {
-                ListGroup("Instalments") {
+                ListGroup("Instalments", modifier = Modifier.animateItem()) {
                     data.instalments.forEachIndexed { index, instalment ->
                         val label = instalment.label?.collapseWhitespace()?.takeIf { it.isNotEmpty() } ?: "Instalment"
                         val dueDate = instalment.dueDate?.collapseWhitespace()?.takeIf { it.isNotEmpty() }
@@ -376,6 +381,7 @@ fun FeesScreen(data: FeesData = demoFees) {
             if (nextDueDate != null) item("fees.reminders") {
                 ListGroup(
                     "Due-date reminders",
+                    modifier = Modifier.animateItem(),
                     footer = "Reminders aren't available yet — nothing is scheduled and no " +
                         "notification will arrive. When they land they'll use the due dates " +
                         "printed in ERP and never open a payment page.",
@@ -390,6 +396,9 @@ fun FeesScreen(data: FeesData = demoFees) {
                     )
                 }
             }
+            // PageScaffold supplies LocalUpdated on the real path; the demo
+            // bundle has none, so this stays invisible there (no fake age).
+            item("updated") { UpdatedFooter(Modifier.animateItem()) }
         }
     }
 }

@@ -1758,10 +1758,10 @@ mod tests {
         // ~0.53 MiB — each row is within the per-row cap and the row
         // count within MAX_ROWS, but the page total exceeds
         // MAX_TOTAL_FIELDS (100_000). Before the shared budget this
-        // materialised all 128k LabelValues; a full 4 MiB body
-        // reached ~984k. Must now fail safe with a layout error.
+        // materialised all 128k LabelValues; a full 16 MiB body
+        // reached ~3.9M. Must now fail safe with a layout error.
         let html = format!("<!-- MOCK FIXTURE -->{}", institute_row().repeat(500));
-        assert!(html.len() < 4 * 1024 * 1024);
+        assert!(html.len() < 16 * 1024 * 1024);
         assert!(parse_dashboard(&html, 0).is_err());
     }
 

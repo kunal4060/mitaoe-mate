@@ -9,6 +9,8 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.runtime.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
@@ -112,13 +114,35 @@ fun WeekStrip(dates: List<Int>, today: Int, selectedDay: Int, position: () -> Fl
             val number = lerp(baseNumber, scheme.onPrimary, covered)
             val label = lerp(if (isToday) scheme.primary else scheme.onSurfaceVariant, scheme.onPrimary, covered)
             val shape = RoundedCornerShape(corner)
+            // Press scale on the day cell, as tappable cards bounce;
+            // selectable owns the click/tab semantics, so the scale
+            // rides its interaction source instead of a second clickable.
+            val interaction = remember { MutableInteractionSource() }
+            var pressed by remember { mutableStateOf(false) }
+            LaunchedEffect(interaction) {
+                val active = mutableListOf<PressInteraction.Press>()
+                interaction.interactions.collect { item ->
+                    when (item) {
+                        is PressInteraction.Press -> active.add(item)
+                        is PressInteraction.Release -> active.remove(item.press)
+                        is PressInteraction.Cancel -> active.remove(item.press)
+                    }
+                    pressed = active.isNotEmpty()
+                }
+            }
+            val pressScale by animateFloatAsState(
+                if (pressed) 0.94f else 1f,
+                MaterialTheme.motionScheme.fastSpatialSpec(),
+                label = "day.press",
+            )
             Column(
                 Modifier
                     .weight(1f)
                     .padding(horizontal = 2.dp)
+                    .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
                     .clip(shape)
                     .then(if (isToday && !selected) Modifier.border(1.5.dp, scheme.primary, shape) else Modifier)
-                    .selectable(selected, role = Role.Tab, onClick = {
+                    .selectable(selected, interactionSource = interaction, indication = null, role = Role.Tab, onClick = {
                         if (day != selectedDay) haptics.tick()
                         onSelect(day)
                     })

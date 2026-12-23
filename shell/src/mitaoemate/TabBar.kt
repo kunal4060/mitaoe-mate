@@ -91,6 +91,11 @@ internal fun unresolvedProblem(entries: List<ActivityEntry>): Problem? {
     return null
 }
 
+/**
+ * Root header lead, Vitap-exact: the small TopAppBar (Page.kt) with
+ * the date at titleMedium — 18sp in Type.kt — not a MediumFlexible
+ * bar. Activity replaces the date while work runs.
+ */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun TabBarLead() {
@@ -193,6 +198,7 @@ fun AccountButton(feature: Feature?, onClick: () -> Unit) {
             Alignment.Center,
         ) {
             Box {
+                // Vitap root header: 32dp avatar inside the 48dp touch target.
                 Avatar(avatarInitial(LocalUser.current), 32.dp)
                 if (dot != null) {
                     Box(Modifier.align(Alignment.TopEnd).size(10.dp).border(2.dp, scheme.background, CircleShape).padding(2.dp).background(dot, CircleShape))

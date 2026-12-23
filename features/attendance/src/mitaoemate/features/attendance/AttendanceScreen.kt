@@ -1,6 +1,10 @@
 package mitaoemate.features.attendance
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,18 +19,35 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Matrix
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.graphics.shapes.Morph
 import com.composables.icons.lucide.ChevronRight
 import com.composables.icons.lucide.ClipboardList
 import com.composables.icons.lucide.Lucide
@@ -42,9 +63,13 @@ import mitaoemate.ui.StatusChip
 import mitaoemate.ui.ThemeBadge
 import mitaoemate.ui.UpdatedFooter
 import mitaoemate.ui.autoMirrored
+import mitaoemate.ui.flashOnChange
 import mitaoemate.ui.neutralTone
 import mitaoemate.ui.nums
 import mitaoemate.ui.system.BadgeRole
+import mitaoemate.ui.system.EXPRESSIVE_ID
+import mitaoemate.ui.system.isReducedMotion
+import mitaoemate.ui.tappable
 
 /**
  * The attendance screen on the clean bridge record: ERP's overall
@@ -100,13 +125,14 @@ internal fun AttendanceScreen(record: AttendanceRecord, demo: Boolean) {
             verticalArrangement = Arrangement.spacedBy(Space.md),
         ) {
             item("summary") {
-                OverallSummaryCard(bridge.summary)
+                OverallSummaryCard(bridge.summary, Modifier.animateItem(placementSpec = null))
             }
             if (record.courses.any { it.skippable == null && it.classesNeeded == null }) {
                 item("planner-unknown") {
                     Text(
                         "Skip/attend advice isn't shown: MITAOE's attendance threshold and OD counting rule aren't confirmed yet, so the app won't plan against a guessed target. The figures above are ERP's own.",
                         Modifier
+                            .animateItem(placementSpec = null)
                             .fillMaxWidth()
                             .padding(horizontal = Space.xs)
                             .testTag("attendance.planner_unknown"),
@@ -124,16 +150,16 @@ internal fun AttendanceScreen(record: AttendanceRecord, demo: Boolean) {
                     "$index-${course.courseCode}-${course.courseType}-${course.component.orEmpty()}"
                 },
             ) { _, course ->
-                CourseRow(course)
+                CourseRow(course, Modifier.animateItem(placementSpec = null))
             }
-            item("updated") { UpdatedFooter() }
+            item("updated") { UpdatedFooter(Modifier.animateItem(placementSpec = null)) }
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun CourseRow(course: AttendanceCourseRecord) {
+private fun CourseRow(course: AttendanceCourseRecord, modifier: Modifier = Modifier) {
     val openDetail = LocalOpenDetail.current
     // The detail item is the raw ERP course code, no prefix: it is
     // the ATTENDANCE_DETAIL watch key. A blank code has no history
@@ -144,14 +170,25 @@ private fun CourseRow(course: AttendanceCourseRecord) {
     // figure in its place.
     val percent = course.erpPercent?.toDouble()?.takeIf { it.isFinite() && it in 0.0..100.0 }
     SectionCard(
-        Modifier
+        modifier
             .fillMaxWidth()
+            // Vitap course card (§4.1): outline glow when the counts move,
+            // press scale 0.98 with haptic. SectionCard(onClick) is a raw
+            // clickable (ripple only), so the press rides tappable like
+            // MarksCard, at Vitap CourseCard's pressedScale 0.98.
+            .flashOnChange(
+                listOf(course.classesPresent, course.classesTotal, course.classesAbsent, course.classesOd, percent),
+                AppTheme.shapes.extraLargeIncreased,
+                AppTheme.tones.accentTone.base,
+            )
+            .tappable(
+                if (tappable) ({ openDetail.open(course.courseCode, course.courseName) }) else null,
+                course.courseName.ifBlank { course.courseCode },
+                Role.Button,
+                haptic = true,
+                pressedScale = 0.98f,
+            )
             .testTag("attendance.course.${course.courseCode}"),
-        onClick = if (tappable) {
-            { openDetail.open(course.courseCode, course.courseName) }
-        } else {
-            null
-        },
         shape = AppTheme.shapes.extraLargeIncreased,
     ) {
         Row(
@@ -223,12 +260,12 @@ private fun CourseRow(course: AttendanceCourseRecord) {
 private fun PercentBadge(courseCode: String, percent: Double?) {
     val tone = if (percent == null) neutralTone else AppTheme.tones.accentTone
     val label = erpPercentLabel(percent)
-    ThemeBadge(
-        role = BadgeRole.Status,
-        fill = tone.subtle,
-        modifier = Modifier.size(62.dp).testTag("attendance.course.$courseCode.badge"),
-        variant = if (percent == null) 3 else 0,
-    ) {
+    val motion = MaterialTheme.motionScheme
+    // Vitap badge motion (§4.1): fill/ink ease with slowEffects instead of
+    // snapping when a percent appears or clears.
+    val fill by animateColorAsState(tone.subtle, motion.slowEffectsSpec(), label = "badge.fill")
+    val ink by animateColorAsState(tone.onSubtle, motion.slowEffectsSpec(), label = "badge.ink")
+    val text: @Composable () -> Unit = {
         RollingText(
             label,
             style = MaterialTheme.typography.titleLargeEmphasized.nums(
@@ -240,8 +277,76 @@ private fun PercentBadge(courseCode: String, percent: Double?) {
                 fontWeight = FontWeight.W800,
                 letterSpacing = (-0.5).sp,
             ),
-            color = tone.onSubtle,
+            color = ink,
         )
+    }
+    val design = AppTheme.design
+    // Polygon morph is the Expressive silhouette's motion; themed packs
+    // draw their own badge (pixel, glass, …) and keep it. A near-zero
+    // corner scale asked for square badges, so it keeps ThemeBadge too.
+    if (design.surface.id != EXPRESSIVE_ID || design.config.cornerScale <= 0.05f) {
+        ThemeBadge(
+            role = BadgeRole.Status,
+            fill = fill,
+            modifier = Modifier.size(62.dp).testTag("attendance.course.$courseCode.badge"),
+            variant = if (percent == null) 3 else 0,
+        ) { text() }
+        return
+    }
+    // Morph Circle <-> Cookie9 on slowSpatial when the figure appears or
+    // clears; while it stays a cookie, a label change rotates the badge
+    // one lobe (40°) under the still text, as Vitap does.
+    val reduced = isReducedMotion()
+    val morphProgress by animateFloatAsState(
+        if (percent == null) 0f else 1f,
+        motion.slowSpatialSpec(),
+        label = "badge.morph",
+    )
+    var lobe by remember { mutableFloatStateOf(0f) }
+    var lastLabel by remember { mutableStateOf(label) }
+    LaunchedEffect(label, percent == null, reduced) {
+        if (label != lastLabel && percent != null && !reduced) lobe += 40f
+        lastLabel = label
+    }
+    val rotation by animateFloatAsState(lobe, motion.slowSpatialSpec(), label = "badge.lobe")
+    Box(
+        Modifier.size(62.dp).testTag("attendance.course.$courseCode.badge"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(62.dp)
+                .graphicsLayer { rotationZ = rotation }
+                .background(fill, BadgeMorphShape(morphProgress)),
+        )
+        text()
+    }
+}
+
+/** Circle (no figure) to Cookie9 (printed percent), the §4.1 badge pair. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private val badgeMorph by lazy { Morph(MaterialShapes.Circle, MaterialShapes.Cookie9Sided) }
+
+private class BadgeMorphShape(private val progress: Float) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        // The spatial spring overshoots 0..1; Morph is only defined inside
+        // it, so clamp instead of extrapolating the polygon.
+        val path = Path()
+        var first = true
+        badgeMorph.forEachCubic(progress.coerceIn(0f, 1f)) { cubic ->
+            if (first) {
+                path.moveTo(cubic.anchor0X, cubic.anchor0Y)
+                first = false
+            }
+            path.cubicTo(
+                cubic.control0X, cubic.control0Y,
+                cubic.control1X, cubic.control1Y,
+                cubic.anchor1X, cubic.anchor1Y,
+            )
+        }
+        if (!first) path.close()
+        path.transform(Matrix().apply { scale(size.width, size.height) })
+        return Outline.Generic(path)
     }
 }
 
@@ -292,10 +397,18 @@ private fun KindAndMetaRow(course: AttendanceCourseRecord) {
  * semantics of its own (an unprinted percent must not read
  * back as 0% progress).
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun AttendanceLine(percent: Double?) {
+    // The fill eases to a refreshed percent (slowSpatial, as MarksBar
+    // grows) instead of snapping while the badge digits roll.
+    val progress by animateFloatAsState(
+        percent?.let { (it / 100.0).toFloat() } ?: 0f,
+        MaterialTheme.motionScheme.slowSpatialSpec(),
+        label = "attendance.line",
+    )
     AppTheme.design.controls.ProgressTrack(
-        progress = percent?.let { (it / 100.0).toFloat() } ?: 0f,
+        progress = progress,
         color = AppTheme.tones.accentTone.base,
         modifier = Modifier
             .fillMaxWidth()
@@ -326,16 +439,25 @@ private fun CountsRow(course: AttendanceCourseRecord) {
     )
     FlowRow(
         Modifier.fillMaxWidth().padding(top = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(Space.sm),
+        horizontalArrangement = Arrangement.spacedBy(Space.xs),
         verticalArrangement = Arrangement.spacedBy(2.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            "${course.classesPresent}/${course.classesTotal} present",
-            style = MaterialTheme.typography.bodySmall.nums(),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
+        // Trailing separator on the first half, so the line reads
+        // "18/24 present · Absent 4 · OD –" and a wrap leaves the
+        // dot at the end of the first line, never leading the next.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RollingText(
+                "${course.classesPresent}",
+                style = MaterialTheme.typography.bodySmall.nums(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            RollingText(
+                "/${course.classesTotal} present ·",
+                style = MaterialTheme.typography.bodySmall.nums(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Text(
             absentOdCells(absentOd).joinToString(" · ") { "${it.label} ${it.value}" },
             Modifier

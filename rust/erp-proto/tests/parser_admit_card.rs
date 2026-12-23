@@ -386,7 +386,7 @@ fn row_order_and_duplicate_courses_are_preserved() {
 fn oversized_body_is_a_layout_error_not_a_panic() {
     // Hostile/broken body past the parser cap: loud drift, bounded
     // work, never a panic or a truncated "empty" card.
-    let html = format!("{MARKER}{}", "x".repeat(4 * 1024 * 1024));
+    let html = format!("{MARKER}{}", "x".repeat(16 * 1024 * 1024));
     assert_layout(parse_admit_card(&html, NOW));
 }
 

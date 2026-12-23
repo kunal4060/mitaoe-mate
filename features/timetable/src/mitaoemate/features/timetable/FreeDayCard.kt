@@ -1,13 +1,15 @@
 package mitaoemate.features.timetable
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
@@ -28,12 +30,11 @@ import com.composables.icons.lucide.SunMedium
 import mitaoemate.core.CalendarMark
 import mitaoemate.ui.AppTheme
 import mitaoemate.ui.StatusChip
-import mitaoemate.ui.Surface
 import mitaoemate.ui.ThemeBadge
+import mitaoemate.ui.flashOnChange
 import mitaoemate.ui.clock
 import mitaoemate.ui.nums
 import mitaoemate.ui.system.BadgeRole
-import mitaoemate.ui.system.SurfaceRole
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -73,14 +74,18 @@ fun FreeDayCard(
         null -> null
         else -> "No classes"
     }
-    Surface(
-        modifier = Modifier.fillMaxWidth().testTag("timetable.free"),
-        padding = PaddingValues(20.dp),
-        color = tone.subtle,
-        role = SurfaceRole.Card,
+    // Hero radius 28dp (extraLargeIncreased), as FocusCard/DaySummary:
+    // the generic Surface card shape is 16dp and broke the hero line.
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .flashOnChange(listOf(mark, title, countdown), AppTheme.shapes.extraLargeIncreased, tone.base)
+            .testTag("timetable.free"),
+        shape = AppTheme.shapes.extraLargeIncreased,
+        colors = CardDefaults.cardColors(containerColor = tone.subtle, contentColor = tone.onSubtle),
     ) {
         CompositionLocalProvider(LocalContentColor provides tone.onSubtle) {
-            Column {
+            Column(Modifier.padding(20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ThemeBadge(BadgeRole.Hero, tone.base, Modifier.size(72.dp), variant = 0) {
                         Icon(icon, null, Modifier.size(28.dp), tint = scheme.surface)

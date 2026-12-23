@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.composables.icons.lucide.ClipboardList
 import com.composables.icons.lucide.Lucide
 import mitaoemate.ui.AppTheme
@@ -27,7 +30,10 @@ import mitaoemate.ui.Space
 import mitaoemate.ui.StatusChip
 import mitaoemate.ui.Tone
 import mitaoemate.ui.UpdatedFooter
+import mitaoemate.ui.connected
+import mitaoemate.ui.flashOnChange
 import mitaoemate.ui.neutralTone
+import mitaoemate.ui.system.SurfaceRole
 
 /**
  * One course's class-by-class history on the bridge record:
@@ -41,6 +47,7 @@ import mitaoemate.ui.neutralTone
  * so this screen reports the classes ERP printed and stops
  * there, exactly like the course list above it.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun AttendanceDetailScreen(record: AttendanceDetailRecord, demo: Boolean) {
     Column(Modifier.fillMaxSize().testTag("screen.attendance.detail")) {
@@ -57,15 +64,26 @@ internal fun AttendanceDetailScreen(record: AttendanceDetailRecord, demo: Boolea
                 end = Space.sm,
                 bottom = LocalContentPadding.current.calculateBottomPadding() + Space.lg,
             ),
-            verticalArrangement = Arrangement.spacedBy(Space.md),
+            // Entries are one connected group (SegmentedGap hairline,
+            // as ClassHistory rows group in Vitap); the 12dp section
+            // gap is restored around header/empty/footer below.
+            verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
         ) {
-            item("header") { DetailHeader(record) }
+            item("header") {
+                Column(Modifier.animateItem().padding(bottom = Space.md - ListItemDefaults.SegmentedGap)) {
+                    DetailHeader(record)
+                }
+            }
             if (record.entries.isEmpty()) {
                 item("empty") {
                     EmptyView(
                         Lucide.ClipboardList,
                         "No classes in this history yet",
-                        Modifier.fillMaxWidth().testTag("attendance.detail.empty"),
+                        Modifier
+                            .animateItem()
+                            .fillMaxWidth()
+                            .padding(bottom = Space.md - ListItemDefaults.SegmentedGap)
+                            .testTag("attendance.detail.empty"),
                         message = if (demo) {
                             "This demo course has no class-by-class entries in the demo data."
                         } else {
@@ -84,11 +102,16 @@ internal fun AttendanceDetailScreen(record: AttendanceDetailRecord, demo: Boolea
                         "$index-${entry.date}-${entry.slot.orEmpty()}-" +
                             "${entry.sessionType.orEmpty()}-${entry.status}"
                     },
-                ) { _, entry ->
-                    DetailEntryRow(entry)
+                ) { index, entry ->
+                    DetailEntryRow(entry, index, record.entries.size, Modifier.animateItem())
                 }
             }
-            item("updated") { UpdatedFooter() }
+            item("updated") {
+                // Padding on the footer itself: it renders nothing
+                // when there is no update line, and a wrapper would
+                // leave the padding behind as dead space.
+                UpdatedFooter(Modifier.animateItem().padding(top = Space.md - ListItemDefaults.SegmentedGap))
+            }
         }
     }
 }
@@ -100,13 +123,21 @@ private fun DetailHeader(record: AttendanceDetailRecord) {
         ?: "Class history"
     val code = record.courseCode.takeIf { it.isNotBlank() && it != title }
     SectionCard(
-        Modifier.fillMaxWidth().testTag("attendance.detail.header"),
+        Modifier
+            .fillMaxWidth()
+            // Glow when a refresh posts new classes into the history.
+            .flashOnChange(
+                listOf(record.presentCount, record.absentCount, record.odCount, record.otherCount, record.entries.size),
+                AppTheme.shapes.extraLargeIncreased,
+                AppTheme.tones.accentTone.base,
+            )
+            .testTag("attendance.detail.header"),
         shape = AppTheme.shapes.extraLargeIncreased,
     ) {
         Text(
             title,
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -127,11 +158,35 @@ private fun DetailHeader(record: AttendanceDetailRecord) {
     }
 }
 
+/**
+ * One history entry as a connected row, not a standalone card:
+ * outer corners 22dp, inner 6dp (the connected-card measurements),
+ * SegmentedGap hairline between rows, padded 16dp x 12dp, date
+ * titleSmall SemiBold over slot/type bodySmall muted, status chip
+ * trailing. Entries stay individual LazyColumn items so a long
+ * history still recycles.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun DetailEntryRow(entry: AttendanceDetailEntryRecord) {
-    SectionCard(
-        Modifier.fillMaxWidth().testTag("attendance.detail.entry"),
-        shape = AppTheme.shapes.extraLargeIncreased,
+private fun DetailEntryRow(entry: AttendanceDetailEntryRecord, index: Int, count: Int, modifier: Modifier = Modifier) {
+    val design = AppTheme.design
+    design.surface.Container(
+        role = SurfaceRole.Card,
+        modifier = modifier.fillMaxWidth().testTag("attendance.detail.entry"),
+        shape = design.surface.containerShape(
+            SurfaceRole.Card,
+            connected(
+                index,
+                count,
+                AppTheme.shapes.cornerRadius(22.dp),
+                AppTheme.shapes.cornerRadius(6.dp),
+                vertical = true,
+            ),
+        ),
+        fill = AppTheme.colors.card,
+        borderColor = null,
+        onClick = null,
+        padding = PaddingValues(horizontal = Space.lg, vertical = Space.md),
     ) {
         Row(
             Modifier.fillMaxWidth(),

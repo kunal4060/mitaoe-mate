@@ -1,24 +1,19 @@
 package mitaoemate.features.attendance
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.FontWeight
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.TriangleAlert
 import mitaoemate.ui.AppTheme
+import mitaoemate.ui.Callout
 import mitaoemate.ui.LocalContentPadding
 import mitaoemate.ui.SectionCard
 import mitaoemate.ui.Space
@@ -47,42 +42,24 @@ fun AttendanceGuide() {
         verticalArrangement = Arrangement.spacedBy(Space.md),
     ) {
         item("warning") {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(tones.warning.subtle, AppTheme.shapes.extraLarge)
-                    .padding(Space.lg),
-                horizontalArrangement = Arrangement.spacedBy(Space.md),
-            ) {
-                Icon(
-                    Lucide.TriangleAlert,
-                    null,
-                    Modifier.size(22.dp),
-                    tint = tones.warning.onSubtle,
-                )
-                Column(
-                    Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(Space.xs),
-                ) {
-                    Text(
-                        "ERP's figures, no guessed target",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = tones.warning.onSubtle,
-                    )
-                    Text(
-                        "This screen shows attendance exactly as ERP prints it. It does not " +
-                            "plan skips against an assumed percentage target: MITAOE's " +
-                            "attendance threshold and whether OD counts as attended aren't " +
-                            "confirmed yet, so no skip/attend advice is shown until they are. " +
-                            "Check ERP and official notices before you skip a class.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tones.warning.onSubtle,
-                    )
-                }
-            }
+            // Design Callout measurements exactly (shapes.large 16dp,
+            // Space.md padding, 18dp icon at top+1, titleSmallEmphasized
+            // over bodySmall) — the same banner the demo label mirrors,
+            // not a one-off hero variant.
+            Callout(
+                modifier = Modifier.animateItem(),
+                icon = Lucide.TriangleAlert,
+                tone = tones.warning,
+                title = "ERP's figures, no guessed target",
+                text = "This screen shows attendance exactly as ERP prints it. It does not " +
+                    "plan skips against an assumed percentage target: MITAOE's " +
+                    "attendance threshold and whether OD counts as attended aren't " +
+                    "confirmed yet, so no skip/attend advice is shown until they are. " +
+                    "Check ERP and official notices before you skip a class.",
+            )
         }
         item("numbers") {
-            SectionCard(title = "What each number means") {
+            SectionCard(Modifier.animateItem(), title = "What each number means", shape = AppTheme.shapes.extraLargeIncreased) {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.lg)) {
                     Explained(
                         "Overall attendance",
@@ -133,7 +110,7 @@ fun AttendanceGuide() {
 @Composable
 private fun Explained(title: String, body: String) {
     Column(verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-        Text(title, style = MaterialTheme.typography.titleSmall)
+        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         Text(
             body,
             style = MaterialTheme.typography.bodyMedium,

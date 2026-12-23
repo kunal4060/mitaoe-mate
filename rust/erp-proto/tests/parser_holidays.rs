@@ -269,7 +269,7 @@ fn row_cap_is_a_layout_error_not_truncation_or_panic() {
 
 #[test]
 fn oversized_body_is_a_layout_error_not_a_panic() {
-    let huge = format!("{MARKER}{}", "x".repeat(4 * 1024 * 1024));
+    let huge = format!("{MARKER}{}", "x".repeat(16 * 1024 * 1024));
     assert_layout(holidays::parse_holidays(&huge, NOW));
 }
 

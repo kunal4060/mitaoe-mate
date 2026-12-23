@@ -1,14 +1,21 @@
 # MITAOE Mate — Morning Report (23 Dec 2026)
 
-> **Status: CI green on `463437b3` — login fix pending new build/retest.**
+> **Status: CI green on `463437b3` — captcha now shows live, login
+> still unproven (submit `OutcomeUnknown`, transport-level).**
 > `wiring-real-erp` and `main` are both at head `463437b3`, with App
 > Build and Rust Check green on both branches and the APK on Drive
 > (table below). That APK **predates the login fix**: the data-URI
 > captcha, `encryptData` RSA and captcha-refresh mechanics were
-> captured and implemented in source after it, so live login is
-> still unproven until a new build carrying the fix is made and
-> Kunal retests with his own manual captcha sitting (below).
-> Remaining `TODO-VERIFY` items are genuinely unknown / sitting-only.
+> captured and implemented in source after it. **Update 23 Dec 2026,
+> 10:04 IST:** on a login-fix build the captcha **now shows live**,
+> but the submit returned **`OutcomeUnknown` at transport level** —
+> the response never reached login-response classification, so it
+> proves neither success nor captcha/credential rejection, and
+> **live login is still not proven** (item 2). Next step is a
+> browser sitting where Kunal reads the captcha himself to capture
+> the post-login dashboard's size, redirect chain and `Set-Cookie`,
+> which are still uncaptured. Remaining `TODO-VERIFY` items are
+> genuinely unknown / sitting-only.
 
 ## Build identity — `463437b3` (pre-login-fix APK)
 
@@ -22,7 +29,7 @@
 | APK SHA-256 | `be18c1fcab129893bbff4d01e2c5a10bd0353f39032b34ae2fd12c0cf7e91180` (local copy `mitaoe-mate-wiring-463437b3.apk`, size-exact) |
 | Drive link | https://drive.google.com/file/d/1Q4XtO1QRmqh70AYynpHxLkOs-Qg91orx/view?usp=drivesdk (same filename, 12,444,757 bytes) |
 | App version / build shown in-app | `TODO-VERIFY` (unknown; note it from the installed APK at the sitting) |
-| Login-fix build | **Pending** — new head/CI/APK/Drive identity to be recorded here once built; the table above is not the login-test build |
+| Login-fix build | Captcha shown live on one at 10:04 IST (item 2), but its head/CI/APK/Drive identity is **not yet recorded here** — record it before the next sitting; the table above is not the login-test build, and that submit ended transport-level `OutcomeUnknown`, so no login success is claimed for any build |
 
 Rule: App Build and Rust Check must both be green **on the same head SHA**
 — satisfied for `463437b3` on both branches. A green run on an older
@@ -33,9 +40,11 @@ head does not count, and this green does not cover the later login fix.
 Each item is marked honestly: **done-in-source** = present in the tree as
 checked this morning; **CI-green (`463437b3`)** = proven by the green App
 Build / Rust Check runs on that head (both branches). The login fix
-(item 2) landed in source after `463437b3`, so it is **pending a new
-build + Kunal's retest**. Nothing here is "verified working" live until
-Kunal's sitting passes.
+(item 2) landed in source after `463437b3`; at 10:04 IST the captcha
+showed live on a login-fix build but the submit ended transport-level
+`OutcomeUnknown`, so login is **still not verified working** — nothing
+here is "verified working" live until a classified success returns
+real data matching the website at Kunal's sitting.
 
 1. **Real ERP wiring, 11 pages — done-in-source, CI-green (`463437b3`).**
    Read pages are wired through the page-spec registry
@@ -48,7 +57,9 @@ Kunal's sitting passes.
    check verified. `TODO-VERIFY`: the exact 11-page list against the final
    registry, and per-page proof at the sitting (fresh ERP vs app, exact
    values). Sample-page tests alone never counted as done.
-2. **Manual captcha login — done-in-source, login fix pending new build/retest, live-unproven.**
+2. **Manual captcha login — done-in-source; captcha shows live (23 Dec
+   10:04 IST), submit `OutcomeUnknown` transport-level, login still
+   live-unproven.**
    `REAL_ERP_LOGIN_ENABLED = true`
    (`features/login/.../CaptchaChallenge.kt`); the student types the
    captcha by hand. Auto-captcha is enabled but **uncalibrated**
@@ -93,9 +104,32 @@ Kunal's sitting passes.
    and consuming no credential budget; a refresh rotates the
    server-side captcha, so the previous challenge is restored only
    when the refresh provably never left the phone — a sent/unknown
-   refresh means the old answer must not be submitted. **Pending:**
-   a new build carrying this fix (new head/CI/APK/Drive identity)
-   and Kunal's retest; until then live login stays unproven and the
+   refresh means the old answer must not be submitted.
+   **Update — 23 Dec 2026, 10:04 IST: captcha live, submit
+   `OutcomeUnknown` (transport-level), login still unproven.** On a
+   login-fix build (identity not yet recorded in the table above)
+   Continue now displays the captcha live, past the pre-captcha
+   `LayoutChanged`. The submit returned **`OutcomeUnknown` from the
+   transport layer**, before login-response classification ever
+   ran — it is therefore **not** a classification verdict: not
+   captcha-wrong, not credentials-rejected, not locked-out, and not
+   success; whether the ERP counted the attempt is unknown (treat
+   as possibly counted, no blind retry). The **2 s cooldown figure
+   is app-side arithmetic**: an abandoned/unknown attempt sets a
+   30 s base cooldown (`until = abandon_time + 30 s`) and the UI
+   shows the remainder `until − now`, so "2 s" means ~28 s had
+   elapsed — not an ERP-imposed 2 s wait and not lockout evidence.
+   **Unauthenticated facts captured:** root answers **`302` to a
+   session-encrypted path segment** (~1.6 s observed; segment value
+   never recorded), login page **63,127 B** as observed (per-load
+   observation, not an invariant), pre-login cookie
+   **`ASP.NET_SessionId` host-only (no `Domain`), `Path=/`,
+   `Secure`, `HttpOnly`** (value never recorded; this proves
+   nothing about post-login cookies). **Still uncaptured:** the
+   post-login **dashboard's size, redirect chain and `Set-Cookie`**
+   — pending a **browser sitting where Kunal reads/types the
+   captcha himself**. Until that capture and a classified success
+   matching the website, **do not claim login works**; the
    `463437b3` APK's login step will keep failing pre-captcha — do
    not burn a captcha attempt on it.
 3. **Demo isolation — done-in-source, CI-green (`463437b3`).**
@@ -159,9 +193,11 @@ Full checklist: `docs/CAPTCHA-SITTING-CHECKLIST.md`. Summary:
 
 1. **Build identity first:** installed version/build, branch/commit and
    install time must match the **login-fix build's** recorded identity
-   (pending, table above) — the `463437b3` APK predates the login fix,
-   so do not run the login sitting on it. If the installed build does
-   not match, install the right build before burning a captcha attempt.
+   (the 10:04 captcha-live build's identity is not yet recorded in the
+   table above — record it first) — the `463437b3` APK predates the
+   login fix, so do not run the login sitting on it. If the installed
+   build does not match, install the right build before burning a
+   captcha attempt.
 2. **Fresh live-ERP baseline** (timestamped): semester, attendance
    overall + per-course, timetable, marks, fees (read-only), results,
    profile. Old snapshots are not truth.
@@ -169,9 +205,13 @@ Full checklist: `docs/CAPTCHA-SITTING-CHECKLIST.md`. Summary:
    (item 2 above) — inline data-URI `imgCaptcha` rejected as
    off-origin, Continue failing pre-captcha, password never sent —
    is fixed in source (data-URI captcha + `encryptData` RSA +
-   `GetLoginCaptcha` refresh captured and implemented), but only a
-   new build carrying the fix can pass this step; Kunal's retest on
-   that build is the proof. Then: one Continue → readable
+   `GetLoginCaptcha` refresh captured and implemented), and at
+   10:04 IST the captcha **showed live** on a login-fix build; but
+   that submit ended **transport-level `OutcomeUnknown`** before
+   classification, so login is still unproven and the next proof
+   step is the browser sitting (Kunal-read captcha) capturing the
+   dashboard size/redirect/`Set-Cookie`, not repeated app submits.
+   Then: one Continue → readable
    captcha with the answer field **empty** (auto-filled = stop, do not
    submit), password cleared from the UI. If the captcha is
    unreadable, refresh once: a new image must arrive with the field
@@ -199,8 +239,12 @@ Full checklist: `docs/CAPTCHA-SITTING-CHECKLIST.md`. Summary:
 
 Failure rules: no captcha image → don't submit, note time/message;
 generic failure → don't assume captcha-wrong (cooldown/lockout/unknown/
-expired/layout are all possible), wait out cooldown; success followed by
-a blocked screen or restart sign-out → build incomplete.
+expired/layout are all possible), wait out cooldown; `OutcomeUnknown`
+→ transport-level, never classified (as at 10:04 IST) — neither
+success nor rejection, no blind retry, and a "2 s" cooldown display is
+just the `until − now` remainder of the app-side 30 s base, not an ERP
+wait; success followed by a blocked screen or restart sign-out →
+build incomplete.
 
 ## Boundaries (non-negotiable)
 
@@ -272,7 +316,13 @@ a blocked screen or restart sign-out → build incomplete.
 *Updated 23 Dec 2026: `463437b3` build identity filled from the green
 CI runs (App #79 attempt 2 / #80, Rust #43 / #44, both branches) and
 the Drive APK; RSA/refresh/data-URI login fix recorded as captured +
-implemented in source, pending a new build and Kunal's retest.
+implemented in source; 10:04 IST update — captcha shows live, submit
+transport-level `OutcomeUnknown` (not classified), 2 s cooldown =
+app-side remainder arithmetic, unauthenticated root `302` (~1.6 s) /
+63,127 B login page / host-only `ASP.NET_SessionId` (`Path=/`,
+`Secure`, `HttpOnly`, no `Domain`) captured, dashboard size/redirect/
+`Set-Cookie` still uncaptured pending the browser sitting with a
+Kunal-read captcha. Login is not claimed working.
 Remaining `TODO-VERIFY` = in-app version/build, exact 11-page list +
 per-page sitting proof, dashboard-tile and licences sitting checks,
 subframe-guard wording, and legacy-trio exclusion from the release

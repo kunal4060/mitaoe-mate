@@ -1480,7 +1480,7 @@ mod tests {
             RegistrationRefusal::PaymentRefused
         );
         // Password / free-text / script hook / unnamed / unlabelled / duplicate / two submits.
-        let pwd = r#"<form method="post" action="/a"><label><input type="checkbox" name="x" value="1">A</label><input type="password" name="p"></form>"#;
+        let pwd = r#"<form method="post" action="/a"><label><input type="checkbox" name="x" value="1">A</label><input type="password" name="txt_password"></form>"#;
         assert_eq!(
             discover(pwd).unwrap_err(),
             RegistrationRefusal::UnrecognisedControl("password")
@@ -1667,7 +1667,7 @@ mod tests {
         assert!(matches!(
             classify_response(
                 200,
-                r#"<form><input type="password" name="p"></form>"#,
+                r#"<form><input type="password" name="txt_password"></form>"#,
                 &captured
             ),
             RegistrationOutcome::SessionExpiredUnknown { .. }

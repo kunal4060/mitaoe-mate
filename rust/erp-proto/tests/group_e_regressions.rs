@@ -528,6 +528,6 @@ fn record_row_status_is_recomputed_on_deserialize() {
 #[test]
 fn oversized_body_is_refused() {
     let mut body = String::from("MOCK FIXTURE");
-    body.push_str(&"x".repeat(5 * 1024 * 1024));
+    body.push_str(&"x".repeat(16 * 1024 * 1024));
     assert!(notices::parse_notices(&body, NOW).is_err());
 }

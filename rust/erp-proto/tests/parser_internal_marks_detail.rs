@@ -445,7 +445,7 @@ fn unterminated_row_row_cap_and_body_cap_are_drift_not_partial() {
     let huge = format!(
         "{}{}",
         page(&row("Mock A1", Some("8"), Some("10"))),
-        "x".repeat(4 * 1024 * 1024)
+        "x".repeat(16 * 1024 * 1024)
     );
     assert_layout(&huge);
 }

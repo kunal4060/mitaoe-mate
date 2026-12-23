@@ -106,10 +106,10 @@ fn unrecognised_layout_never_parses_empty() {
             "must drift, never panic or parse empty: {html:?}"
         );
     }
-    // Over the 4 MiB body cap: refused before any scanning.
+    // Over the 16 MiB body cap: refused before any scanning.
     let huge = format!(
         "<!-- MOCK FIXTURE --><body data-mock-name=\"Mock Student\">{}</body>",
-        "x".repeat(4 * 1024 * 1024)
+        "x".repeat(16 * 1024 * 1024)
     );
     assert!(parse_profile(&huge, NOW).is_err());
 }

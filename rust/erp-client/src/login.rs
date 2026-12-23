@@ -26,6 +26,18 @@
 //! recognised generically from the served markup, never
 //! assumed or hardcoded.
 //!
+//! The forgot-password modal lives inside the same form, so a
+//! browser login POST also carries its text fields
+//! (`txtName` / `txt_emailid` / `txt_captcha`) empty; discovery
+//! models them as [`LoginForm::empty_fields`] (never as the
+//! identifier/captcha when a real login field exists, whatever
+//! the DOM order) for the send path to post empty. Likewise a
+//! signed-in page can carry a change-password modal full of
+//! password inputs: only the captured login markers
+//! (`txt_password` / `btnLogin` / `txtcaptcha`) count as "this
+//! is the login form" ([`page_has_login_form`]), so such a
+//! modal never vetoes a dashboard success or reads as expiry.
+//!
 //! Outcome classification is wording-based with the taxonomy of
 //! `erp_proto::auth`: captcha-wrong, invalid credentials, lockout
 //! (with printed wait when present), password-expired, success
@@ -163,6 +175,20 @@ pub struct LoginForm {
     pub event_target: Option<String>,
     /// Hidden fields exactly as served (tokens included).
     pub hidden_fields: Vec<(String, String)>,
+    /// Forgot-password modal text fields served inside the
+    /// login form (`txtName` / `txt_emailid` / `txt_captcha`,
+    /// as captured), in served order, duplicates included.
+    /// A browser posts every successful control in the form,
+    /// so an untouched modal rides along empty on the login
+    /// POST; the send path posts each of these with an empty
+    /// value, exactly that shape. Only the captured modal
+    /// names are modelled — any other extra text field is not
+    /// assumed to be the modal's — and a modal-named field
+    /// that had to serve as the identifier/captcha itself
+    /// (no real login field on the form) is not listed here.
+    /// Disabled modal fields are never submitted by a browser
+    /// and are not listed.
+    pub empty_fields: Vec<String>,
     /// Captcha image source, when the page shows one.
     pub captcha_image: Option<CaptchaImageSource>,
     /// RSA parameters when the page carries all three
@@ -193,6 +219,7 @@ impl fmt::Debug for LoginForm {
                 "submit_field_name",
                 &self.submit_field.as_ref().map(|(n, _)| n),
             )
+            .field("empty_fields", &self.empty_fields)
             .field("event_target", &self.event_target)
             .field("captcha_uppercase", &self.captcha_uppercase)
             .field("captcha_image", &self.captcha_image)
@@ -262,15 +289,73 @@ struct RawImage {
     hint: String,
 }
 
-/// True when the page carries a password input — the login-page
-/// signal used for expiry detection (a fetch bouncing back to the
-/// login form means the session is dead; ERP-MECHANICS §6).
+/// Captured login-form markers (23 Dec 2026): the password
+/// field, the sign-in postback control and the captcha answer
+/// field, by `name`/`id`. ASP.NET naming containers can prefix
+/// them (`ctl00$…$txt_password` as a name, `ctl00_…_txt_password`
+/// as an id), so a `$`/`_`-separated suffix matches too.
+const LOGIN_FORM_MARKERS: [&str; 3] = ["txt_password", "btnLogin", "txtcaptcha"];
+
+/// Captured forgot-password modal text fields, served inside
+/// the login form and posted empty by a browser login POST
+/// (see [`LoginForm::empty_fields`]). Exact names: the modal
+/// captcha `txt_captcha` must never be confused with the
+/// login captcha `txtcaptcha`.
+const MODAL_EMPTY_FIELDS: [&str; 3] = ["txtName", "txt_emailid", "txt_captcha"];
+
+fn is_login_marker(value: &str) -> bool {
+    let value = value.trim();
+    LOGIN_FORM_MARKERS.iter().any(|marker| {
+        value.eq_ignore_ascii_case(marker)
+            || value
+                .get(value.len().saturating_sub(marker.len() + 1)..)
+                .is_some_and(|tail| {
+                    // `…$txt_password` / `…_txt_password`: the
+                    // whole marker after one separator, so
+                    // `xtxt_password` and a plain `password`
+                    // never match.
+                    (tail.starts_with('$') || tail.starts_with('_'))
+                        && tail
+                            .get(1..)
+                            .is_some_and(|name| name.eq_ignore_ascii_case(marker))
+                })
+    })
+}
+
+/// True when the page carries the actual login form — one of
+/// the captured markers ([`LOGIN_FORM_MARKERS`]) as an
+/// input/button/anchor `name` or `id`, or a
+/// `__doPostBack('btnLogin','')` anchor. This is the
+/// login-page signal used for expiry detection (a fetch
+/// bouncing back to the login form means the session is dead;
+/// ERP-MECHANICS §6) and the veto on a signed-in
+/// classification.
+///
+/// Deliberately *not* "any password input": a signed-in
+/// dashboard can carry a change-password modal (old/new/confirm
+/// password inputs, its own button), and counting that as the
+/// login form vetoed a real login success and would read every
+/// such page as an expired session. The forgot modal's
+/// `txt_captcha` is likewise not a marker — only the login
+/// captcha field `txtcaptcha` is. Disabled markers still
+/// count: the form is on the page even if a control is off.
 pub fn page_has_login_form(html: &str) -> bool {
     scan(html).iter().any(|event| {
-        event.is_start("input")
+        if !(event.is_start("input") || event.is_start("button") || event.is_start("a")) {
+            return false;
+        }
+        if ["name", "id"]
+            .iter()
+            .filter_map(|attr| event.attr(attr))
+            .any(is_login_marker)
+        {
+            return true;
+        }
+        event.is_start("a")
             && event
-                .attr("type")
-                .is_some_and(|t| t.eq_ignore_ascii_case("password"))
+                .attr("href")
+                .and_then(parse_do_postback)
+                .is_some_and(|target| is_login_marker(&target))
     })
 }
 
@@ -500,14 +585,34 @@ pub fn discover_login_form(
                 )
         })
         .collect();
+    // The forgot modal's text fields share this form and their
+    // names match the identifier/captcha hints (`txt_emailid`
+    // ~ email, `txt_captcha` ~ captcha), so DOM order alone
+    // must not decide: while any non-modal text field exists,
+    // modal-named fields are never the identifier or the
+    // captcha (they post empty instead, below). Only a form
+    // with no non-modal text field at all — a generic form
+    // reusing one of those names for its real field — falls
+    // back to considering them.
+    let is_modal_field = |i: &RawInput| {
+        i.name
+            .as_deref()
+            .is_some_and(|name| MODAL_EMPTY_FIELDS.contains(&name))
+    };
+    let has_non_modal_text = text_like.iter().any(|i| !is_modal_field(i));
+    let login_text: Vec<&RawInput> = text_like
+        .iter()
+        .copied()
+        .filter(|i| !has_non_modal_text || !is_modal_field(i))
+        .collect();
     // Captcha field: hinted by name/id/placeholder first.
-    let captcha = text_like.iter().copied().find(|i| {
+    let captcha = login_text.iter().copied().find(|i| {
         let hint = i.hint();
         hint.contains("captcha") || hint.contains("verify") || hint.contains("security code")
     });
     // Identifier: hinted, else the first text-like field that is
     // not the captcha field.
-    let identifier = text_like
+    let identifier = login_text
         .iter()
         .copied()
         .filter(|i| captcha.is_none_or(|c| !std::ptr::eq(*i, c)))
@@ -526,7 +631,7 @@ pub fn discover_login_form(
             .any(|needle| hint.contains(needle))
         })
         .or_else(|| {
-            text_like
+            login_text
                 .iter()
                 .copied()
                 .find(|i| captcha.is_none_or(|c| !std::ptr::eq(*i, c)))
@@ -544,7 +649,7 @@ pub fn discover_login_form(
         .any(|img| img.hint.contains("captcha"));
     let captcha = captcha.or_else(|| {
         if has_captcha_image {
-            text_like
+            login_text
                 .iter()
                 .copied()
                 .find(|i| !std::ptr::eq(*i, identifier))
@@ -552,6 +657,20 @@ pub fn discover_login_form(
             None
         }
     });
+    // Modal text fields a browser would post empty (see
+    // `LoginForm::empty_fields`): every enabled modal-named
+    // text field that did not have to serve as the identifier
+    // or captcha itself, in served order.
+    let empty_fields: Vec<String> = text_like
+        .iter()
+        .copied()
+        .filter(|i| {
+            is_modal_field(i)
+                && !std::ptr::eq(*i, identifier)
+                && captcha.is_none_or(|c| !std::ptr::eq(*i, c))
+        })
+        .filter_map(|i| i.name.clone())
+        .collect();
     let captcha_field = match captcha {
         Some(input) => Some(named(input, "captcha")?),
         None => None,
@@ -661,10 +780,18 @@ pub fn discover_login_form(
         }
         let mut sorted = credential_names.clone();
         sorted.sort_unstable();
+        // A modal empty field sharing a credential or hidden
+        // name would post a second, empty value under it —
+        // the same ambiguity. (Modal duplicates among
+        // themselves are verbatim browser behaviour and stay.)
         if sorted.windows(2).any(|pair| pair.first() == pair.get(1))
             || hidden_fields
                 .iter()
                 .any(|(name, _)| credential_names.contains(&name.as_str()))
+            || empty_fields.iter().any(|name| {
+                credential_names.contains(&name.as_str())
+                    || hidden_fields.iter().any(|(hidden, _)| hidden == name)
+            })
         {
             return Err(ErpError::layout(
                 "login",
@@ -778,6 +905,7 @@ pub fn discover_login_form(
         submit_field,
         event_target,
         hidden_fields,
+        empty_fields,
         captcha_image,
         rsa,
     })
@@ -1282,11 +1410,17 @@ pub fn classify_login_response(
         // if its body carries menu labels.
         return LoginOutcome::Drift;
     }
-    if !page_has_login_form(html) && MenuMap::page_looks_signed_in(html, page_url, origin) {
-        return LoginOutcome::Success(MenuMap::discover(html, page_url, origin));
-    }
+    // The veto is the actual login form (captured markers),
+    // not any password input: a change-password modal on the
+    // signed-in dashboard must not veto success, while a
+    // bounced-back login page still does even if it carries
+    // stray menu labels.
     if !page_has_login_form(html) {
-        return LoginOutcome::Drift;
+        return if MenuMap::page_looks_signed_in(html, page_url, origin) {
+            LoginOutcome::Success(MenuMap::discover(html, page_url, origin))
+        } else {
+            LoginOutcome::Drift
+        };
     }
     let text = visible_text(&scan(html)).to_ascii_lowercase();
     LoginOutcome::Rejected(classify_rejection_text(&text))
@@ -1438,6 +1572,7 @@ mod tests {
             ))
         );
         assert_eq!(form.event_target, None);
+        assert!(form.empty_fields.is_empty());
         assert_eq!(form.rsa, None);
         assert!(!form.captcha_uppercase);
         let shown = format!("{form:?}");
@@ -1494,8 +1629,10 @@ mod tests {
         let origin = Origin::erp();
         let page = |msg: &str| {
             format!(
-                "<p>{msg}</p><form method='post'><input name='u'>\
-                 <input type='password' name='p'></form>"
+                "<p>{msg}</p><form method='post'><input name='txt_username'>\
+                 <input type='password' name='txt_password'>\
+                 <input name='txtcaptcha'>\
+                 <a href=\"javascript:__doPostBack('btnLogin','')\">Sign In</a></form>"
             )
         };
         let cases: [(&str, ErpError); 6] = [
@@ -1534,6 +1671,130 @@ mod tests {
             classify_login_response(503, "", PAGE, &origin),
             LoginOutcome::Rejected(ErpError::ErpServerError(_))
         ));
+    }
+
+    #[test]
+    fn change_password_modal_never_vetoes_dashboard_success() {
+        let origin = Origin::erp();
+        // Signed-in dashboard (two known menu labels) carrying
+        // a change-password modal: three password inputs and
+        // its own button, none of them a login marker.
+        let dashboard = r#"<html><body>
+            <a href="/enc/my-time-table">My Time Table</a>
+            <a href="/enc/admit-card">ADMIT CARD</a>
+            <div id="changePasswordModal">
+              <input type="password" name="txtOldPassword" id="txtOldPassword">
+              <input type="password" name="txtNewPassword" id="txtNewPassword">
+              <input type="password" name="txtConfirmPassword" id="txtConfirmPassword">
+              <input type="submit" name="btnChangePassword" value="Change">
+              <input type="text" name="txt_captcha" id="txt_captcha">
+            </div>
+            </body></html>"#;
+        assert!(!page_has_login_form(dashboard));
+        assert!(matches!(
+            classify_login_response(200, dashboard, PAGE, &origin),
+            LoginOutcome::Success(_)
+        ));
+        // Each captured marker alone is the login form, by
+        // name, by id, naming-container-prefixed, or as the
+        // sign-in postback target.
+        for marker_page in [
+            r#"<input type="password" name="txt_password">"#,
+            r#"<input type="password" id="txt_password">"#,
+            r#"<input type="password" name="ctl00$Main$txt_password">"#,
+            r#"<input type="password" id="ctl00_Main_txt_password">"#,
+            r#"<input type="submit" name="btnLogin" value="Login">"#,
+            r#"<a id="btnLogin" href='#'>Sign In</a>"#,
+            r#"<a href="javascript:__doPostBack('btnLogin','')">Sign In</a>"#,
+            r#"<input type="text" name="txtcaptcha">"#,
+            r#"<input type="text" id="txtcaptcha">"#,
+        ] {
+            assert!(page_has_login_form(marker_page), "{marker_page}");
+        }
+        // Near-misses are not markers: a generic password
+        // field, the modal captcha, a change-password button.
+        for non_marker in [
+            r#"<input type="password" name="p">"#,
+            r#"<input type="password" name="txtPassword">"#,
+            r#"<input type="password" name="xtxt_password">"#,
+            r#"<input type="text" name="txt_captcha">"#,
+            r#"<input type="submit" name="btnChangePassword" value="Change">"#,
+            r#"<a href="javascript:__doPostBack('btnForgot','')">Forgot</a>"#,
+        ] {
+            assert!(!page_has_login_form(non_marker), "{non_marker}");
+        }
+        // A bounced-back login page still vetoes success even
+        // with stray menu labels, and its wording classifies.
+        let bounced = r#"<p>Invalid username or password</p>
+            <a href="/enc/my-time-table">My Time Table</a>
+            <a href="/enc/admit-card">ADMIT CARD</a>
+            <form method="post"><input name="txt_username">
+            <input type="password" name="txt_password">
+            <input name="txtcaptcha"></form>"#;
+        assert_eq!(
+            classify_login_response(200, bounced, PAGE, &origin),
+            LoginOutcome::Rejected(ErpError::InvalidCredentials)
+        );
+    }
+
+    #[test]
+    fn modal_text_fields_modelled_empty_never_login_fields() {
+        // Modal first in the DOM: its fields match the
+        // identifier/captcha hints, yet the real login fields
+        // win and the modal trio is modelled to post empty,
+        // in served order. A disabled modal field and an
+        // unrelated extra text field are not modelled.
+        let html = format!(
+            r#"<form method="post" action="/login">
+              <div id="forgotModal">
+                <input type="text" name="txtName" id="txtName">
+                <input type="text" name="txt_emailid" id="txt_emailid">
+                <img id="imgForgotCaptcha" src="CaptchaImage.axd?guid=invented" alt="Captcha">
+                <input type="text" name="txt_captcha" id="txt_captcha">
+                <input type="submit" name="btn_Reset" value="Reset">
+              </div>
+              <input type="text" name="txt_username" id="txt_username">
+              <input type="password" name="txt_password" id="txt_password">
+              <img id="imgCaptcha" alt="captcha image" src="data:image/png;base64,{TINY_PNG_B64}">
+              <input type="text" name="txtcaptcha" id="txtcaptcha">
+              <input type="text" name="txtSearch">
+            </form>"#
+        );
+        let form = discover_login_form(&html, PAGE, &Origin::erp()).expect("form");
+        assert_eq!(form.identifier_field, "txt_username");
+        assert_eq!(form.captcha_field.as_deref(), Some("txtcaptcha"));
+        assert_eq!(
+            form.empty_fields,
+            vec![
+                "txtName".to_string(),
+                "txt_emailid".to_string(),
+                "txt_captcha".to_string()
+            ]
+        );
+        // No modal on the form: nothing modelled.
+        let plain = r#"<form method="post" action="/login">
+            <input name="u"><input type="password" name="p"></form>"#;
+        let form = discover_login_form(plain, PAGE, &Origin::erp()).expect("form");
+        assert!(form.empty_fields.is_empty());
+        // Disabled modal fields are never submitted, so they
+        // are not modelled either.
+        let disabled = r#"<form method="post" action="/login">
+            <input name="txt_username">
+            <input type="password" name="txt_password">
+            <input type="text" name="txtName" disabled>
+            <input type="text" name="txt_emailid">
+            </form>"#;
+        let form = discover_login_form(disabled, PAGE, &Origin::erp()).expect("form");
+        assert_eq!(form.empty_fields, vec!["txt_emailid".to_string()]);
+        // A modal empty field colliding with a hidden field
+        // name would post a second empty value under it: drift.
+        let colliding = r#"<form method="post" action="/login">
+            <input type="hidden" name="txtName" value="tok">
+            <input name="txt_username">
+            <input type="password" name="txt_password">
+            <input type="text" name="txtName">
+            </form>"#;
+        assert!(discover_login_form(colliding, PAGE, &Origin::erp()).is_err());
     }
 
     /// 1×1 transparent PNG, base64 (67 bytes decoded).

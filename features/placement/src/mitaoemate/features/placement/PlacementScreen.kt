@@ -33,6 +33,7 @@ import mitaoemate.ui.Space
 import mitaoemate.ui.StatusChip
 import mitaoemate.ui.Surface
 import mitaoemate.ui.ThemeBadge
+import mitaoemate.ui.UpdatedFooter
 import mitaoemate.ui.heroCookie
 import mitaoemate.ui.system.BadgeRole
 import mitaoemate.ui.system.SurfaceRole
@@ -81,6 +82,7 @@ internal fun PlacementScreen(data: PlacementsRecord, isDemo: Boolean) {
                         "Placement drives from ERP will appear here once they are scheduled."
                     },
                 )
+                UpdatedFooter()
             }
             return@Column
         }
@@ -92,7 +94,7 @@ internal fun PlacementScreen(data: PlacementsRecord, isDemo: Boolean) {
         ) {
             item("placement.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().animateItem()
                         .padding(horizontal = Space.lg, vertical = Space.sm)
                         .testTag("placement.hero"),
                     padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
@@ -104,20 +106,20 @@ internal fun PlacementScreen(data: PlacementsRecord, isDemo: Boolean) {
                         horizontalArrangement = Arrangement.spacedBy(Space.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(54.dp)) {
-                            Icon(Lucide.Award, null, Modifier.size(24.dp), tint = tones.onAccent)
+                        ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(44.dp)) {
+                            Icon(Lucide.Award, null, Modifier.size(20.dp), tint = tones.onAccent)
                         }
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "Placement drives",
-                                style = MaterialTheme.typography.titleLargeEmphasized,
+                                style = MaterialTheme.typography.titleMediumEmphasized,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 placementHeroSupporting(data.drives.size, isDemo),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = tones.accentTone.onSubtle,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -137,6 +139,7 @@ internal fun PlacementScreen(data: PlacementsRecord, isDemo: Boolean) {
             item("placement.drives") {
                 ListGroup(
                     "Scheduled drives",
+                    modifier = Modifier.animateItem(),
                     footer = if (isDemo) {
                         "Fictional demo drives — not printed in ERP."
                     } else {
@@ -157,6 +160,7 @@ internal fun PlacementScreen(data: PlacementsRecord, isDemo: Boolean) {
                     }
                 }
             }
+            item("updated") { UpdatedFooter(Modifier.animateItem()) }
         }
     }
 }

@@ -141,7 +141,7 @@ async fn redirect_is_not_followed_and_session_bounce_is_unknown() {
     let (mut attempt, summary) = RegistrationAttempt::prepare(&form, &[0]).expect("prepare");
     let permit = attempt.confirm(summary.fingerprint).expect("confirm");
     let transport = ScriptedTransport::new();
-    transport.push_html(r#"<form><input type="password" name="p"></form>"#);
+    transport.push_html(r#"<form><input type="password" name="txt_password"></form>"#);
     let outcome = attempt
         .submit(
             &transport,

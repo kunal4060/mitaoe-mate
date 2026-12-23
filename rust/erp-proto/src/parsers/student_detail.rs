@@ -1576,14 +1576,14 @@ mod tests {
         // Crafted body: 500 sections x 256 fields = 128_000 fields
         // from ~0.54 MiB, over MAX_TOTAL_FIELDS (100_000) while every
         // per-row/per-kind cap is respected. Before the shared budget
-        // this materialised all 128k LabelValues (~984k from a full
-        // 4 MiB body). Must now fail safe with a layout error — for
+        // this materialised all 128k LabelValues (~3.9M from a full
+        // 16 MiB body). Must now fail safe with a layout error — for
         // the mentor tab too, which shares this helper.
         let html = format!(
             "<!-- MOCK FIXTURE -->{}",
             section_row("detail-section").repeat(500)
         );
-        assert!(html.len() < 4 * 1024 * 1024);
+        assert!(html.len() < 16 * 1024 * 1024);
         assert!(parse_student_detail(&html, 0).is_err());
 
         let html = format!(

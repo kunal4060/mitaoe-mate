@@ -28,17 +28,21 @@ async fn adopted_host_cookies_confirm_into_a_landing_url() {
     assert_eq!(client.landing_url(), None);
 
     // The host store's copy of the session (restored / WebView
-    // rotated), as the core bridges it. A parent-domain line a
-    // sibling tenant could plant must not enter the jar.
+    // rotated), as the core bridges it. The parent-domain line is
+    // adopted too: ASP.NET commonly scopes the post-login cookie
+    // to the immediate parent domain, and dropping it would lose
+    // the session. It is stored host-only and served back only to
+    // the pinned host, never to the parent or a sibling tenant,
+    // so accepting it cannot leak across tenants.
     client.adopt_host_cookies(
         &[
             "mock-session=mock-value; Path=/; Secure".to_string(),
-            "planted=evil; Domain=mastersofterp.in; Path=/; Secure".to_string(),
+            "parent-scoped=mock-value; Domain=mastersofterp.in; Path=/; Secure".to_string(),
         ],
         NOW,
     );
     assert_eq!(client.state(), SessionState::Unknown);
-    assert_eq!(client.jar().len(), 1);
+    assert_eq!(client.jar().len(), 2);
 
     client.refresh_menu(NOW).await.expect("confirm session");
     assert_eq!(client.state(), SessionState::Active);

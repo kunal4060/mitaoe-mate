@@ -333,7 +333,7 @@ async fn unknown_outcome_is_terminal_and_never_retried() {
         (
             Ok((
                 200,
-                "<html><body><form><input type=\"password\" name=\"p\"></form></body></html>",
+                "<html><body><form><input type=\"password\" name=\"txt_password\"></form></body></html>",
             )),
             SubmitOutcome::OutcomeUnknown {
                 reason: UnknownReason::SessionExpired,

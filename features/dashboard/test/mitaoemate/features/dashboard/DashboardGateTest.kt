@@ -116,6 +116,20 @@ class DashboardGateTest {
     }
 
     @Test
+    fun summaryHeroSupportingNamesProvenance() {
+        // Demo figures are never dressed as ERP-printed, and the
+        // real subline claims only what the dashboard printed.
+        assertEquals(
+            "Fictional demo figures — not printed in ERP",
+            dashboardSummarySupporting(isDemo = true),
+        )
+        assertEquals(
+            "Headline figures as printed on your ERP dashboard",
+            dashboardSummarySupporting(isDemo = false),
+        )
+    }
+
+    @Test
     fun demoDashboardIsFictionalAndNeverFetched() {
         // Same shape the bridge record carries; fetchedAtUnix 0
         // (never fetched), not empty, and one attendance row keeps

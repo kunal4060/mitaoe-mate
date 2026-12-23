@@ -914,13 +914,14 @@ mod erp_login {
         .into_arc()
     }
 
-    /// GET / -> login page -> captcha image.
+    /// GET / -> login page -> captcha image. Cookies: one host-only,
+    /// one parent-domain accepted and pinned host-only.
     fn script_challenge(transport: &ScriptedTransport) {
         transport.push_redirect(
             "/login",
             vec![
                 "pre=mock-pre; Path=/; HttpOnly".to_string(),
-                "shared=evil; Domain=mastersofterp.in; Path=/".to_string(),
+                "shared=mock-shared; Domain=mastersofterp.in; Path=/".to_string(),
             ],
         );
         transport.push_html(LOGIN_PAGE);
@@ -1005,9 +1006,10 @@ mod erp_login {
         assert_eq!(core.saved_username().as_deref(), Some("Mock0000001"));
         assert_eq!(transport.remaining(), 0);
 
-        // Exactly one POST, host-pinned, carrying the discovered fields;
-        // the parent-domain cookie never rode along; no payment URL was
-        // ever requested.
+        // Exactly one POST, host-pinned, carrying the discovered fields
+        // and the parent-domain cookie pinned host-only (sent to the
+        // pinned host, never to the parent or a sibling tenant); no
+        // payment URL was ever requested.
         let requests = transport.requests();
         let posts: Vec<_> = requests
             .iter()
@@ -1031,7 +1033,10 @@ mod erp_login {
             .map(|(_, value)| value.as_str())
             .unwrap_or_default();
         assert!(cookie.contains("pre=mock-pre"), "{cookie}");
-        assert!(!cookie.contains("shared=evil"), "{cookie}");
+        assert!(
+            cookie.contains("shared=mock-shared"),
+            "parent-domain cookie must ride to the pinned host: {cookie}"
+        );
         assert!(
             requests.iter().all(|r| !r.url.contains("payment")),
             "payment pages are never navigated"
@@ -1414,6 +1419,84 @@ mod erp_login {
             .expect("photo present");
         assert_eq!(photo.bytes, jpeg);
         assert_eq!(transport.remaining(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The login-bounce veto in `erp_get_html` is marker-based
+    /// (`txt_password` / `btnLogin` / `txtcaptcha`), not "any
+    /// password input": a signed-in profile page carrying a
+    /// change-password modal still yields its photo, while a
+    /// bounce to the actual login form still yields nothing —
+    /// and never reaches the photo fetch.
+    #[tokio::test]
+    async fn profile_photo_survives_change_password_modal_but_not_login_bounce() {
+        let transport = Arc::new(ScriptedTransport::new());
+        let (core, dir) = core_with("profile-photo-modal", transport.clone());
+        sign_in_mock(&core, &transport, "MOCK0000001").await;
+
+        // Profile page + change-password modal (old/new/confirm
+        // password inputs, its own button): not a login bounce.
+        transport.push_html(TABS_PAGE);
+        transport.push_html(
+            "<html><body><div class=\"card\"><div class=\"card-header\">Student Information</div>\
+             <img id=\"imgStudentPhoto\" alt=\"Student Photo\" \
+             src=\"/enc-session-1/photo?id=MOCK-TOKEN\">\
+             <table><tr><td>Student Name</td><td>Mock Student</td></tr></table></div>\
+             <div id=\"changePasswordModal\"><form method=\"post\">\
+             <input type=\"password\" name=\"txtOldPassword\" id=\"txtOldPassword\">\
+             <input type=\"password\" name=\"txtNewPassword\" id=\"txtNewPassword\">\
+             <input type=\"password\" name=\"txtConfirmPassword\" id=\"txtConfirmPassword\">\
+             <input type=\"submit\" name=\"btnChangePassword\" value=\"Change\">\
+             </form></div></body></html>",
+        );
+        let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
+        transport.push_response(
+            200,
+            vec![("Content-Type".to_string(), "image/jpeg".to_string())],
+            Vec::new(),
+            jpeg.clone(),
+        );
+        let photo = core
+            .fetch_profile_photo("f".into())
+            .await
+            .unwrap()
+            .expect("change-password modal must not veto the profile page");
+        assert_eq!(photo.bytes, jpeg);
+        assert_eq!(transport.remaining(), 0);
+
+        // Bounce to the actual login form (captured markers):
+        // no photo, and the scripted photo answer stays
+        // unconsumed — the veto fires before any photo fetch,
+        // even though the bounce page carries a photo element.
+        transport.push_html(TABS_PAGE);
+        transport.push_html(
+            "<html><body><form method=\"post\">\
+             <img id=\"imgStudentPhoto\" alt=\"Student Photo\" \
+             src=\"/enc-session-1/photo?id=MOCK-TOKEN\">\
+             <input type=\"text\" name=\"txt_username\" id=\"txt_username\">\
+             <input type=\"password\" name=\"txt_password\" id=\"txt_password\">\
+             <input type=\"text\" name=\"txtcaptcha\" id=\"txtcaptcha\">\
+             <a id=\"btnLogin\" href=\"javascript:__doPostBack('btnLogin','')\">Sign In</a>\
+             </form></body></html>",
+        );
+        transport.push_response(
+            200,
+            vec![("Content-Type".to_string(), "image/jpeg".to_string())],
+            Vec::new(),
+            jpeg,
+        );
+        assert!(
+            core.fetch_profile_photo("f".into())
+                .await
+                .unwrap()
+                .is_none(),
+            "login bounce yields no photo"
+        );
+        assert_eq!(
+            transport.remaining(),
+            1,
+            "photo fetch never sent on a login bounce"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -3,6 +3,7 @@ package mitaoemate.ui
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -17,6 +18,8 @@ fun Surface(
     borderColor: Color? = null,
     semanticsLabel: String? = null,
     role: SurfaceRole = SurfaceRole.Card,
+    // Hero cards (§4.4) pass extraLarge (24dp); null keeps the card default.
+    shape: Shape? = null,
     content: @Composable () -> Unit,
 ) {
     val fill = color ?: AppTheme.colors.card
@@ -25,7 +28,7 @@ fun Surface(
     val label = semanticsLabel?.takeIf { it.isNotBlank() }
     val design = AppTheme.design
     val box = @Composable { m: Modifier ->
-        val resolvedShape = design.surface.containerShape(role, design.shapes.large)
+        val resolvedShape = design.surface.containerShape(role, shape ?: design.shapes.large)
         design.surface.Container(
             role = role,
             modifier = m,

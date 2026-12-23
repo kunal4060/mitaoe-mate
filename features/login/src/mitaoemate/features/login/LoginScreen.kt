@@ -39,6 +39,7 @@ import com.composables.icons.lucide.Lucide
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mitaoemate.core.ClientNotice
@@ -173,6 +174,18 @@ fun LoginScreen(
     // any, the failure invalidates (loginErrorFields); the message is
     // always announced by the live region under the form.
     var realLoginError by remember { mutableStateOf<RealLoginError?>(null) }
+    // Core-reported gate wait still to run on the captcha step after a
+    // cooling/locked refusal (gateWaitSeconds): while it counts down,
+    // sign-in is disabled and the error text shows the seconds left,
+    // so the wait runs out where the student already is instead of
+    // each early tap bouncing them back to re-typing the password.
+    // Zero when the core reported no wait — none is guessed, sign-in
+    // stays tappable and the core gate refuses an early tap again on
+    // this same step. The kind is kept so a captcha refresh during
+    // the wait can re-show the wait instead of clearing it silently
+    // while sign-in stays disabled.
+    var gateWaitRemainingSeconds by remember { mutableStateOf(0L) }
+    var gateWaitKind by remember { mutableStateOf<LoginFailureKind?>(null) }
     // Focus follows the step change, and only the step change: the
     // field the new step needs typed first takes focus, instead of
     // focus dying with the field that just left composition (the
@@ -200,9 +213,41 @@ fun LoginScreen(
         // unattached requester throws instead of declining.
         requester?.let { runCatching { it.requestFocus() } }
     }
+    // The gate-wait countdown. Keyed on "a wait is running", not the
+    // seconds themselves, so ticking does not restart the effect; a
+    // fresh refusal that extends the wait is picked up by the loop's
+    // next read. When the wait runs out the cooling/locked error goes
+    // with it — its "try again in N seconds" is spent — and sign-in
+    // re-enables on the same captcha step. Drift against the core's
+    // own clock is harmless: an early tap is refused again, here.
+    LaunchedEffect(gateWaitRemainingSeconds > 0) {
+        while (gateWaitRemainingSeconds > 0) {
+            delay(1000)
+            if (gateWaitRemainingSeconds > 0) gateWaitRemainingSeconds--
+        }
+        if (gateWaitKind != null && realLoginError?.kind == gateWaitKind) {
+            realLoginError = null
+        }
+        gateWaitKind = null
+    }
 
     fun showRealLoginError(kind: LoginFailureKind, retryAfterSeconds: Long? = null) {
         realLoginError = RealLoginError(kind, loginFailureMessage(loginCopy, strings, kind, retryAfterSeconds))
+    }
+
+    // Start (or extend) the captcha-step gate wait from a refusal's
+    // core-reported retry-after; a refusal with no reported wait
+    // starts no countdown (gateWaitSeconds).
+    fun noteGateWait(kind: LoginFailureKind, retryAfterSeconds: Long?) {
+        gateWaitSeconds(kind, retryAfterSeconds)?.let { wait ->
+            gateWaitKind = kind
+            gateWaitRemainingSeconds = wait
+        }
+    }
+
+    fun clearGateWait() {
+        gateWaitRemainingSeconds = 0
+        gateWaitKind = null
     }
 
     fun clearRealLoginSecrets() {
@@ -212,6 +257,7 @@ fun LoginScreen(
         // a credentials field behind the signed-in screen.
         stepFocusTarget = null
         awaitingCaptcha = false
+        clearGateWait()
         captchaController.resetForNewLogin()
         captchaState = captchaController.snapshot()
         captchaImage = null
@@ -219,19 +265,26 @@ fun LoginScreen(
 
     // Back to the credentials step (a failed submit consumed the
     // pending challenge, a refreshed challenge arrived unusable, or
-    // the student wants to change the username):
-    // the shown image and typed answer are dead, the password field is
-    // already empty (the core held the only copy), and the username
-    // stays so only the password is re-typed for a fresh fetch. The
-    // controller's per-login auto state deliberately survives — this
-    // is the same login session, not a new one. Focus lands on the
-    // password, the one field that must be re-typed (and the field
-    // carrying the error semantics when the failure judged it) —
-    // except a deliberate change of account, which focuses the
-    // username the student came back to change.
+    // the student wants to change the username): the shown image and
+    // typed answer are dead, the password field is already empty (the
+    // core held the only copy), and the username stays so only the
+    // password is re-typed for a fresh fetch. The controller's
+    // per-login auto state deliberately survives — this is the same
+    // login session, not a new one. Focus lands on the password, the
+    // one field that must be re-typed (and the field carrying the
+    // error semantics when the failure judged it) — except a
+    // deliberate change of account, which focuses the username the
+    // student came back to change. A gate refusal never comes through
+    // here: it sent nothing, the core preserved the pending
+    // challenge, and the student waits it out on the captcha step
+    // (isGateRefusal) instead of re-entering the password in a loop.
+    // Leaving the step deliberately ends any gate-wait countdown on
+    // screen; the core gate itself is untouched and refuses an early
+    // submit on the next challenge just the same.
     fun backToCredentials(focusTarget: LoginFocusTarget = LoginFocusTarget.Password) {
         stepFocusTarget = focusTarget
         awaitingCaptcha = false
+        clearGateWait()
         password = ""
         passwordVisible = false
         captchaImage = null
@@ -384,7 +437,16 @@ fun LoginScreen(
                             hasRememberMe = challenge.hasRememberMe
                             captchaImage = challenge.image
                             captchaState = captchaController.onChallenge(challenge.challengeId, challenge.outcome)
-                            realLoginError = null
+                            // A new image during a gate wait does not
+                            // lift the wait: re-show it (counting down)
+                            // instead of clearing the error while
+                            // sign-in stays disabled unexplained.
+                            val waitKind = gateWaitKind
+                            if (waitKind != null && gateWaitRemainingSeconds > 0) {
+                                showRealLoginError(waitKind, gateWaitRemainingSeconds)
+                            } else {
+                                realLoginError = null
+                            }
                         }
                     }
                     LoginFetchResult.AlreadySignedIn -> {
@@ -400,8 +462,14 @@ fun LoginScreen(
                     is LoginFetchResult.Failed -> {
                         if (result.kind == LoginFailureKind.InvalidArgument) {
                             backToCredentials()
-                        } else if (captchaImage != null) {
+                        } else if (captchaImage != null || isGateRefusal(result.kind)) {
+                            // The pending challenge is still live — a
+                            // gate refusal preserved it even when the
+                            // form carries no captcha image to check
+                            // for — so stay on this step, answer kept,
+                            // and count down any reported wait.
                             captchaState = captchaController.onCheckAborted()
+                            noteGateWait(result.kind, result.retryAfterSeconds)
                         } else {
                             backToCredentials()
                         }
@@ -427,11 +495,16 @@ fun LoginScreen(
     // one attempt is in flight, and no outcome retries anything by
     // itself: a failed attempt consumed the pending challenge, so the
     // student returns to the credentials step, re-types the password,
-    // and taps through a fresh challenge. Nothing here replays the
-    // password the core was holding.
+    // and taps through a fresh challenge — except a gate refusal
+    // (cooling down, locked out, attempt already in flight), which
+    // sent nothing and left the challenge pending in the core: the
+    // student stays on this step, waits out any core-reported wait
+    // with sign-in disabled, and taps again without re-entering the
+    // password. Nothing here replays the password the core holds.
     fun submitRealLogin() {
         val gateway = loginFlow ?: return
         if (!realLoginEnabled || !awaitingCaptcha || submitting || captchaLoading) return
+        if (gateWaitRemainingSeconds > 0) return
         val answer = captchaState.answer
         if (hasCaptcha && answer.isBlank()) return
         submitting = true
@@ -467,7 +540,31 @@ fun LoginScreen(
                         ) {
                             captchaController.onWrongCaptcha(wasAuto)
                         }
-                        backToCredentials()
+                        if (isGateRefusal(result.kind)) {
+                            // Nothing was sent and the core preserved
+                            // the pending challenge: stay on the
+                            // captcha step with its image (answer kept
+                            // for cooldown/in-flight, cleared for a
+                            // lockout — onGateRefusal), count down the
+                            // core-reported wait with sign-in disabled,
+                            // and let the next tap go from here. Going
+                            // back to credentials discarded the live
+                            // challenge and looped the student through
+                            // password re-entry for a wait that never
+                            // got to run out.
+                            captchaState = captchaController.onGateRefusal(result.kind, wasAuto)
+                            noteGateWait(result.kind, result.retryAfterSeconds)
+                            if (hasCaptcha) stepFocusTarget = LoginFocusTarget.Captcha
+                        } else {
+                            // Includes OutcomeUnknown: the POST was
+                            // sent and may have been accepted, so the
+                            // challenge is not kept for an immediate
+                            // retry — the copy tells the student to
+                            // check the ERP before trying again, and
+                            // the empty password field means no retry
+                            // is one tap away.
+                            backToCredentials()
+                        }
                         showRealLoginError(result.kind, result.retryAfterSeconds)
                     }
                 }
@@ -883,8 +980,22 @@ fun LoginScreen(
                         }
                         realLoginError?.let { failure ->
                             Spacer(Modifier.height(Space.md))
+                            // While a gate wait counts down, the visible
+                            // text shows the seconds actually left; the
+                            // live-region description below keeps the
+                            // original message, so a screen reader hears
+                            // the wait once instead of every tick.
+                            val visibleMessage = if (
+                                gateWaitRemainingSeconds > 0 && failure.kind == gateWaitKind
+                            ) {
+                                loginFailureMessage(
+                                    loginCopy, strings, failure.kind, gateWaitRemainingSeconds,
+                                )
+                            } else {
+                                failure.message
+                            }
                             Text(
-                                failure.message,
+                                visibleMessage,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = scheme.error,
                                 modifier = Modifier.fillMaxWidth().testTag("login.error")
@@ -924,7 +1035,11 @@ fun LoginScreen(
                                 }
                             }
                         } else {
+                            // Disabled while a core-reported gate wait
+                            // counts down above: an early tap would only
+                            // be refused again.
                             val canSubmit = !submitting && !captchaLoading &&
+                                gateWaitRemainingSeconds == 0L &&
                                 (!hasCaptcha || captchaState.answer.isNotBlank())
                             Button(
                                 if (canSubmit) ({ submitRealLogin() }) else null,
@@ -1052,7 +1167,8 @@ private data class RealLoginError(val kind: LoginFailureKind, val message: Strin
  * [LoginStrings]. Each [LoginFailureKind] gets its own message —
  * captcha wrong is not "check your password", cooldown and lockout
  * say to wait (with the core-reported wait when there is one, never a
- * guessed one), outcome-unknown says to check the ERP first. No ERP
+ * guessed one), outcome-unknown says the ERP may already have
+ * accepted the sign-in and to check it before any retry. No ERP
  * wording is echoed — the gateway classifies the kind and drops the
  * wording — and no message suggests an automatic retry: every next
  * attempt is the student's own tap.

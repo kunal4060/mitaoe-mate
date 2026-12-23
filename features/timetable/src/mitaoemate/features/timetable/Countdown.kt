@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import mitaoemate.data.istSecond
+import mitaoemate.ui.RollingText
 import mitaoemate.ui.nums
 import mitaoemate.ui.rememberNow
 
@@ -55,7 +56,9 @@ fun Countdown(targetMinute: Int, ends: Boolean, modifier: Modifier = Modifier, o
         modifier.testTag("timetable.countdown").clearAndSetSemantics { contentDescription = "$prefix $spoken" }.fitDown(),
         verticalAlignment = Alignment.Bottom,
     ) {
-        Text(value, Modifier.alignByBaseline(), maxLines = 1, style = MaterialTheme.typography.displayMediumEmphasized.nums())
+        // Per-digit roll as the seconds tick, the RollingText signature
+        // the attendance/marks figures already use.
+        RollingText(value, Modifier.alignByBaseline(), style = MaterialTheme.typography.displayMediumEmphasized.nums())
         Spacer(Modifier.width(8.dp))
         Text(if (ends) "until it ends" else "until it starts", Modifier.alignByBaseline(), maxLines = 1, style = MaterialTheme.typography.titleSmall)
     }

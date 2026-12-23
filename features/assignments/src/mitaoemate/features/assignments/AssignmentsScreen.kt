@@ -31,6 +31,7 @@ import mitaoemate.ui.Space
 import mitaoemate.ui.StatusChip
 import mitaoemate.ui.Surface
 import mitaoemate.ui.ThemeBadge
+import mitaoemate.ui.UpdatedFooter
 import mitaoemate.ui.heroCookie
 import mitaoemate.ui.system.BadgeRole
 import mitaoemate.ui.system.SurfaceRole
@@ -69,7 +70,7 @@ internal fun AssignmentsScreen(data: AssignmentsRecord, isDemo: Boolean) {
         ) {
             item("assignments.hero") {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.sm)
+                    modifier = Modifier.fillMaxWidth().animateItem().padding(horizontal = Space.lg, vertical = Space.sm)
                         .testTag("assignments.hero"),
                     padding = PaddingValues(horizontal = Space.lg, vertical = 14.dp),
                     color = tones.accentTone.subtle,
@@ -80,20 +81,20 @@ internal fun AssignmentsScreen(data: AssignmentsRecord, isDemo: Boolean) {
                         horizontalArrangement = Arrangement.spacedBy(Space.md),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(54.dp)) {
-                            Icon(Lucide.ClipboardList, null, Modifier.size(24.dp), tint = tones.onAccent)
+                        ThemeBadge(BadgeRole.Hero, tones.accent, Modifier.size(44.dp)) {
+                            Icon(Lucide.ClipboardList, null, Modifier.size(20.dp), tint = tones.onAccent)
                         }
                         Column(Modifier.weight(1f)) {
                             Text(
                                 assignmentsHeadline(data.count),
-                                style = MaterialTheme.typography.titleLargeEmphasized,
+                                style = MaterialTheme.typography.titleMediumEmphasized,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 assignmentsSupporting(data.count, isDemo),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = tones.accentTone.onSubtle,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -113,6 +114,7 @@ internal fun AssignmentsScreen(data: AssignmentsRecord, isDemo: Boolean) {
             item("assignments.detail") {
                 ListGroup(
                     "Assignments",
+                    modifier = Modifier.animateItem(),
                     footer = assignmentsNote(isDemo),
                 ) {
                     GroupItem(
@@ -128,6 +130,7 @@ internal fun AssignmentsScreen(data: AssignmentsRecord, isDemo: Boolean) {
                     )
                 }
             }
+            item("updated") { UpdatedFooter(Modifier.animateItem()) }
         }
     }
 }

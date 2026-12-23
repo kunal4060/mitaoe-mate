@@ -30,6 +30,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::time::Duration;
 
 use erp_proto::http::{Request, Response};
 
@@ -50,6 +51,33 @@ pub enum TransportErrorKind {
     /// The request itself could not be formed (bad URL). Nothing
     /// was sent; this is a client bug, not an ERP signal.
     InvalidRequest,
+}
+
+impl TransportErrorKind {
+    /// Stable slug for logs/diagnostics. Carries no URL, header,
+    /// body or credential material.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::NeverSent => "never_sent",
+            Self::SentUnknown => "sent_unknown",
+            Self::TooLarge => "too_large",
+            Self::InvalidRequest => "invalid_request",
+        }
+    }
+}
+
+/// Per-hop time budget for one send: `connect` bounds establishing
+/// the connection, `whole` bounds the hop's answer wait (the
+/// Android host applies it as the read-inactivity timeout, iOS as
+/// a whole-hop deadline — either way a slow dashboard gets the
+/// full allowance). Only hops that ask for one get one — the login
+/// POST and its redirect GETs, whose dashboard answer is slow and
+/// large; ordinary page fetches keep the transport's default
+/// budget rather than inheriting the login allowance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HopTimeouts {
+    pub connect: Duration,
+    pub whole: Duration,
 }
 
 /// One failed hop. `message` is transport diagnostics with no URL
@@ -100,4 +128,18 @@ pub trait Transport: Send + Sync {
         request: Request,
         body_limit: usize,
     ) -> impl Future<Output = Result<Response, TransportError>> + Send;
+
+    /// One hop under an explicit [`HopTimeouts`] budget. The
+    /// default ignores the budget and sends normally (scripted
+    /// test transports have no clock); real transports override
+    /// so the login path can wait longer than a page fetch
+    /// without raising every fetch's budget.
+    fn send_with_timeouts(
+        &self,
+        request: Request,
+        body_limit: usize,
+        _timeouts: HopTimeouts,
+    ) -> impl Future<Output = Result<Response, TransportError>> + Send {
+        self.send(request, body_limit)
+    }
 }

@@ -271,15 +271,22 @@ login dance is explicit and testable):
   pinned by `rejectsLookalikeDomainClaims` in `ErpCookiesTest.kt`,
   alongside the suffix tests. **The load-bearing control for MITAOE is
   the host pin already in the scaffold jar, and the clean `erp-client`
-  must keep it:** MasterSoft is multi-tenant (`*.mastersofterp.in`, one
+  keeps it:** MasterSoft is multi-tenant (`*.mastersofterp.in`, one
   subdomain per college) and no public-suffix list covers
-  `mastersofterp.in`, so a `Domain=mastersofterp.in` cookie would ride
-  to every other tenant college. Only cookies set by
-  `mitaoe.mastersofterp.in` itself are stored, a `Domain` naming
-  anything but that host is rejected, an accepted `Domain=<ERP host>`
-  is stored host-only, cookies are served back only to that host, and
-  the WebView mirror reseeds Chromium host-only so a parent-domain
-  cookie set while browsing cannot leak to a sibling tenant either.
+  `mastersofterp.in`, so a `Domain=mastersofterp.in` cookie served
+  as scoped would ride to every other tenant college. Only cookies
+  set by `mitaoe.mastersofterp.in` itself are stored and cookies are
+  served back only to that host. In `erp-client`
+  (`rust/erp-client/src/cookies.rs`) a `Domain` naming the ERP host
+  or its immediate parent (`mastersofterp.in`, where ASP.NET
+  commonly scopes the post-login cookie) is accepted but stored
+  host-only — never served to the parent or a sibling tenant —
+  while sibling-tenant, child and foreign domains are rejected.
+  The Android scaffold jar is still stricter (it rejects the parent
+  outright) and the WebView mirror reseeds Chromium host-only so a
+  parent-domain cookie set while browsing cannot leak to a sibling
+  tenant either; aligning the Android jar to accept-and-pin is open
+  (docs/PHASE-F-AUTH-DESIGN.md §2.3).
   Do not describe this jar as full-PSL enforcing; the pin, not the PSL
   subset, is what protects the session.
 - **Session restore/expiry**: a fetch landing back on the login page (or
