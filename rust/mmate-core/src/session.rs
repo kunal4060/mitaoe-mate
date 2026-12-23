@@ -1532,3 +1532,5 @@ pub(crate) struct PendingCookieRestore {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_fix_e;

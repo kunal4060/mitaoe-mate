@@ -108,6 +108,22 @@ class PageHandle<T> internal constructor(
      * joins it.
      */
     suspend fun refresh(trigger: String, user: Boolean = true) {
+        // Try again (and a pull) on a current-term problem reconciles
+        // the semester first: re-running only the page fetch left the
+        // semester list/pick stale even when discovery then landed,
+        // and repeated the same undiscovered-term failure when it
+        // had not. Semester refresh writes the list + pick; the page
+        // refresh after it runs under the reconciled term. A
+        // reconciliation throw never blocks the page refresh itself.
+        if (needsSemesterReconciliation(lastProblem)) {
+            try {
+                SemesterChoice.refresh("retry")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.warn("ui.$id", "semester reconciliation failed: ${e::class.simpleName}")
+            }
+        }
         // A failure is in the state and the log already. Throwable, not
         // attempt's Exception: "never throws" includes a native Error from
         // the watch, which otherwise escaped into the pull-refresh caller.
@@ -311,6 +327,18 @@ internal fun PageContent.payload(): Any? = when (this) {
     is PageContent.GrievanceHistory -> data
     else -> null
 }
+
+/**
+ * Whether a page Try again / pull must reconcile the semester
+ * ([SemesterChoice.refresh]) before re-fetching the page: exactly
+ * when the shown problem is the current term not being discovered
+ * yet (unnamed, conflicting/unusable labels, or discovery's label
+ * pages failing to fetch/parse — all SEMESTER_NEEDED). Any other
+ * problem (offline, sign-in, layout) is the page's own; a semester
+ * refresh there would only repeat the same failure.
+ */
+internal fun needsSemesterReconciliation(problem: Problem?): Boolean =
+    problem?.kind == ProblemKind.SEMESTER_NEEDED
 
 private fun problemIn(status: PageStatus): Problem? = when (status) {
     is PageStatus.Failed -> status.problem

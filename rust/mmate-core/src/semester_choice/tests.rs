@@ -269,3 +269,27 @@ fn pickable_means_an_actual_choice_not_the_fixed_current_term() {
     assert!(!picked(&state(&["SEM3"], None)));
     assert!(!picked(&S::None));
 }
+
+#[test]
+fn reconciled_term_list_shows_ready_and_clears_failure() {
+    // Discovery behind a page/sweep stored the term: the state is
+    // that list, Ready and picked, whatever failure/stale banner
+    // a previous refresh left — and a refresh still in flight
+    // keeps its spinner until it settles.
+    let mut inner = Inner {
+        state: S::Failed { problem: offline() },
+        ..Inner::default()
+    };
+    inner.reconciled(list());
+    assert_eq!(ready(list(), PageActivity::Idle), inner.state);
+    assert!(picked(&inner.state));
+
+    let mut inner = Inner::default();
+    let (seq, seq_gen) = inner.started();
+    inner.reconciled(newer());
+    assert_eq!(ready(newer(), REFRESHING), inner.state);
+    // The in-flight refresh settling as cancelled keeps the
+    // reconciled list, settled.
+    inner.finished(seq, seq_gen, RefreshOutcome::Cancelled);
+    assert_eq!(ready(newer(), PageActivity::Idle), inner.state);
+}

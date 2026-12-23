@@ -41,9 +41,27 @@
 //! offered — there is no global term picker); a combobox whose
 //! id/name names neither is read as the semester combobox only
 //! when its options are the consecutive roman sequence
-//! `I, II, III, …`. No explicit `selected` option, a blank/dash
-//! selection, or conflicting comboboxes leave the label `None` —
-//! never invented, never the first option. Summary
+//! `I, II, III, …` (a leading placeholder option and `Sem I` /
+//! `Sem II` / `Sem III` spellings read the same). Only an
+//! explicit `selected` option counts, in any spelling; a
+//! placeholder (`-- Select Semester --`, `Choose …`), blank or
+//! dash selection prints no label. Labels canonicalise where the
+//! ERP's spellings are proven equivalent: `Sem III` = `III`,
+//! `December 2026` = `DECEMBER 2026`. When the combobox prints
+//! no semester, the anchored fixed text supplies it — the
+//! `Attendance Details (Semester III)` heading segment or a
+//! `Semester : Sem III` label segment, each whole-segment and
+//! before the subject table, so
+//! a notice, footer or table cell cannot poison it; a selected
+//! combobox value governs over the fixed text (a history view
+//! selects a past semester while the fixed text names the
+//! current one), and conflicting comboboxes are never
+//! resurrected by it. No selected option, a placeholder
+//! selection, or conflicting comboboxes otherwise leave the
+//! label `None` — never invented, never the first option — with
+//! the reason available as a slug from
+//! [`attendance_semester_none_reason`] for discovery logging
+//! (the slug never carries a label value). Summary
 //! geometry beyond label/value cells (Shape B's 5x2 block) is
 //! unverified for Shape A, so label/value pairs and a labels-row /
 //! values-row block are both read, anchored on the exact labels.
@@ -107,10 +125,151 @@ fn checked_term_label(field: &str, value: Option<String>) -> ErpResult<Option<St
     Ok(value)
 }
 
+const ROMAN_SEMESTERS: [&str; 12] = [
+    "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII",
+];
+
+/// Canonical semester identity: the ERP prints the same semester
+/// as `III` (course rows, attendance combobox) and as fixed text
+/// `Sem III` / `Semester III`; those spellings are one term, so
+/// they canonicalise to the bare roman numeral the rows print.
+/// Anything else rides verbatim (whitespace collapsed) — no
+/// other equivalence is assumed.
+fn canonical_semester(label: &str) -> String {
+    let collapsed = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut words = collapsed.split_whitespace();
+    let roman = match (words.next(), words.next(), words.next()) {
+        (Some(only), None, None) => Some(only),
+        (Some(prefix), Some(value), None)
+            if prefix
+                .trim_end_matches(['.', ':', '-'])
+                .eq_ignore_ascii_case("sem")
+                || prefix
+                    .trim_end_matches(['.', ':', '-'])
+                    .eq_ignore_ascii_case("semester") =>
+        {
+            Some(value)
+        }
+        _ => None,
+    };
+    match roman {
+        Some(value)
+            if ROMAN_SEMESTERS
+                .iter()
+                .any(|want| value.eq_ignore_ascii_case(want)) =>
+        {
+            value.to_ascii_uppercase()
+        }
+        _ => collapsed,
+    }
+}
+
+/// Canonical session identity: `December 2026` and the ERP's
+/// printed `DECEMBER 2026` are one session; a month-name + year
+/// label canonicalises to the printed uppercase form. Other
+/// session shapes (`2025-26`) ride verbatim.
+fn canonical_session(label: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "JANUARY",
+        "FEBRUARY",
+        "MARCH",
+        "APRIL",
+        "MAY",
+        "JUNE",
+        "JULY",
+        "AUGUST",
+        "SEPTEMBER",
+        "OCTOBER",
+        "NOVEMBER",
+        "DECEMBER",
+    ];
+    let collapsed = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut words = collapsed.split_whitespace();
+    if let (Some(month), Some(year), None) = (words.next(), words.next(), words.next())
+        && MONTHS.iter().any(|want| month.eq_ignore_ascii_case(want))
+        && year.len() == 4
+        && year.bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("{} {year}", month.to_ascii_uppercase());
+    }
+    collapsed
+}
+
+fn canonical_term(key: &str, label: &str) -> String {
+    if key == "semester" {
+        canonical_semester(label)
+    } else {
+        canonical_session(label)
+    }
+}
+
+/// A combobox placeholder selection (`-- Select Semester --`,
+/// `Choose Session`, blank, dash) prints no term label.
+fn is_placeholder_term(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() || matches!(value, "-" | "–" | "—" | "--") {
+        return true;
+    }
+    let words: Vec<String> = value
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect();
+    words
+        .iter()
+        .any(|word| matches!(word.as_str(), "select" | "choose" | "pick"))
+        || matches!(
+            words.join(" ").as_str(),
+            "semester"
+                | "session"
+                | "all"
+                | "all semesters"
+                | "all sessions"
+                | "none"
+                | "na"
+                | "n a"
+        )
+}
+
 pub fn parse_attendance(html: &str, fetched_at_unix: u64) -> ErpResult<AttendanceData> {
+    parse_attendance_with_reason(html, fetched_at_unix).map(|(data, _)| data)
+}
+
+/// Why [`parse_attendance`] would leave `semester` as `None`, as
+/// a stable slug for discovery logging — `None` when a semester
+/// is printed. Slugs: `no_semester_combobox`,
+/// `semester_combobox_no_selected_option`,
+/// `semester_combobox_placeholder_selected`,
+/// `semester_combobox_blank_selected`,
+/// `conflicting_semester_comboboxes`,
+/// `conflicting_fixed_semester_text`, `mock_no_semester_label`
+/// (fixture format only), and the parse-failure slugs
+/// `layout_drift` / `session_expired`. A slug never carries a
+/// label value, so it is safe to log beside the page slug.
+pub fn attendance_semester_none_reason(html: &str) -> Option<&'static str> {
+    match parse_attendance_with_reason(html, 0) {
+        Ok((data, reason)) => {
+            if data.semester.is_some() {
+                None
+            } else {
+                reason
+            }
+        }
+        Err(ErpError::SessionExpired) => Some("session_expired"),
+        Err(_) => Some("layout_drift"),
+    }
+}
+
+fn parse_attendance_with_reason(
+    html: &str,
+    fetched_at_unix: u64,
+) -> ErpResult<(AttendanceData, Option<&'static str>)> {
     // Mock fallback kept for the fixture suite; remove before ship.
     if has_mock_marker(html) {
-        parse_mock_attendance(html, fetched_at_unix)
+        let data = parse_mock_attendance(html, fetched_at_unix)?;
+        let reason = data.semester.is_none().then_some("mock_no_semester_label");
+        Ok((data, reason))
     } else {
         parse_real_attendance(html, fetched_at_unix)
     }
@@ -312,31 +471,81 @@ struct RealRow {
     has_code_link: bool,
 }
 
-/// One term label as the page's comboboxes print it: absent,
-/// one agreed selected value, or conflicting selections
-/// (ambiguous — reads as absent, never first-wins).
+/// One term label as the page prints it: absent (with the reason
+/// slug — see [`attendance_semester_none_reason`]), one agreed
+/// value, or conflicting prints (ambiguous — reads as absent,
+/// never first-wins, and never resurrected by another source).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PrintedLabel {
-    Absent,
+    Absent(&'static str),
     Value(String),
-    Conflict,
+    Conflict(&'static str),
 }
 
 impl PrintedLabel {
-    fn merge(&mut self, value: String) {
+    fn merge(&mut self, value: String, conflict_reason: &'static str) {
         match self {
-            PrintedLabel::Absent => *self = PrintedLabel::Value(value),
+            PrintedLabel::Absent(_) => *self = PrintedLabel::Value(value),
             PrintedLabel::Value(existing) if *existing == value => {}
-            PrintedLabel::Value(_) => *self = PrintedLabel::Conflict,
-            PrintedLabel::Conflict => {}
+            PrintedLabel::Value(_) => *self = PrintedLabel::Conflict(conflict_reason),
+            PrintedLabel::Conflict(_) => {}
+        }
+    }
+
+    /// Record an absent print (a combobox with no selected
+    /// option, a placeholder selection, …). A value or conflict
+    /// already recorded stands; between absent reasons the more
+    /// specific one wins (a placeholder selection explains more
+    /// than a missing combobox).
+    fn merge_absent(&mut self, reason: &'static str) {
+        if let PrintedLabel::Absent(existing) = self
+            && absent_reason_rank(reason) > absent_reason_rank(existing)
+        {
+            *existing = reason;
         }
     }
 
     fn into_option(self) -> Option<String> {
         match self {
             PrintedLabel::Value(value) => Some(value),
-            PrintedLabel::Absent | PrintedLabel::Conflict => None,
+            PrintedLabel::Absent(_) | PrintedLabel::Conflict(_) => None,
         }
+    }
+
+    fn none_reason(&self) -> Option<&'static str> {
+        match self {
+            PrintedLabel::Value(_) => None,
+            PrintedLabel::Absent(reason) | PrintedLabel::Conflict(reason) => Some(reason),
+        }
+    }
+}
+
+/// Specificity of an absent-reason slug, for [`PrintedLabel`]
+/// merging: a printed placeholder selection is stronger evidence
+/// about why no label printed than no combobox at all.
+fn absent_reason_rank(reason: &str) -> u8 {
+    match reason {
+        "semester_combobox_placeholder_selected" | "session_combobox_placeholder_selected" => 4,
+        "semester_combobox_blank_selected" | "session_combobox_blank_selected" => 3,
+        "semester_combobox_no_selected_option" | "session_combobox_no_selected_option" => 2,
+        _ => 1,
+    }
+}
+
+/// Resolve the semester label from the combobox print and the
+/// anchored fixed text (module docs): a selected combobox value
+/// governs (history view), conflicting comboboxes stay unknown,
+/// and the fixed text supplies the label only when the combobox
+/// prints none. Fixed-text prints that conflict with each other
+/// stay unknown with their own reason slug.
+fn resolve_semester(combobox: PrintedLabel, fixed: PrintedLabel) -> PrintedLabel {
+    match combobox {
+        PrintedLabel::Value(_) | PrintedLabel::Conflict(_) => combobox,
+        PrintedLabel::Absent(reason) => match fixed {
+            PrintedLabel::Value(_) => fixed,
+            PrintedLabel::Conflict(_) => PrintedLabel::Conflict("conflicting_fixed_semester_text"),
+            PrintedLabel::Absent(_) => PrintedLabel::Absent(reason),
+        },
     }
 }
 
@@ -347,9 +556,16 @@ struct RealScan {
     /// Selected semester/session combobox values (see module docs).
     semester: PrintedLabel,
     session: PrintedLabel,
+    /// Anchored fixed-semester text prints, each with the number
+    /// of table rows completed when it was seen — only prints
+    /// before the subject table count (poisoning guard).
+    fixed_semester: Vec<(String, usize)>,
 }
 
-fn parse_real_attendance(html: &str, fetched_at_unix: u64) -> ErpResult<AttendanceData> {
+fn parse_real_attendance(
+    html: &str,
+    fetched_at_unix: u64,
+) -> ErpResult<(AttendanceData, Option<&'static str>)> {
     if html.len() > MAX_BODY_BYTES {
         return Err(ErpError::layout(
             PAGE,
@@ -765,15 +981,28 @@ fn parse_real_attendance(html: &str, fetched_at_unix: u64) -> ErpResult<Attendan
         )?,
     };
 
-    Ok(AttendanceData {
-        // Selected combobox options as printed (see module docs);
-        // absent/conflicting stays `None`, never invented.
-        semester: checked_term_label("semester combobox", scan.semester.into_option())?,
-        session: checked_term_label("session combobox", scan.session.into_option())?,
-        summary,
-        courses,
-        fetched_at_unix,
-    })
+    // Semester: selected combobox governs, anchored fixed text
+    // (before the subject table only) supplies it when the
+    // combobox prints none; absent/conflicting stays `None`,
+    // never invented, with its reason slug.
+    let mut fixed = PrintedLabel::Absent("no_fixed_semester_text");
+    for (value, rows_seen) in &scan.fixed_semester {
+        if *rows_seen <= header_index {
+            fixed.merge(value.clone(), "conflicting_fixed_semester_text");
+        }
+    }
+    let semester_label = resolve_semester(scan.semester.clone(), fixed);
+    let semester_reason = semester_label.none_reason();
+    Ok((
+        AttendanceData {
+            semester: checked_term_label("semester", semester_label.into_option())?,
+            session: checked_term_label("session combobox", scan.session.into_option())?,
+            summary,
+            courses,
+            fetched_at_unix,
+        },
+        semester_reason,
+    ))
 }
 
 /// The ListView empty-template wording, whole phrase only: a
@@ -1180,9 +1409,11 @@ fn is_hidden_attrs(attrs: &str) -> bool {
 /// when its `id`/`name` says so; a combobox naming neither counts
 /// as the semester one only when its options are the consecutive
 /// roman sequence from `I` (the real dropdown offers `I`/`II`
-/// beside the selected `III`). Only an explicit `selected`
-/// option counts — the browser's first-option default is not a
-/// print — and a blank/dash selection is absent.
+/// beside the selected `III`), allowing a leading placeholder
+/// option and `Sem I` / `Sem II` / `Sem III` spellings. Only an
+/// explicit `selected` option counts — the browser's first-option
+/// default is not a print — and a placeholder/blank selection
+/// prints no label; each absent outcome records its reason slug.
 fn read_term_combobox(attrs: &str, inner: &str, scan: &mut RealScan) {
     // Options: (display text, value attribute, explicitly selected).
     let mut options: Vec<(String, Option<String>, bool)> = Vec::new();
@@ -1206,11 +1437,14 @@ fn read_term_combobox(attrs: &str, inner: &str, scan: &mut RealScan) {
         };
         let option_attrs = inner.get(after_name..close).unwrap_or_default();
         let text_start = close + 1;
-        let text_end = inner
-            .get(text_start..)
-            .and_then(|tail| tail.find('<'))
-            .map_or(inner.len(), |rel| text_start + rel);
-        let text = cell_text(inner.get(text_start..text_end).unwrap_or_default());
+        // Option body up to its close or the next option; inline
+        // tags inside it are print furniture (`<span>III</span>`).
+        let text_end = ["</option", "<option"]
+            .iter()
+            .filter_map(|needle| find_ascii_ci(inner, needle, text_start))
+            .min()
+            .unwrap_or(inner.len());
+        let text = option_text(inner.get(text_start..text_end).unwrap_or_default());
         let value = attr_value(option_attrs, "value").map(cell_text);
         let selected = attr_value(option_attrs, "selected").is_some();
         options.push((text, value, selected));
@@ -1236,36 +1470,140 @@ fn read_term_combobox(attrs: &str, inner: &str, scan: &mut RealScan) {
             option.0.clone()
         }
     };
-    let roman_sequence = options.len() >= 2
-        && options.iter().enumerate().all(|(index, option)| {
-            const ROMAN: [&str; 12] = [
-                "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII",
-            ];
-            ROMAN
-                .get(index)
-                .is_some_and(|want| display(option).eq_ignore_ascii_case(want))
-        });
-    let target = match (names_semester, names_session) {
-        (true, false) => &mut scan.semester,
-        (false, true) => &mut scan.session,
-        (false, false) if roman_sequence => &mut scan.semester,
+    // Consecutive roman sequence from `I`, after any leading
+    // placeholder options, in bare or `Sem …` spelling.
+    let roman_options: Vec<String> = options
+        .iter()
+        .map(&display)
+        .skip_while(|text| is_placeholder_term(text))
+        .map(|text| canonical_semester(&text))
+        .collect();
+    let roman_sequence = roman_options.len() >= 2
+        && roman_options
+            .iter()
+            .enumerate()
+            .all(|(index, value)| ROMAN_SEMESTERS.get(index).is_some_and(|want| value == want));
+    let (target, key) = match (names_semester, names_session) {
+        (true, false) => (&mut scan.semester, "semester"),
+        (false, true) => (&mut scan.session, "session"),
+        (false, false) if roman_sequence => (&mut scan.semester, "semester"),
         // Names both (ambiguous control) or neither without the
         // roman shape: not a term combobox this page verified.
         _ => return,
     };
+    let conflict_reason = if key == "semester" {
+        "conflicting_semester_comboboxes"
+    } else {
+        "conflicting_session_comboboxes"
+    };
+    let mut any_selected = false;
     for option in options.iter().filter(|option| option.2) {
+        any_selected = true;
         let value = display(option);
         let value = value.trim().to_string();
-        // Blank, dash and placeholder (`-- Select Semester --`)
-        // selections print no term label.
-        let placeholder = value
-            .to_ascii_lowercase()
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word == "select");
-        if !value.is_empty() && !matches!(value.as_str(), "-" | "–" | "—") && !placeholder {
-            target.merge(value);
+        if value.is_empty() || matches!(value.as_str(), "-" | "–" | "—" | "--") {
+            target.merge_absent(if key == "semester" {
+                "semester_combobox_blank_selected"
+            } else {
+                "session_combobox_blank_selected"
+            });
+        } else if is_placeholder_term(&value) {
+            target.merge_absent(if key == "semester" {
+                "semester_combobox_placeholder_selected"
+            } else {
+                "session_combobox_placeholder_selected"
+            });
+        } else {
+            target.merge(canonical_term(key, &value), conflict_reason);
         }
     }
+    if !any_selected {
+        target.merge_absent(if key == "semester" {
+            "semester_combobox_no_selected_option"
+        } else {
+            "session_combobox_no_selected_option"
+        });
+    }
+}
+
+/// Anchored fixed-semester text in one printed segment (module
+/// docs): the `Attendance Details (Semester III)` heading or a
+/// `Semester : Sem III` / `Current Semester : III` label — each
+/// the whole segment, so a sentence mentioning a semester
+/// supplies nothing. Returns the canonical roman semester.
+fn fixed_semester_segment(segment: &str) -> Option<String> {
+    let segment = segment.trim().trim_end_matches(['.', ':', ',']);
+    let lower = segment.to_ascii_lowercase();
+    // Heading parenthetical.
+    for phrase in ["attendance details", "student attendance details"] {
+        if let Some(rest) = lower.strip_prefix(phrase)
+            && !rest.chars().next().is_some_and(|c| c.is_alphanumeric())
+            && let Some(inner) = rest.trim_start().strip_prefix('(')
+            && let Some(inner) = inner.strip_suffix(')')
+        {
+            let canonical = canonical_semester(inner.trim());
+            // `(Semester III)` / `(Sem III)` / `(III)` only: the
+            // canonicaliser leaves other text non-roman.
+            let inner_words = inner.split_whitespace().count();
+            if ROMAN_SEMESTERS.contains(&canonical.as_str()) && inner_words <= 2 {
+                return Some(canonical);
+            }
+            return None;
+        }
+    }
+    // Label segment: `Semester : Sem III`, `Current Semester = III`.
+    for label in ["current semester", "semester"] {
+        if let Some(rest) = lower.strip_prefix(label)
+            && let Some(value) = rest.trim_start().strip_prefix([':', '=']).map(str::trim)
+        {
+            let canonical = canonical_semester(value);
+            if ROMAN_SEMESTERS.contains(&canonical.as_str())
+                && value.split_whitespace().count() <= 2
+            {
+                return Some(canonical);
+            }
+            return None;
+        }
+    }
+    // A standalone `Sem III` segment is deliberately not read:
+    // any widget on the page could print one, so it is not an
+    // anchor for this table's term.
+    None
+}
+
+/// Printed text of an option body: inline tags stripped
+/// quote-aware, entities decoded, whitespace collapsed.
+fn option_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        match raw.get(i..).and_then(|tail| tail.find('<')) {
+            Some(rel) => {
+                out.push_str(raw.get(i..i + rel).unwrap_or_default());
+                out.push(' ');
+                i = tag_close(raw, i + rel).map_or(raw.len(), |end| end + 1);
+            }
+            None => {
+                out.push_str(raw.get(i..).unwrap_or_default());
+                break;
+            }
+        }
+    }
+    cell_text(&out)
+}
+/// End one printed segment: if it is anchored fixed-semester
+/// text, record it with the completed-row count at this point
+/// (only prints before the subject table count — see
+/// `parse_real_attendance`).
+fn flush_fixed_segment(segment: &mut String, overflow: &mut bool, scan: &mut RealScan) {
+    if !*overflow {
+        let text = cell_text(segment);
+        if let Some(semester) = fixed_semester_segment(&text) {
+            scan.fixed_semester.push((semester, scan.rows.len()));
+        }
+    }
+    segment.clear();
+    *overflow = false;
 }
 
 fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
@@ -1281,9 +1619,15 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
         rows: Vec::new(),
         has_list_view: false,
         has_password_input: false,
-        semester: PrintedLabel::Absent,
-        session: PrintedLabel::Absent,
+        semester: PrintedLabel::Absent("no_semester_combobox"),
+        session: PrintedLabel::Absent("no_session_combobox"),
+        fixed_semester: Vec::new(),
     };
+    // Visible non-cell printed text, accumulated between
+    // block-level tags for the anchored fixed-semester scan
+    // (module docs). Overlong text is not a heading segment.
+    let mut segment = String::new();
+    let mut segment_overflow = false;
     // Open elements: (tag name, carries the lvAttendanceDetails
     // segment, hidden). Hidden content is not printed content.
     let mut stack: Vec<(String, bool, bool)> = Vec::new();
@@ -1298,21 +1642,36 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
 
     while index < bytes.len() {
         let Some(lt) = html.get(index..).and_then(|tail| tail.find('<')) else {
+            // Trailing text after the last tag.
+            if hidden_depth == 0 && cells.is_empty() {
+                let text = html.get(index..).unwrap_or_default();
+                if segment.len() + text.len() > 512 {
+                    segment_overflow = true;
+                } else {
+                    segment.push_str(text);
+                }
+            }
             break;
         };
         let lt = index + lt;
-        // Text before the tag belongs to the open cell, if any.
-        if hidden_depth == 0
-            && let Some(cell) = cells.last_mut()
-        {
+        // Text before the tag belongs to the open cell, if any;
+        // visible non-cell text joins the printed segment the
+        // fixed-semester scan reads.
+        if hidden_depth == 0 {
             let text = html.get(index..lt).unwrap_or_default();
-            if cell.text.len() + text.len() > MAX_CELL_BYTES {
-                return Err(ErpError::layout(
-                    PAGE,
-                    format!("table cell exceeds {MAX_CELL_BYTES} byte parser cap"),
-                ));
+            if let Some(cell) = cells.last_mut() {
+                if cell.text.len() + text.len() > MAX_CELL_BYTES {
+                    return Err(ErpError::layout(
+                        PAGE,
+                        format!("table cell exceeds {MAX_CELL_BYTES} byte parser cap"),
+                    ));
+                }
+                cell.text.push_str(text);
+            } else if segment.len() + text.len() > 512 {
+                segment_overflow = true;
+            } else {
+                segment.push_str(text);
             }
-            cell.text.push_str(text);
         }
         let tail = html.get(lt..).unwrap_or_default();
         if tail.starts_with("<!--") {
@@ -1370,6 +1729,59 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
         let attrs = html.get(name_end..close).unwrap_or_default();
         let self_closing = attrs.trim_end().ends_with('/');
         index = close + 1;
+
+        // Printed-segment boundaries for the fixed-semester
+        // scan: block-level tags flush the segment, inline tags
+        // are spaces inside it (a heading split across spans
+        // still reads whole).
+        const BLOCK: [&str; 36] = [
+            "address",
+            "article",
+            "aside",
+            "blockquote",
+            "br",
+            "caption",
+            "dd",
+            "div",
+            "dl",
+            "dt",
+            "fieldset",
+            "figcaption",
+            "figure",
+            "footer",
+            "form",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "header",
+            "hr",
+            "legend",
+            "li",
+            "main",
+            "nav",
+            "noscript",
+            "ol",
+            "p",
+            "script",
+            "section",
+            "select",
+            "style",
+            "table",
+            "template",
+        ];
+        if BLOCK.contains(&name.as_str())
+            || matches!(
+                name.as_str(),
+                "td" | "th" | "tr" | "textarea" | "title" | "ul"
+            )
+        {
+            flush_fixed_segment(&mut segment, &mut segment_overflow, &mut scan);
+        } else if !closing && hidden_depth == 0 && cells.is_empty() && segment.len() <= 512 {
+            segment.push(' ');
+        }
 
         if closing {
             let was_hidden = hidden_depth > 0;
@@ -1558,6 +1970,7 @@ fn scan_table_rows(html: &str) -> ErpResult<RealScan> {
             stack.push((name, carries_list_view, false));
         }
     }
+    flush_fixed_segment(&mut segment, &mut segment_overflow, &mut scan);
     // EOF: close whatever is still open (truncated-but-readable tail
     // rows still have to pass every column/count check downstream).
     while !rows.is_empty() {

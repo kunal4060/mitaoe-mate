@@ -20,13 +20,24 @@
 //! verbatim (whitespace removed) as the join identity. Credits are
 //! required and strict plain decimals; no total/footer value is
 //! stored or invented. Page session/semester come from the page's
-//! own selected dropdown / `Session :` label / heading
-//! parenthetical (`Course Registered (DECEMBER 2026)`, the shape
-//! the 23 Dec 2026 browser check printed — no `Session :` label
-//! and no picker on the real page) when printed, else from the
-//! rows when they unanimously agree — never invented. Printed
-//! sources that disagree leave the label unknown, never
-//! first-wins.
+//! own selected dropdown / `Session :` / `Semester : Sem III`
+//! label / heading parenthetical (`Course Registered (DECEMBER
+//! 2026)`, the shape the 23 Dec 2026 browser check printed — no
+//! `Session :` label and no picker on the real page; the current
+//! semester is fixed printed text, not a control) when printed,
+//! else from the rows when they unanimously agree — never
+//! invented. Printed sources that disagree — with each other or
+//! with unanimous rows — leave the label unknown, never
+//! first-wins and never a page value overriding unanimous rows;
+//! a printed conflict is not resurrected by the rows either.
+//! Labels are canonicalised for identity only where the ERP's own
+//! spellings are proven equivalent: `Sem III` / `Semester III` /
+//! `III` are one semester (`III`), and `December 2026` /
+//! `DECEMBER 2026` one session (`DECEMBER 2026`). The heading
+//! scan is anchored: the heading phrase must start its printed
+//! segment, its parenthetical must end that segment, and it must
+//! precede the anchored course table — a notice, footer or
+//! other-tab mention cannot poison the term identity.
 //! Bodies carrying the mock marker still parse through the mock
 //! fixture format (fallback for the fixture suite); a body with
 //! neither the marker nor the exact header is layout drift, never
@@ -85,6 +96,160 @@ fn checked_term_label(field: &str, value: Option<String>) -> ErpResult<Option<St
         }
     }
     Ok(value)
+}
+
+const ROMAN_SEMESTERS: [&str; 12] = [
+    "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII",
+];
+
+/// Canonical semester identity: the ERP prints the same semester
+/// as `III` (course rows, attendance combobox) and as fixed text
+/// `Sem III` / `Semester III`; those spellings are one term, so
+/// they canonicalise to the bare roman numeral the rows print.
+/// Anything else rides verbatim (whitespace collapsed) — no
+/// other equivalence is assumed.
+fn canonical_semester(label: &str) -> String {
+    let collapsed = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut words = collapsed.split_whitespace();
+    let roman = match (words.next(), words.next(), words.next()) {
+        (Some(only), None, None) => Some(only),
+        (Some(prefix), Some(value), None)
+            if prefix
+                .trim_end_matches(['.', ':', '-'])
+                .eq_ignore_ascii_case("sem")
+                || prefix
+                    .trim_end_matches(['.', ':', '-'])
+                    .eq_ignore_ascii_case("semester") =>
+        {
+            Some(value)
+        }
+        _ => None,
+    };
+    match roman {
+        Some(value)
+            if ROMAN_SEMESTERS
+                .iter()
+                .any(|want| value.eq_ignore_ascii_case(want)) =>
+        {
+            value.to_ascii_uppercase()
+        }
+        _ => collapsed,
+    }
+}
+
+/// Canonical session identity: `December 2026` and the ERP's
+/// printed `DECEMBER 2026` are one session; a month-name + year
+/// label canonicalises to the printed uppercase form. Other
+/// session shapes (`2025-26`) ride verbatim.
+fn canonical_session(label: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "JANUARY",
+        "FEBRUARY",
+        "MARCH",
+        "APRIL",
+        "MAY",
+        "JUNE",
+        "JULY",
+        "AUGUST",
+        "SEPTEMBER",
+        "OCTOBER",
+        "NOVEMBER",
+        "DECEMBER",
+    ];
+    let collapsed = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut words = collapsed.split_whitespace();
+    if let (Some(month), Some(year), None) = (words.next(), words.next(), words.next())
+        && MONTHS.iter().any(|want| month.eq_ignore_ascii_case(want))
+        && year.len() == 4
+        && year.bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("{} {year}", month.to_ascii_uppercase());
+    }
+    collapsed
+}
+
+fn canonical_term(key: &str, label: &str) -> String {
+    if key == "semester" {
+        canonical_semester(label)
+    } else {
+        canonical_session(label)
+    }
+}
+
+/// One printed term label from the page's own sources: absent,
+/// one agreed canonical value, or conflicting prints. Conflict
+/// is distinct from absent — it must not fall through to another
+/// source (or the rows) and resurrect a guess.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrintedTerm {
+    Absent,
+    Value(String),
+    Conflict,
+}
+
+impl PrintedTerm {
+    fn merge(&mut self, value: String) {
+        match self {
+            PrintedTerm::Absent => *self = PrintedTerm::Value(value),
+            PrintedTerm::Value(existing) if *existing == value => {}
+            PrintedTerm::Value(_) => *self = PrintedTerm::Conflict,
+            PrintedTerm::Conflict => {}
+        }
+    }
+
+    fn merge_term(&mut self, other: PrintedTerm) {
+        match other {
+            PrintedTerm::Absent => {}
+            PrintedTerm::Value(value) => self.merge(value),
+            PrintedTerm::Conflict => *self = PrintedTerm::Conflict,
+        }
+    }
+
+    /// Resolve against the rows' unanimous value: a printed
+    /// conflict stays unknown, a printed value that contradicts
+    /// unanimous rows stays unknown (never an override), and
+    /// absent falls back to the rows. Mixed rows (no unanimous
+    /// value — a backlog row beside current rows) do not veto a
+    /// printed page value.
+    fn resolve(self, unanimous_rows: Option<String>) -> Option<String> {
+        match self {
+            PrintedTerm::Conflict => None,
+            PrintedTerm::Value(value) => match unanimous_rows {
+                Some(rows) if rows != value => None,
+                _ => Some(value),
+            },
+            PrintedTerm::Absent => unanimous_rows,
+        }
+    }
+}
+
+/// A combobox placeholder selection (`-- Select Semester --`,
+/// `Choose Session`, blank, dash) prints no term label.
+fn is_placeholder_term(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() || is_dash(value) {
+        return true;
+    }
+    let words: Vec<String> = value
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect();
+    words
+        .iter()
+        .any(|word| matches!(word.as_str(), "select" | "choose" | "pick"))
+        || matches!(
+            words.join(" ").as_str(),
+            "semester"
+                | "session"
+                | "all"
+                | "all semesters"
+                | "all sessions"
+                | "none"
+                | "na"
+                | "n a"
+        )
 }
 
 /// Mock-fixture extraction (fallback; see module docs).
@@ -241,29 +406,27 @@ fn parse_real_course_registered(
         ));
     }
     let visible = visible_html(html);
-    // Session sources, in print order of authority: the page's own
-    // dropdown/`Session :` label and the heading parenthetical.
-    // Both printed and disagreeing (or two headings disagreeing)
-    // is ambiguous — unknown, and the rows do not resurrect a
-    // guess over a printed conflict. Neither printed falls back
-    // to unanimous rows (the real grid prints no session column,
-    // so that is `None` there — term discovery then composes the
-    // session from another page's label).
+    // Printed sources merge as equals: the page's own
+    // dropdown/label and the heading parenthetical. Any
+    // disagreement — between printed sources, or between a
+    // printed value and unanimous rows — is ambiguous and stays
+    // unknown; no source overrides another and the rows never
+    // resurrect a guess over a printed conflict. Nothing printed
+    // falls back to unanimous rows (the real grid prints no
+    // session column, so session is `None` there — term discovery
+    // then composes it from another page's label).
+    let (heading_session, heading_semester) = heading_terms(&visible);
+    let mut printed_session = page_term(&visible, "session");
+    printed_session.merge_term(heading_session);
     let session = checked_term_label(
         "session",
-        match (page_term(&visible, "session"), heading_session(&visible)) {
-            (Some(printed), Some(Some(heading))) if printed != heading => None,
-            (Some(printed), None) | (Some(printed), Some(Some(_))) => Some(printed),
-            (None, Some(Some(heading))) => Some(heading),
-            (None, None) => unanimous(courses.iter().map(|c| &c.session)),
-            // Conflicting heading prints: one of them necessarily
-            // disagrees with any other source, so no source wins.
-            (_, Some(None)) => None,
-        },
+        printed_session.resolve(unanimous(courses.iter().map(|c| &c.session))),
     )?;
+    let mut printed_semester = page_term(&visible, "semester");
+    printed_semester.merge_term(heading_semester);
     let semester = checked_term_label(
         "semester",
-        page_term(&visible, "semester").or_else(|| unanimous(courses.iter().map(|c| &c.semester))),
+        printed_semester.resolve(unanimous(courses.iter().map(|c| &c.semester))),
     )?;
     Ok(CourseRegisteredData {
         session,
@@ -289,28 +452,36 @@ fn unanimous<'a>(values: impl Iterator<Item = &'a Option<String>>) -> Option<Str
     found.map(str::to_string)
 }
 
-/// Page-level term as the page itself prints it: the selected option
-/// of a session/semester dropdown, else a `Session : 2025-26` label.
-/// Conflicting prints are ambiguous and read as absent.
-fn page_term(visible: &str, key: &str) -> Option<String> {
-    // A conflicting dropdown print is ambiguous, not absent: it
-    // must not fall through to the label, which would mask the
-    // conflict with whichever value the label happens to print.
-    match selected_option(visible, key) {
-        Some(value) => value,
-        None => labelled_term(visible, key),
-    }
+/// Page-level term as the page itself prints it: the selected
+/// option of a session/semester dropdown and a `Session : …` /
+/// `Semester : Sem III` label, merged as equals — disagreement
+/// between them is a conflict, not a dropdown override.
+fn page_term(visible: &str, key: &str) -> PrintedTerm {
+    let mut printed = selected_option(visible, key);
+    printed.merge_term(labelled_term(visible, key));
+    printed
 }
 
-/// Outer `None` = no matching dropdown printed a value; inner
-/// `None` = matching dropdowns conflict (ambiguous, see
-/// [`page_term`]).
-fn selected_option(visible: &str, key: &str) -> Option<Option<String>> {
+/// Selected option of every visible dropdown whose tag names the
+/// term. Only an explicit `selected` option counts (any spelling:
+/// `selected`, `selected="selected"`, `SELECTED`); a placeholder
+/// selection prints no label, and conflicting selections are a
+/// conflict, never first-wins.
+fn selected_option(visible: &str, key: &str) -> PrintedTerm {
     let lower = visible.to_ascii_lowercase();
-    let mut found: Option<String> = None;
+    let mut found = PrintedTerm::Absent;
     let mut i = 0;
     while let Some(rel) = lower.get(i..).unwrap_or_default().find("<select") {
         let start = i + rel;
+        // `<selectx>` is not a dropdown.
+        if lower
+            .as_bytes()
+            .get(start + "<select".len())
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+        {
+            i = start + "<select".len();
+            continue;
+        }
         let Some(open_end) = tag_end(visible, start) else {
             break;
         };
@@ -323,6 +494,14 @@ fn selected_option(visible: &str, key: &str) -> Option<Option<String>> {
             let mut j = open_end + 1;
             while let Some(rel) = lower.get(j..select_end).unwrap_or_default().find("<option") {
                 let opt_start = j + rel;
+                if lower
+                    .as_bytes()
+                    .get(opt_start + "<option".len())
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+                {
+                    j = opt_start + "<option".len();
+                    continue;
+                }
                 let Some(opt_end) = tag_end(visible, opt_start) else {
                     break;
                 };
@@ -330,12 +509,21 @@ fn selected_option(visible: &str, key: &str) -> Option<Option<String>> {
                     lower.get(opt_start..opt_end).unwrap_or_default(),
                     "selected",
                 ) {
-                    let text_end = lower
-                        .get(opt_end + 1..select_end)
-                        .unwrap_or_default()
-                        .find('<')
-                        .map_or(select_end, |end| opt_end + 1 + end);
-                    let text = cell_text(visible.get(opt_end + 1..text_end).unwrap_or_default());
+                    // Option text may carry inline tags; the
+                    // printed text is the whole option body up to
+                    // its close or the next option.
+                    let body_end = ["</option", "<option"]
+                        .iter()
+                        .filter_map(|needle| {
+                            lower
+                                .get(opt_end + 1..select_end)
+                                .unwrap_or_default()
+                                .find(needle)
+                                .map(|end| opt_end + 1 + end)
+                        })
+                        .min()
+                        .unwrap_or(select_end);
+                    let text = cell_text(visible.get(opt_end + 1..body_end).unwrap_or_default());
                     let value = if text.is_empty() {
                         attr_value(visible.get(opt_start..opt_end).unwrap_or_default(), "value")
                             .unwrap_or_default()
@@ -343,12 +531,8 @@ fn selected_option(visible: &str, key: &str) -> Option<Option<String>> {
                         text
                     };
                     let value = value.trim().to_string();
-                    if !value.is_empty() && !is_dash(&value) {
-                        match &found {
-                            None => found = Some(value),
-                            Some(existing) if *existing == value => {}
-                            Some(_) => return Some(None),
-                        }
+                    if !is_placeholder_term(&value) {
+                        found.merge(canonical_term(key, &value));
                     }
                 }
                 j = opt_end + 1;
@@ -356,21 +540,22 @@ fn selected_option(visible: &str, key: &str) -> Option<Option<String>> {
         }
         i = select_end;
     }
-    found.map(Some)
+    found
 }
 
-/// `Session : 2025-26` / `Semester = Sem 5` printed as page text.
-/// The colon/equals is required, so the table's own Session/Semester
-/// headers never supply a value; the capture stops at the next tag
-/// or term label and is at most three words, so surrounding chrome
-/// cannot pour into the term identity.
-fn labelled_term(visible: &str, key: &str) -> Option<String> {
+/// `Session : DECEMBER 2026` / `Semester : Sem III` printed as
+/// page text. The colon/equals is required, so the table's own
+/// Session/Semester headers never supply a value. A semester
+/// value needs no digit — `Sem III` is the fixed printed text —
+/// while a session value must carry its year/digits. Conflicting
+/// label prints are a conflict, not absent.
+fn labelled_term(visible: &str, key: &str) -> PrintedTerm {
     // Text only: a `Session :` spelled inside an attribute value
     // (a title, a session-encrypted href) is not a printed label,
     // and its tail must never become the term identity.
     let visible = &text_only(visible);
     let lower = visible.to_ascii_lowercase();
-    let mut found: Option<String> = None;
+    let mut found = PrintedTerm::Absent;
     let mut i = 0;
     while let Some(rel) = lower.get(i..).unwrap_or_default().find(key) {
         let start = i + rel;
@@ -399,8 +584,7 @@ fn labelled_term(visible: &str, key: &str) -> Option<String> {
             // into the term identity. Only blank segments are
             // crossed, and only a few, for a value printed in a
             // child element (`Session : <span>DECEMBER 2026</span>`);
-            // the first non-blank segment is the whole capture,
-            // digit or not.
+            // the first non-blank segment is the whole capture.
             let mut text = String::new();
             for segment in value.split('|').take(4) {
                 text = cell_text(segment);
@@ -408,30 +592,16 @@ fn labelled_term(visible: &str, key: &str) -> Option<String> {
                     break;
                 }
             }
-            // `Session : 2025-26 Semester : Sem 5` in one text node:
-            // the next label ends this value.
+            // `Session : 2025-26 Semester : Sem III` in one text
+            // node: the next label ends this value.
             let text_lower = text.to_ascii_lowercase();
             for label in [" session", " semester"] {
                 if let Some(pos) = text_lower.find(label) {
                     text.truncate(pos);
                 }
             }
-            // Sentence/parenthetical punctuation closing the
-            // print (`(Session : DECEMBER 2026)`) is furniture,
-            // not part of the label identity.
-            let text = text
-                .split_whitespace()
-                .take(3)
-                .collect::<Vec<_>>()
-                .join(" ")
-                .trim_end_matches([')', ']', '.', ','])
-                .to_string();
-            if text.chars().any(|c| c.is_ascii_digit()) {
-                match &found {
-                    None => found = Some(text),
-                    Some(existing) if *existing == text => {}
-                    Some(_) => return None,
-                }
+            if let Some(value) = labelled_value(key, &text) {
+                found.merge(value);
             }
         }
         i = after;
@@ -439,86 +609,247 @@ fn labelled_term(visible: &str, key: &str) -> Option<String> {
     found
 }
 
-/// Session from the heading parenthetical the real tab prints:
-/// `Course Registered (DECEMBER 2026)` (23 Dec 2026 browser
-/// check; `Course Registered (Session DECEMBER 2026)` and
-/// `(Session : DECEMBER 2026)` spellings read the same). The
-/// parenthetical must immediately follow the heading phrase —
-/// the tab list's bare `Course Registered` link carries none and
-/// supplies nothing — and must carry a digit, so a parenthetical
-/// qualifier (`(Regular)`) is never read as a session. Outer
-/// `None` = no heading parenthetical printed; inner `None` =
-/// heading prints conflict (ambiguous, see the caller).
-fn heading_session(visible: &str) -> Option<Option<String>> {
-    // Printed text only, whitespace collapsed: a heading split by
-    // inline tags (`Course <span>Registered</span> (…)` ) or
-    // `&nbsp;` still reads as the one phrase, and attribute text
-    // (a session-encrypted href) can never supply the label.
-    let text = text_only(visible)
-        .replace('|', " ")
-        .replace("&nbsp;", " ")
-        .replace("&#160;", " ");
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+/// The term value at the head of a labelled capture, canonical.
+/// Only the value's own words are taken (`Sem III` from
+/// `Sem III Section : A`, `DECEMBER 2026` from
+/// `DECEMBER 2026 (Regular)`), so following chrome in the same
+/// segment cannot pour into the identity; a capture with no
+/// recognisable value at its head supplies nothing.
+fn labelled_value(key: &str, text: &str) -> Option<String> {
+    let words: Vec<&str> = text
+        .split_whitespace()
+        .map(|word| word.trim_end_matches([')', ']', '.', ',']))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let first = words.first()?;
+    if key == "semester" {
+        // `Sem III` / `Semester III` fixed text, or a bare roman.
+        if (first
+            .trim_end_matches(['.', ':'])
+            .eq_ignore_ascii_case("sem")
+            || first
+                .trim_end_matches(['.', ':'])
+                .eq_ignore_ascii_case("semester"))
+            && let Some(second) = words.get(1)
+        {
+            let canonical = canonical_semester(&format!("Sem {second}"));
+            if ROMAN_SEMESTERS.contains(&canonical.as_str()) {
+                return Some(canonical);
+            }
+        }
+        let canonical = canonical_semester(first);
+        if ROMAN_SEMESTERS.contains(&canonical.as_str()) {
+            return Some(canonical);
+        }
+        // A numeric semester print (`Semester : 3`): one word,
+        // digits only — never a following label's words.
+        if first.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(first.to_string());
+        }
+        return None;
+    }
+    // Session: `DECEMBER 2026` (month + year, any case,
+    // canonicalised; an unlisted month spelling rides verbatim)
+    // or a single digit-carrying word (`2025-26`). Following
+    // chrome in the segment is never part of the label.
+    if let Some(second) = words.get(1)
+        && second.len() == 4
+        && second.bytes().all(|b| b.is_ascii_digit())
+        && first.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        return Some(canonical_session(&format!("{first} {second}")));
+    }
+    if first.chars().any(|c| c.is_ascii_digit()) {
+        return Some(first.to_string());
+    }
+    None
+}
+
+/// Session/semester from the heading parenthetical the real tab
+/// prints: `Course Registered (DECEMBER 2026)` (23 Dec 2026
+/// browser check; `(Session DECEMBER 2026)` and
+/// `(Session : DECEMBER 2026)` read the same, and a semester
+/// parenthetical `(Sem III)` / `(Semester III)` names the fixed
+/// semester). Poisoning guard: the phrase must start its printed
+/// segment, the parenthetical must end that segment, and the
+/// heading must precede the anchored course table — a notice
+/// sentence, a footer, or another tab's heading after the table
+/// supplies nothing. A qualifier parenthetical (`(Regular)`) is
+/// neither label. Conflicting heading prints are a conflict.
+fn heading_terms(visible: &str) -> (PrintedTerm, PrintedTerm) {
+    // Printed text only, with segment boundaries retained: a
+    // heading split by inline tags (`Course <span>Registered</span>
+    // <span>(DECEMBER 2026)</span>`) still reads as one phrase,
+    // and attribute text can never supply the label.
+    let segmented = SegmentedText::new(
+        &text_only(visible)
+            .replace("&nbsp;", " ")
+            .replace("&#160;", " "),
+    );
+    let text = &segmented.text;
     let lower = text.to_ascii_lowercase();
+    // The heading belongs to the table it precedes: anything at
+    // or after the anchored header row's printed text is another
+    // surface (footer, other tab) and cannot supply the term.
+    let table_at = lower
+        .find("course code course name course credit semester section")
+        .unwrap_or(usize::MAX);
     const PHRASE: &str = "course registered";
-    let mut found: Option<String> = None;
+    let mut session = PrintedTerm::Absent;
+    let mut semester = PrintedTerm::Absent;
     let mut i = 0;
     while let Some(rel) = lower.get(i..).unwrap_or_default().find(PHRASE) {
         let start = i + rel;
         let after = start + PHRASE.len();
         i = after;
-        // Word boundaries: `Course Registeredness (…)` is not the
-        // heading, and neither is a longer word containing it.
-        let before_ok = start == 0
-            || lower
-                .get(..start)
-                .and_then(|head| head.chars().next_back())
-                .is_some_and(|c| !c.is_alphanumeric());
-        let after_ok = lower
-            .get(after..)
-            .and_then(|tail| tail.chars().next())
-            .is_none_or(|c| !c.is_alphanumeric());
-        if !before_ok || !after_ok {
+        if start >= table_at || !segmented.is_segment_start(start) {
             continue;
         }
         let rest = text.get(after..).unwrap_or_default().trim_start();
         let Some(inner) = rest.strip_prefix('(') else {
             continue;
         };
-        // A session label is a handful of characters; a long
+        // A term label is a handful of characters; a long
         // parenthetical is prose, not term identity.
         let Some(close) = inner.find(')').filter(|close| *close <= 64) else {
             continue;
         };
-        let inner = cell_text(inner.get(..close).unwrap_or_default());
-        // Optional `Session` word and separator inside the parens.
-        let label = match inner
-            .get(.."session".len())
-            .filter(|head| head.eq_ignore_ascii_case("session"))
-            .and_then(|_| inner.get("session".len()..))
-            .filter(|tail| tail.chars().next().is_none_or(|c| !c.is_alphanumeric()))
-        {
-            Some(tail) => tail
-                .trim_start()
-                .trim_start_matches([':', '=', '-'])
-                .trim()
-                .to_string(),
-            None => inner,
-        };
-        if label.is_empty()
-            || is_dash(&label)
-            || label.split_whitespace().count() > 3
-            || !label.chars().any(|c| c.is_ascii_digit())
-        {
+        let close_at = text.len() - rest.len() + 1 + close;
+        if !segmented.is_segment_end(close_at) {
             continue;
         }
-        match &found {
-            None => found = Some(label),
-            Some(existing) if *existing == label => {}
-            Some(_) => return Some(None),
+        let inner = cell_text(inner.get(..close).unwrap_or_default());
+        // One parenthetical may carry both labels, separated by
+        // `,`/`;`; each part classifies on its own shape.
+        for part in inner.split([',', ';']) {
+            classify_heading_part(part.trim(), &mut session, &mut semester);
         }
     }
-    found.map(Some)
+    (session, semester)
+}
+
+/// One heading-parenthetical part: `Session DECEMBER 2026`,
+/// `DECEMBER 2026`, `Semester III`, `Sem III`, or a qualifier
+/// that names neither label.
+fn classify_heading_part(part: &str, session: &mut PrintedTerm, semester: &mut PrintedTerm) {
+    if part.is_empty() || is_dash(part) || part.split_whitespace().count() > 4 {
+        return;
+    }
+    let strip_word = |word: &str| -> Option<String> {
+        part.get(..word.len())
+            .filter(|head| head.eq_ignore_ascii_case(word))
+            .and_then(|_| part.get(word.len()..))
+            .filter(|tail| tail.chars().next().is_none_or(|c| !c.is_alphanumeric()))
+            .map(|tail| {
+                tail.trim_start()
+                    .trim_start_matches([':', '=', '-'])
+                    .trim()
+                    .to_string()
+            })
+    };
+    if let Some(value) = strip_word("session") {
+        if value.chars().any(|c| c.is_ascii_digit()) {
+            session.merge(canonical_session(&value));
+        }
+        return;
+    }
+    if let Some(value) = strip_word("semester").or_else(|| strip_word("sem")) {
+        let canonical = canonical_semester(&format!("Sem {value}"));
+        if ROMAN_SEMESTERS.contains(&canonical.as_str()) {
+            semester.merge(canonical);
+        }
+        return;
+    }
+    let canonical = canonical_semester(part);
+    if ROMAN_SEMESTERS.contains(&canonical.as_str()) {
+        semester.merge(canonical);
+        return;
+    }
+    if part.chars().any(|c| c.is_ascii_digit()) && part.split_whitespace().count() <= 3 {
+        session.merge(canonical_session(part));
+    }
+}
+
+/// Printed text with `|` segment boundaries (from [`text_only`])
+/// folded to single spaces, remembering which character starts a
+/// segment and which ends one — the heading anchor's evidence.
+struct SegmentedText {
+    text: String,
+    /// Per-byte flags (parallel to `text`): first byte of a
+    /// segment / last byte of a segment.
+    segment_start: Vec<bool>,
+    segment_end: Vec<bool>,
+}
+
+impl SegmentedText {
+    fn new(segmented: &str) -> Self {
+        let mut text = String::with_capacity(segmented.len());
+        let mut segment_start: Vec<bool> = Vec::new();
+        let mut segment_end: Vec<bool> = Vec::new();
+        let mut at_segment_start = true;
+        let mut pending_space = false;
+        for ch in segmented.chars() {
+            if ch == '|' || ch.is_whitespace() {
+                if ch == '|' {
+                    // The last printed character ends its segment.
+                    if let Some(end) = segment_end.last_mut() {
+                        *end = true;
+                    }
+                    at_segment_start = true;
+                }
+                pending_space = !text.is_empty();
+                continue;
+            }
+            if pending_space {
+                text.push(' ');
+                segment_start.push(false);
+                segment_end.push(false);
+                pending_space = false;
+            }
+            text.push(ch);
+            for byte in 0..ch.len_utf8() {
+                segment_start.push(at_segment_start && byte == 0);
+                segment_end.push(false);
+            }
+            at_segment_start = false;
+        }
+        if let Some(end) = segment_end.last_mut() {
+            *end = true;
+        }
+        Self {
+            text,
+            segment_start,
+            segment_end,
+        }
+    }
+
+    /// Byte index `at` is the first printed character of its
+    /// segment (headings start segments; mid-sentence mentions
+    /// do not).
+    fn is_segment_start(&self, at: usize) -> bool {
+        self.segment_start.get(at).copied().unwrap_or(false)
+    }
+
+    /// Byte index `at` (a closing paren) ends its segment, bar
+    /// trailing sentence punctuation.
+    fn is_segment_end(&self, at: usize) -> bool {
+        if self.segment_end.get(at).copied().unwrap_or(false) {
+            return true;
+        }
+        // `).` / `):` closing the segment still ends it.
+        let mut next = at + 1;
+        while let Some(ch) = self.text.get(next..).and_then(|tail| tail.chars().next()) {
+            if matches!(ch, '.' | ':' | ',') {
+                if self.segment_end.get(next).copied().unwrap_or(false) {
+                    return true;
+                }
+                next += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        false
+    }
 }
 
 /// The Registration Slip affordance as printed link/button text.
@@ -811,9 +1142,11 @@ fn parse_course_row(cells: &[String]) -> ErpResult<Option<RegisteredCourse>> {
             ),
         )
     })?;
+    // Row semester canonicalised for identity (`Sem III` row and
+    // `III` row are one term; see `canonical_semester`).
     let semester = checked_term_label(
         "semester column",
-        Some(required(COL_SEMESTER, "semester")?.to_string()),
+        Some(canonical_semester(required(COL_SEMESTER, "semester")?)),
     )?;
     // Section / Course Status / Exam Type / Registration Type are
     // preserved verbatim (blank/`-` reads as not printed), checked

@@ -36,7 +36,8 @@ import mitaoemate.data.ProblemKind
  * title/message become the localised current-term copy and the
  * problem is always retryable: re-fetching is exactly how the term
  * gets discovered, and [PageScaffold] wires that retry to the page
- * refresh. Every other kind passes through untouched (an offline or
+ * refresh, which reconciles the semester first (Page.kt
+ * `needsSemesterReconciliation`). Every other kind passes through untouched (an offline or
  * sign-in failure is never masked as a missing term), and a state the
  * remap leaves alone keeps its identity.
  */

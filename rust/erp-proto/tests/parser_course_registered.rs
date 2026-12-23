@@ -652,3 +652,165 @@ fn real_heading_parenthetical_prints_the_session() {
         assert_eq!(data.courses.len(), 1, "rows still parse");
     }
 }
+
+#[test]
+fn real_page_semester_never_overrides_unanimous_rows() {
+    // FIX C: a printed page semester that contradicts unanimous
+    // rows is unknown, never an override; `Sem III` fixed text
+    // and row `III` are the same semester; a printed conflict is
+    // not resurrected by the rows; a placeholder selection prints
+    // no label and the rows stand.
+    let rows = real_row("9900001T", "Invented Course", "3", "A", "Theory");
+    let page_with = |chrome: &str, rows: &str| {
+        format!("<html><body>{chrome}<table>{REAL_HEADER}{rows}</table></body></html>")
+    };
+    for (chrome, want) in [
+        // Dropdown selecting a past semester over III rows.
+        (
+            "<select name=\"semester\"><option>I</option>\
+             <option selected>II</option><option>III</option></select>",
+            None,
+        ),
+        // `Sem III` spelling agrees with row `III` canonically.
+        (
+            "<select name=\"semester\"><option>Sem I</option>\
+             <option selected=\"selected\">Sem III</option></select>",
+            Some("III"),
+        ),
+        // Fixed-text label, disagreeing and agreeing.
+        ("<div>Semester : Sem II</div>", None),
+        ("<div>Semester : Sem III</div>", Some("III")),
+        ("<div>Semester : III</div>", Some("III")),
+        // Conflicting dropdowns: rows do not resurrect a guess.
+        (
+            "<select name=\"semester\"><option selected>III</option></select>\
+             <select name=\"semester\"><option selected>II</option></select>",
+            None,
+        ),
+        // Placeholder selections print no label; rows stand.
+        (
+            "<select name=\"semester\">\
+             <option selected>-- Select Semester --</option>\
+             <option>III</option></select>",
+            Some("III"),
+        ),
+        (
+            "<select name=\"semester\">\
+             <option selected>Choose Semester</option>\
+             <option>III</option></select>",
+            Some("III"),
+        ),
+    ] {
+        let data = parse_course_registered(&page_with(chrome, &rows), NOW).expect("variant parses");
+        assert_eq!(data.semester.as_deref(), want, "{chrome}");
+        assert_eq!(data.courses.len(), 1, "rows still parse: {chrome}");
+    }
+
+    // Mixed rows (a backlog row beside current rows) do not veto
+    // a printed page semester.
+    let backlog = "<tr><td><a href=\"#\">9900002T</a></td><td>Invented Backlog</td>\
+        <td>3</td><td>II</td><td>A</td><td>Registered</td><td>Theory</td>\
+        <td>Regular</td><td>Regular</td></tr>";
+    let data = parse_course_registered(
+        &page_with("<div>Semester : Sem III</div>", &format!("{rows}{backlog}")),
+        NOW,
+    )
+    .expect("mixed rows parse");
+    assert_eq!(data.semester.as_deref(), Some("III"));
+
+    // A row printing `Sem III` canonicalises to the row identity
+    // `III` the other pages print.
+    let sem_row = "<tr><td><a href=\"#\">9900001T</a></td><td>Invented Course</td>\
+        <td>3</td><td>Sem III</td><td>A</td><td>Registered</td><td>Theory</td>\
+        <td>Regular</td><td>Regular</td></tr>";
+    let data = parse_course_registered(&page_with("", sem_row), NOW).expect("Sem III row parses");
+    assert_eq!(data.courses[0].semester.as_deref(), Some("III"));
+    assert_eq!(data.semester.as_deref(), Some("III"));
+}
+
+#[test]
+fn real_december_case_and_heading_poisoning_guard() {
+    // FIX C: `December 2026` and `DECEMBER 2026` are one session;
+    // the heading scan is anchored (segment-start phrase,
+    // segment-ending parenthetical, before the anchored table),
+    // so notices and footers cannot poison the term identity.
+    let rows = real_row("9900001T", "Invented Course", "3", "A", "Theory");
+    let page_with = |before: &str, after: &str, rows: &str| {
+        format!("<html><body>{before}<table>{REAL_HEADER}{rows}</table>{after}</body></html>")
+    };
+    // December case variants agree and canonicalise.
+    for before in [
+        "<div>Session : December 2026</div>\
+         <h2>Course Registered (DECEMBER 2026)</h2>",
+        "<h2>Course Registered (December 2026)</h2>",
+        "<div>Session : december 2026</div>",
+    ] {
+        let data = parse_course_registered(&page_with(before, "", &rows), NOW)
+            .expect("December variant parses");
+        assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"), "{before}");
+    }
+    // A notice sentence mentioning the heading shape is not a
+    // heading; the real heading stands.
+    let data = parse_course_registered(
+        &page_with(
+            "<div>Notice: Course Registered (MAY 2026) applications are open</div>\
+             <h2>Course Registered (DECEMBER 2026)</h2>",
+            "",
+            &rows,
+        ),
+        NOW,
+    )
+    .expect("notice page parses");
+    assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"));
+    // Trailing prose after the parenthetical is not a heading.
+    let data = parse_course_registered(
+        &page_with(
+            "<div>Course Registered (MAY 2026) applications are open</div>",
+            "",
+            &rows,
+        ),
+        NOW,
+    )
+    .expect("prose page parses");
+    assert_eq!(data.session, None);
+    // A footer heading after the table supplies nothing, and
+    // cannot conflict the real heading either.
+    let data = parse_course_registered(
+        &page_with(
+            "<h2>Course Registered (DECEMBER 2026)</h2>",
+            "<h2>Course Registered (MAY 2026)</h2>",
+            &rows,
+        ),
+        NOW,
+    )
+    .expect("footer page parses");
+    assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"));
+    let data = parse_course_registered(
+        &page_with("", "<h2>Course Registered (MAY 2026)</h2>", &rows),
+        NOW,
+    )
+    .expect("footer-only page parses");
+    assert_eq!(data.session, None);
+
+    // Anchored heading semester parenthetical names the fixed
+    // semester even before any course row prints.
+    let empty = "<tr><td colspan=\"9\">No records found</td></tr>";
+    let data = parse_course_registered(
+        &page_with("<h2>Course Registered (Sem III)</h2>", "", empty),
+        NOW,
+    )
+    .expect("empty heading-semester page parses");
+    assert_eq!(data.semester.as_deref(), Some("III"));
+    assert_eq!(data.session, None);
+    let data = parse_course_registered(
+        &page_with(
+            "<h2>Course Registered (Session DECEMBER 2026, Sem III)</h2>",
+            "",
+            empty,
+        ),
+        NOW,
+    )
+    .expect("combined heading page parses");
+    assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"));
+    assert_eq!(data.semester.as_deref(), Some("III"));
+}

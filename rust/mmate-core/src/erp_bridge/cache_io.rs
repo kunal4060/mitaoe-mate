@@ -85,9 +85,16 @@
 //! Term-scoped pages take the caller's [`TermKey`] explicitly;
 //! without one a real fetch first discovers the current term from
 //! the ERP's own session/semester labels (course-registered, then
-//! attendance/internal-marks/timetable payloads) and stores it, or
+//! attendance/internal-marks tab payloads, then the non-tab
+//! corroborating sources: the dashboard Exam Time Table widget's
+//! Regular-row semester and the admit card's session+semester
+//! rows matched against a label already known) and stores it, or
 //! refuses honestly — a term is never guessed, and another term's
-//! envelope is never served. Global pages ignore the term.
+//! envelope is never served. The class timetable is not a source:
+//! its real grid prints no session/semester label. Partial
+//! evidence (one label known) persists owner-stamped beside the
+//! stored term, so the next discovery starts from it instead of
+//! from nothing. Global pages ignore the term.
 //!
 //! One exception: the attendance-history popup
 //! (`cached_attendance_detail` / `fetch_attendance_detail`) reads
@@ -99,8 +106,9 @@
 //! unavailable: honest empty, never invented rows.
 //!
 //! Owner stamps (isolation audit, 23 Dec 2026): every envelope,
-//! the stored current term and the change inbox carry a hash of
-//! the username they were fetched for. A read by a different
+//! the stored current term, the persisted partial term evidence
+//! and the change inbox carry a hash of the username they were
+//! fetched for. A read by a different
 //! student — or of an unstamped orphan a failed teardown left —
 //! is absent, so the next account on this phone can never inherit
 //! the previous student's real cache.
@@ -171,6 +179,18 @@ pub(crate) const GENERATION_COUNTER_FILE: &str = "sweep-generation.json";
 /// land on it. Teardown deletes it with the namespace root.
 pub(crate) const CURRENT_TERM_FILE: &str = "current-term.json";
 
+/// Persisted partial current-term evidence, one per namespace,
+/// beside the current term: the one label (session xor semester)
+/// discovery has proven so far, with the page slug that printed
+/// it, so an interrupted/incomplete discovery resumes from that
+/// label instead of re-proving it — and a later page printing the
+/// other label completes the term. Only ever partial: a complete
+/// pair is stored as the current term and this file cleared, and
+/// a complete pair found here (hand-edited/corrupt) is not
+/// trusted. Reserved name, like the counter. Teardown deletes it
+/// with the namespace root.
+pub(crate) const TERM_EVIDENCE_FILE: &str = "term-evidence.json";
+
 /// The clean change inbox, one per namespace, beside the counter
 /// and current term: the sweep's `InboxChange`s persisted by
 /// [`super::inbox`]. Reserved name, like the counter: no page
@@ -199,6 +219,32 @@ struct CurrentTerm {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner: Option<String>,
 }
+
+/// The partial-evidence document:
+/// `{"version":1,"session":{"label":…,"page":…},"owner":…}` with
+/// exactly one of `session`/`semester` present. Labels validate
+/// through [`TermKey::new`] on read and the owner stamp must
+/// match the reader, so a corrupt or another student's file
+/// reads as no evidence.
+#[derive(Serialize, Deserialize)]
+struct StoredTermEvidence {
+    version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<StoredEvidenceLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    semester: Option<StoredEvidenceLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredEvidenceLabel {
+    label: String,
+    page: String,
+}
+
+/// Read cap for the partial-evidence file: two short labels.
+const MAX_TERM_EVIDENCE_BYTES: usize = 2048;
 
 /// The owner stamp for `username`: a domain-separated SHA-256 of
 /// the normalised username. It identifies whose cache an envelope
@@ -383,6 +429,7 @@ impl<'a> ErpCache<'a> {
             // each other, so it fails closed here.
             *below != GENERATION_COUNTER_FILE
                 && *below != CURRENT_TERM_FILE
+                && *below != TERM_EVIDENCE_FILE
                 && *below != INBOX_FILE
                 && !below.is_empty()
                 && below.split('/').all(|segment| {
@@ -695,6 +742,109 @@ impl<'a> ErpCache<'a> {
             error: io::Error::new(io::ErrorKind::InvalidData, error),
         })?;
         self.write_json(None, &self.current_term_path(namespace), &json)
+    }
+
+    fn term_evidence_path(&self, namespace: CacheNamespace) -> PathBuf {
+        self.namespace_root(namespace).join(TERM_EVIDENCE_FILE)
+    }
+
+    /// The persisted partial term evidence in `namespace`; `None`
+    /// when none was written, the file is corrupt/oversize/
+    /// wrong-version, it carries both labels or neither (only a
+    /// partial pair is ever trusted from disk — completion needs
+    /// a fresh page print), a label is unusable, or the owner
+    /// stamp is another student's (or missing for a stamped
+    /// reader). A genuine I/O failure is `Err`.
+    fn term_evidence(
+        &self,
+        namespace: CacheNamespace,
+    ) -> Result<Option<TermEvidence>, CacheIoError> {
+        let path = self.term_evidence_path(namespace);
+        let bytes = match self
+            .fs
+            .read_capped_with_stamp(&path, MAX_TERM_EVIDENCE_BYTES)
+        {
+            Ok((bytes, _stamp)) => bytes,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(CacheIoError::Io { page: None, error }),
+        };
+        let stored: Option<StoredTermEvidence> = serde_json::from_slice(&bytes).ok();
+        let Some(stored) = stored.filter(|evidence| evidence.version == 1) else {
+            return Ok(None);
+        };
+        if self
+            .owner
+            .as_deref()
+            .is_some_and(|owner| stored.owner.as_deref() != Some(owner))
+        {
+            return Ok(None);
+        }
+        // Exactly one label: both is a complete term that was
+        // never stored as one (not trusted), neither is nothing.
+        let label = |stored: Option<StoredEvidenceLabel>| {
+            stored.and_then(|stored| {
+                let label = stored.label.trim().to_string();
+                TermKey::new(label.clone(), "semester").ok()?;
+                Some(EvidenceLabel {
+                    label,
+                    page: evidence_page_slug(&stored.page),
+                    persisted: true,
+                })
+            })
+        };
+        let evidence = TermEvidence {
+            session: label(stored.session),
+            semester: label(stored.semester),
+        };
+        Ok(evidence.is_partial().then_some(evidence))
+    }
+
+    /// Persists `evidence` when it is partial (exactly one label),
+    /// owner-stamped; a complete or empty evidence clears the
+    /// file instead — completion is the current term's to store.
+    /// Caller holds the `erp_cache` lock, as for the counter.
+    fn write_term_evidence(
+        &self,
+        namespace: CacheNamespace,
+        evidence: &TermEvidence,
+    ) -> Result<(), CacheIoError> {
+        if !evidence.is_partial() {
+            return self.clear_term_evidence(namespace);
+        }
+        let stored_label = |slot: &Option<EvidenceLabel>| {
+            slot.as_ref().map(|slot| StoredEvidenceLabel {
+                label: slot.label.clone(),
+                page: slot.page.to_string(),
+            })
+        };
+        let stored = StoredTermEvidence {
+            version: 1,
+            session: stored_label(&evidence.session),
+            semester: stored_label(&evidence.semester),
+            owner: self.owner.clone(),
+        };
+        let json = serde_json::to_string(&stored).map_err(|error| CacheIoError::Io {
+            page: None,
+            error: io::Error::new(io::ErrorKind::InvalidData, error),
+        })?;
+        self.write_json(None, &self.term_evidence_path(namespace), &json)
+    }
+
+    /// Removes the persisted partial evidence (absent is success).
+    /// Caller holds the `erp_cache` lock.
+    fn clear_term_evidence(&self, namespace: CacheNamespace) -> Result<(), CacheIoError> {
+        match self.fs.remove_file(&self.term_evidence_path(namespace)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(CacheIoError::Io { page: None, error }),
+        }
     }
 
     /// Atomically persists and returns `max(counter, floor) + 1`
@@ -1214,14 +1364,73 @@ impl Core {
         term: &TermKey,
     ) -> Result<(), CacheIoError> {
         self.erp_namespace_allowed(namespace)?;
+        {
+            let _lock = self
+                .shared
+                .locks
+                .erp_cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.erp_epoch_still(namespace, epoch)?;
+            self.erp_cache().write_current_term(namespace, term)?;
+        }
+        // A real term just stored — by discovery behind a page
+        // fetch or the sweep, not only by `fetch_semesters` —
+        // reconciles the semester list, pick and shell state with
+        // it, so no surface keeps a missing/stale list beside a
+        // stored term. The demo namespace's seeded term never
+        // touches the real list. Reconcile runs after the cache
+        // lock drops (it takes the choice/phase locks) and only
+        // while the identity epoch still holds.
+        if namespace == CacheNamespace::Real && self.erp_epoch_still(namespace, epoch).is_ok() {
+            let now = u64::try_from(self.shared.unix_now()).unwrap_or(0);
+            self.reconcile_discovered_term(term, now);
+        }
+        Ok(())
+    }
+
+    /// The persisted partial term evidence for this identity,
+    /// epoch-bound like the other cache ops; absence/corruption/
+    /// another student's evidence is empty evidence, never an
+    /// error discovery must surface.
+    fn load_term_evidence(&self, epoch: u64) -> TermEvidence {
         let _lock = self
             .shared
             .locks
             .erp_cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        self.erp_epoch_still(namespace, epoch)?;
-        self.erp_cache().write_current_term(namespace, term)
+        if self.erp_epoch_still(CacheNamespace::Real, epoch).is_err() {
+            return TermEvidence::default();
+        }
+        self.erp_cache()
+            .term_evidence(CacheNamespace::Real)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// Persists partial `evidence` (or clears it when complete/
+    /// empty) owner-stamped, epoch-bound. Best-effort: a write
+    /// failure logs by slug and discovery continues on the
+    /// in-memory evidence — persistence must never fail a term
+    /// the pages just proved.
+    fn persist_term_evidence(&self, epoch: u64, evidence: &TermEvidence) {
+        let _lock = self
+            .shared
+            .locks
+            .erp_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.erp_epoch_still(CacheNamespace::Real, epoch).is_err() {
+            return;
+        }
+        if let Err(error) = self
+            .erp_cache()
+            .write_term_evidence(CacheNamespace::Real, evidence)
+        {
+            warn!(error = %error, "partial term evidence not persisted");
+        }
     }
 
     /// This identity's stored current term, if one was written for
@@ -1370,7 +1579,18 @@ impl Core {
             let term = if spec.term_scoped && term.is_none() {
                 discovered = match self.erp_current_term() {
                     Some(term) => Some(term),
-                    None => self.discover_current_term(&mut session, epoch, now).await?,
+                    None => match self
+                        .discover_current_term_outcome(&mut session, epoch, now)
+                        .await?
+                    {
+                        TermDiscovery::Found(term) => Some(term),
+                        // Labels incomplete everywhere, no page failed:
+                        // the honest unnamed refusal below.
+                        TermDiscovery::Unnamed => None,
+                        // Label pages failed to fetch/parse: that
+                        // failure (its own slug/kind), not "unnamed".
+                        TermDiscovery::Failed(error) => return Err(error),
+                    },
                 };
                 discovered.as_ref()
             } else {
@@ -1486,7 +1706,18 @@ impl Core {
     /// discovery stops as soon as both labels are known and
     /// agreeing. Pages fetched in the order the real checks
     /// verified those labels on screen: Course Registered,
-    /// Attendance Details, Internal Marks, Class Time Table.
+    /// Attendance Details, Internal Marks, then the non-tab
+    /// corroborating sources — Dashboard (Exam Time Table
+    /// widget: Regular rows unanimously print the semester, no
+    /// session) and Admit Card (session+semester rows, past and
+    /// current side by side, so it only corroborates against a
+    /// label already known and never picks a row as current).
+    /// Class Time Table is not a source: its real grid prints no
+    /// session/semester label, so fetching it could only ever
+    /// contribute nothing. Partial evidence persists
+    /// owner-stamped after every page and seeds the next
+    /// discovery (a fresh print supersedes a persisted label);
+    /// completing the term clears it.
     ///
     /// Two pages printing different values for the same label is
     /// an honest error naming the field and both page slugs —
@@ -1497,19 +1728,26 @@ impl Core {
     /// discovery; earlier partial pages are refetched by the
     /// caller/sweep under the stored term) and the term is
     /// stored owner-stamped, so the next fetch needs no
-    /// discovery. Labels incomplete everywhere is `Ok(None)` —
-    /// the caller refuses honestly; an auth-class failure
-    /// propagates at once (every later page would fail the same
-    /// way). Page-class failures are logged by page slug +
-    /// failure slug and the next label source is tried.
-    pub(crate) async fn discover_current_term(
+    /// discovery. Labels incomplete everywhere with no page
+    /// failure is [`TermDiscovery::Unnamed`] — the caller refuses
+    /// honestly; label pages failing page-class is
+    /// [`TermDiscovery::Failed`], fetch vs parse told apart, so
+    /// the caller surfaces that failure instead of "unnamed"; an
+    /// auth-class failure propagates at once (every later page
+    /// would fail the same way). Page-class failures are logged
+    /// by page slug + failure slug and the next label source is
+    /// tried.
+    pub(crate) async fn discover_current_term_outcome(
         &self,
         session: &mut crate::Session,
         epoch: u64,
         now: u64,
-    ) -> Result<Option<TermKey>, CoreError> {
+    ) -> Result<TermDiscovery, CoreError> {
         self.ensure_erp_menu(session, now).await?;
-        let mut evidence = TermEvidence::default();
+        // Resume from persisted partial evidence: one label a
+        // previous discovery proved, owner-checked. Completion
+        // still needs a fresh page print for the other label.
+        let mut evidence = self.load_term_evidence(epoch);
         // (page slug, failure slug) for every page that failed
         // page-class, for the incomplete-discovery log line.
         let mut failed: Vec<(&'static str, &'static str)> = Vec::new();
@@ -1523,14 +1761,21 @@ impl Core {
                 }
                 match erp.fetch_page(&$spec, &Query::NONE, now).await {
                     Ok(payload) => {
-                        let labels: (Option<String>, Option<String>) = $labels(&payload);
+                        let labels: (Option<String>, Option<String>) =
+                            $labels(&payload, &evidence);
                         if let Err(error) =
                             evidence.add($spec.name, labels.0, labels.1)
                         {
+                            // Whatever partial evidence preceded
+                            // the conflict persists for the next
+                            // try; the conflict itself stores no
+                            // term and files nothing.
+                            self.persist_term_evidence(epoch, &evidence);
                             warn!(
                                 page = $spec.name,
                                 field = error.field(),
                                 first_page = error.first_page(),
+                                slug = error.slug(),
                                 "current-term discovery labels conflict; \
                                  refusing to guess the term"
                             );
@@ -1567,8 +1812,15 @@ impl Core {
                                 &term,
                             )
                             .map_err(|_| CoreError::NotSignedIn)?;
-                            return Ok(Some(term));
+                            // The term is stored; the partial
+                            // evidence that led here is spent.
+                            self.persist_term_evidence(epoch, &evidence);
+                            return Ok(TermDiscovery::Found(term));
                         }
+                        // Still partial: persist the label(s) so
+                        // far, so an interruption or a later
+                        // page failure resumes from here.
+                        self.persist_term_evidence(epoch, &evidence);
                     }
                     Err(error) => {
                         let failure = discovery_failure_slug(&error);
@@ -1602,39 +1854,148 @@ impl Core {
         }
         try_page!(
             COURSE_REGISTERED,
-            |payload: &erp_proto::types::CourseRegisteredData| {
+            |payload: &erp_proto::types::CourseRegisteredData, _evidence: &TermEvidence| {
                 (payload.session.clone(), payload.semester.clone())
             }
         );
-        try_page!(ATTENDANCE, |payload: &erp_proto::types::AttendanceData| {
-            (payload.session.clone(), payload.semester.clone())
-        });
+        try_page!(
+            ATTENDANCE,
+            |payload: &erp_proto::types::AttendanceData, _evidence: &TermEvidence| {
+                (payload.session.clone(), payload.semester.clone())
+            }
+        );
         try_page!(
             INTERNAL_MARKS,
-            |payload: &erp_proto::types::InternalMarksData| {
+            |payload: &erp_proto::types::InternalMarksData, _evidence: &TermEvidence| {
                 (payload.session.clone(), payload.semester.clone())
             }
         );
-        try_page!(TIMETABLE, |payload: &erp_proto::types::TimetableData| {
-            (payload.session.clone(), payload.semester.clone())
-        });
+        // Non-tab corroborating sources, only reached while a
+        // label is still missing: dashboard supplies/corroborates
+        // the semester (Regular exam rows), admit card then
+        // matches its session+semester rows against whichever
+        // label is known. Neither can invent a semester: mixed
+        // Regular semesters and unmatched admit rows contribute
+        // nothing.
+        try_page!(
+            DASHBOARD,
+            |payload: &erp_proto::types::DashboardData, _evidence: &TermEvidence| {
+                (None, dashboard_semester(payload))
+            }
+        );
+        try_page!(
+            ADMIT_CARD,
+            |payload: &erp_proto::types::AdmitCardData, evidence: &TermEvidence| {
+                admit_card_labels(payload, evidence)
+            }
+        );
+        let failure = term_discovery_failure(&failed);
         warn!(
             missing = evidence.missing(),
             failed = ?failed,
+            slug = failure.as_ref().map_or("semester_unnamed", CoreError::log_slug),
             "current-term discovery incomplete; no term guessed"
         );
-        Ok(None)
+        Ok(match failure {
+            Some(error) => TermDiscovery::Failed(error),
+            None => TermDiscovery::Unnamed,
+        })
     }
+
+    /// [`Core::discover_current_term_outcome`] for the sweep,
+    /// which sweeps global pages even when the term stays
+    /// undiscovered: unnamed and label-page failures both read
+    /// as no term there (discovery already logged why, by slug).
+    pub(crate) async fn discover_current_term(
+        &self,
+        session: &mut crate::Session,
+        epoch: u64,
+        now: u64,
+    ) -> Result<Option<TermKey>, CoreError> {
+        Ok(
+            match self
+                .discover_current_term_outcome(session, epoch, now)
+                .await?
+            {
+                TermDiscovery::Found(term) => Some(term),
+                TermDiscovery::Unnamed | TermDiscovery::Failed(_) => None,
+            },
+        )
+    }
+}
+
+/// How current-term discovery ended, when it did not hard-fail
+/// (auth, conflicting/unusable labels): the term, labels
+/// incomplete everywhere with every label page read, or label
+/// pages failing page-class so discovery could not complete.
+/// Callers that refuse a fetch surface `Failed` as itself —
+/// fetch vs parse, its own log slug — never as "unnamed".
+#[derive(Debug)]
+pub(crate) enum TermDiscovery {
+    Found(TermKey),
+    Unnamed,
+    Failed(CoreError),
+}
+
+/// The discovery failure for label pages that failed page-class
+/// (`(page slug, failure slug)` pairs), or `None` when none did.
+/// All-parse and all-fetch get their own reasons (the prefixes
+/// `mmate_domain`'s classifier keys the dedicated slugs on);
+/// anything mixed, or neither (recon-pending, gate, …), is the
+/// plain could-not-check. Reasons carry no page detail, label
+/// value or credential — the per-page slugs are already logged.
+fn term_discovery_failure(failed: &[(&'static str, &'static str)]) -> Option<CoreError> {
+    if failed.is_empty() {
+        return None;
+    }
+    let parse = |slug: &str| slug == "unrecognised_layout";
+    let fetch = |slug: &str| matches!(slug, "network" | "server_error");
+    let reason = if failed.iter().all(|(_, slug)| parse(slug)) {
+        "Couldn't read the ERP pages that name your current term — their layout may have changed. Try again later; if it keeps happening, update the app."
+    } else if failed.iter().all(|(_, slug)| fetch(slug)) {
+        "Couldn't fetch the ERP pages that name your current term. Check your connection and try again."
+    } else {
+        "Couldn't check the ERP pages that name your current term. Try again in a moment."
+    };
+    Some(CoreError::Other {
+        reason: reason.into(),
+    })
 }
 
 /// Partial current-term labels composed across discovery pages
 /// (see [`Core::discover_current_term`]): each label remembers
 /// the page slug that first printed it, so a conflicting print
-/// can name both pages without echoing either label value.
+/// can name both pages without echoing either label value. A
+/// label seeded from the persisted partial evidence is marked
+/// `persisted`: it is weaker than a fresh print, so a fresh page
+/// printing a different value replaces it (rollover since the
+/// partial was stored) instead of conflicting forever, while two
+/// fresh prints disagreeing is still an honest conflict.
 #[derive(Debug, Default)]
 struct TermEvidence {
-    session: Option<(String, &'static str)>,
-    semester: Option<(String, &'static str)>,
+    session: Option<EvidenceLabel>,
+    semester: Option<EvidenceLabel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EvidenceLabel {
+    label: String,
+    page: &'static str,
+    persisted: bool,
+}
+
+/// A persisted page slug as a static: only the discovery sources
+/// are named; anything else in the file reads as the evidence
+/// file itself, never echoed verbatim into errors/logs.
+fn evidence_page_slug(page: &str) -> &'static str {
+    match page {
+        "course_registered" => "course_registered",
+        "attendance" => "attendance",
+        "internal_marks" => "internal_marks",
+        "dashboard" => "dashboard",
+        "admit_card" => "admit_card",
+        _ => "term_evidence",
+    }
 }
 
 /// Why a page's labels could not join the composition. Carries
@@ -1672,6 +2033,15 @@ impl TermEvidenceError {
         }
     }
 
+    /// The dedicated log slug (the same one the resulting
+    /// [`CoreError`] logs as; pinned in tests).
+    fn slug(&self) -> &'static str {
+        match self {
+            TermEvidenceError::Conflict { .. } => "term_conflict",
+            TermEvidenceError::Invalid { .. } => "term_invalid",
+        }
+    }
+
     fn into_core_error(self) -> CoreError {
         CoreError::Other {
             reason: match self {
@@ -1695,8 +2065,11 @@ impl TermEvidenceError {
 
 impl TermEvidence {
     /// Adds one page's printed labels. Blank labels are absent;
-    /// a label agreeing with the composed value is corroboration;
-    /// a different value is a conflict, never an overwrite.
+    /// a label agreeing with the composed value is corroboration
+    /// (and upgrades a persisted label to fresh); a different
+    /// fresh value is a conflict, never an overwrite — unless the
+    /// composed value is only persisted partial evidence, which a
+    /// fresh print supersedes.
     fn add(
         &mut self,
         page: &'static str,
@@ -1708,7 +2081,7 @@ impl TermEvidence {
     }
 
     fn add_label(
-        slot: &mut Option<(String, &'static str)>,
+        slot: &mut Option<EvidenceLabel>,
         field: &'static str,
         page: &'static str,
         label: Option<String>,
@@ -1725,12 +2098,28 @@ impl TermEvidence {
             return Err(TermEvidenceError::Invalid { field, page });
         }
         match slot {
-            None => *slot = Some((label, page)),
-            Some((existing, _)) if *existing == label => {}
-            Some((_, first_page)) => {
+            None => {
+                *slot = Some(EvidenceLabel {
+                    label,
+                    page,
+                    persisted: false,
+                });
+            }
+            Some(existing) if existing.label == label => {
+                existing.page = page;
+                existing.persisted = false;
+            }
+            Some(existing) if existing.persisted => {
+                *existing = EvidenceLabel {
+                    label,
+                    page,
+                    persisted: false,
+                };
+            }
+            Some(existing) => {
                 return Err(TermEvidenceError::Conflict {
                     field,
-                    first_page,
+                    first_page: existing.page,
                     page,
                 });
             }
@@ -1741,11 +2130,24 @@ impl TermEvidence {
     /// The composed term, once both labels are known.
     fn term(&self) -> Option<TermKey> {
         match (&self.session, &self.semester) {
-            (Some((session, _)), Some((semester, _))) => {
-                TermKey::new(session.clone(), semester.clone()).ok()
+            (Some(session), Some(semester)) => {
+                TermKey::new(session.label.clone(), semester.label.clone()).ok()
             }
             _ => None,
         }
+    }
+
+    /// Exactly one label known: the state that persists.
+    fn is_partial(&self) -> bool {
+        self.session.is_some() != self.semester.is_some()
+    }
+
+    fn session_label(&self) -> Option<&str> {
+        self.session.as_ref().map(|slot| slot.label.as_str())
+    }
+
+    fn semester_label(&self) -> Option<&str> {
+        self.semester.as_ref().map(|slot| slot.label.as_str())
     }
 
     /// Which label(s) discovery still lacks, for the log line.
@@ -1757,6 +2159,114 @@ impl TermEvidence {
             (Some(_), Some(_)) => "none",
         }
     }
+}
+
+/// The dashboard Exam Time Table widget's semester evidence
+/// (real-proven 22 Dec 2026: four Sem `III` Regular rows, headers
+/// `Exam Date | Slot | CCode | Course | Semester | Regular /
+/// Backlog`). Corroborating only: the widget prints no session,
+/// so this can supply/corroborate the semester and never a term
+/// alone. Only Regular rows count — a Backlog row is a past
+/// semester's paper and must neither supply nor conflict with
+/// the current semester — and only when every printed Regular
+/// semester agrees; mixed Regular semesters are ambiguous and
+/// contribute nothing rather than a guessed/first semester.
+fn dashboard_semester(payload: &erp_proto::types::DashboardData) -> Option<String> {
+    let mut found: Option<String> = None;
+    for exam in &payload.exam_timetable {
+        if exam.registration_kind != erp_proto::types::ExamRegistrationKind::Regular {
+            continue;
+        }
+        let Some(semester) = exam
+            .semester
+            .as_deref()
+            .map(str::trim)
+            .filter(|semester| !semester.is_empty())
+        else {
+            continue;
+        };
+        match &found {
+            None => found = Some(semester.to_string()),
+            Some(existing) if existing == semester => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
+/// The admit card's term evidence (real-proven 22 Dec 2026:
+/// heading `Exam Hall Ticket`, headers `[Session | Registration
+/// Type | Semester | Course | Exam Type | Download]`, rows for
+/// Sem `I` and Sem `III` — past and current cards side by side).
+/// Corroborating only: with rows for more than one term, the
+/// page alone cannot say which is current, so it contributes
+/// only against a label discovery already knows — rows matching
+/// the known session supply the semester when they agree on one,
+/// rows matching the known semester supply the session likewise,
+/// and with neither label known it contributes nothing (never
+/// the last/first/highest row as a fake current semester).
+/// Non-Regular registration rows are excluded when the type is
+/// printed: a backlog card in the current session is not the
+/// current semester.
+fn admit_card_labels(
+    payload: &erp_proto::types::AdmitCardData,
+    evidence: &TermEvidence,
+) -> (Option<String>, Option<String>) {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for row in &payload.rows {
+        let extra = |label: &str| {
+            row.extra
+                .iter()
+                .find(|field| field.label.trim().eq_ignore_ascii_case(label))
+                .map(|field| field.value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        if let Some(kind) = extra("Registration Type")
+            && !kind.eq_ignore_ascii_case("regular")
+        {
+            continue;
+        }
+        let (Some(session), Some(semester)) = (extra("Session"), extra("Semester")) else {
+            continue;
+        };
+        if !pairs.contains(&(session.clone(), semester.clone())) {
+            pairs.push((session, semester));
+        }
+    }
+    // The one distinct value `pick` extracts from matching rows,
+    // or none when matching rows disagree.
+    let unanimous = |values: Vec<&String>| -> Option<String> {
+        let mut found: Option<&String> = None;
+        for value in values {
+            match found {
+                None => found = Some(value),
+                Some(existing) if existing == value => {}
+                Some(_) => return None,
+            }
+        }
+        found.cloned()
+    };
+    if let Some(session) = evidence.session_label() {
+        let semester = unanimous(
+            pairs
+                .iter()
+                .filter(|(row_session, _)| row_session == session)
+                .map(|(_, semester)| semester)
+                .collect(),
+        );
+        return (Some(session.to_string()), semester);
+    }
+    if let Some(semester) = evidence.semester_label() {
+        let session = unanimous(
+            pairs
+                .iter()
+                .filter(|(_, row_semester)| row_semester == semester)
+                .map(|(session, _)| session)
+                .collect(),
+        );
+        return (session, Some(semester.to_string()));
+    }
+    (None, None)
 }
 
 /// Stable slug for a discovery page failure, for logs: the error

@@ -96,6 +96,23 @@ class PageHandleTest {
     }
 
     @Test
+    fun `try again reconciles the semester only for a current-term problem`() {
+        fun problem(kind: ProblemKind) = Problem(
+            kind, "t", "m", "f", retryable = true, userInitiated = true, scope = null,
+        )
+        // Term undiscovered (unnamed / conflict / invalid / discovery
+        // fetch-or-parse all arrive as SEMESTER_NEEDED): PageHandle
+        // refresh runs SemesterChoice.refresh("retry") first.
+        assertTrue(needsSemesterReconciliation(problem(ProblemKind.SEMESTER_NEEDED)))
+        // The page's own failures and no problem: page refresh only,
+        // no duplicate semester fetch repeating the same failure.
+        assertFalse(needsSemesterReconciliation(problem(ProblemKind.OFFLINE)))
+        assertFalse(needsSemesterReconciliation(problem(ProblemKind.SIGN_IN_NEEDED)))
+        assertFalse(needsSemesterReconciliation(problem(ProblemKind.UNEXPECTED)))
+        assertFalse(needsSemesterReconciliation(null))
+    }
+
+    @Test
     fun `page cache evicts the least recently used entry past the cap`() {
         PageMemoryCache.clear()
         try {

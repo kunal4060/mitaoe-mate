@@ -15,9 +15,19 @@
 //! shape the real checks printed) supplies the session when no row
 //! prints one (an anchored-but-empty tab still names its term for
 //! discovery composition) and must agree with the rows when both
-//! print — a disagreement is `None`, never either side winning.
-//! `semester` stays `None` — it is not printed on this tab;
-//! discovery composes it from Course Registered / Attendance.
+//! print — a disagreement is `None`, never either side winning,
+//! and a printed heading conflict is not resurrected by the rows.
+//! Session labels canonicalise where the ERP's spellings are
+//! proven equivalent (`December 2026` = `DECEMBER 2026`, the
+//! printed form). `semester` is not printed on this tab and stays
+//! `None` — discovery composes it from Course Registered /
+//! Attendance — unless the anchored heading parenthetical itself
+//! prints it (`(Sem III)`), in which case that fixed text is read
+//! canonicalised (`III`), never invented. The heading scan is
+//! anchored against poisoning: only visible, non-cell text
+//! before the anchored table, the phrase starting its segment
+//! and the parenthetical ending it — a notice, footer, hidden
+//! pane or other-tab heading supplies nothing.
 //!
 //! **Shape B** — the earlier check's different page/shape (possibly
 //! Academic → Assignment Marks or a popup; its headers were not
@@ -90,6 +100,98 @@ fn checked_term_label(field: &str, value: Option<String>) -> ErpResult<Option<St
         }
     }
     Ok(value)
+}
+
+const ROMAN_SEMESTERS: [&str; 12] = [
+    "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII",
+];
+
+/// Canonical semester identity: the ERP prints the same semester
+/// as `III` (course rows, attendance combobox) and as fixed text
+/// `Sem III` / `Semester III`; those spellings are one term, so
+/// they canonicalise to the bare roman numeral the rows print.
+/// Anything else rides verbatim (whitespace collapsed) — no
+/// other equivalence is assumed.
+fn canonical_semester(label: &str) -> String {
+    let collapsed = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut words = collapsed.split_whitespace();
+    let roman = match (words.next(), words.next(), words.next()) {
+        (Some(only), None, None) => Some(only),
+        (Some(prefix), Some(value), None)
+            if prefix
+                .trim_end_matches(['.', ':', '-'])
+                .eq_ignore_ascii_case("sem")
+                || prefix
+                    .trim_end_matches(['.', ':', '-'])
+                    .eq_ignore_ascii_case("semester") =>
+        {
+            Some(value)
+        }
+        _ => None,
+    };
+    match roman {
+        Some(value)
+            if ROMAN_SEMESTERS
+                .iter()
+                .any(|want| value.eq_ignore_ascii_case(want)) =>
+        {
+            value.to_ascii_uppercase()
+        }
+        _ => collapsed,
+    }
+}
+
+/// Canonical session identity: `December 2026` and the ERP's
+/// printed `DECEMBER 2026` are one session; a month-name + year
+/// label canonicalises to the printed uppercase form. Other
+/// session shapes (`2025-26`) ride verbatim.
+fn canonical_session(label: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "JANUARY",
+        "FEBRUARY",
+        "MARCH",
+        "APRIL",
+        "MAY",
+        "JUNE",
+        "JULY",
+        "AUGUST",
+        "SEPTEMBER",
+        "OCTOBER",
+        "NOVEMBER",
+        "DECEMBER",
+    ];
+    let collapsed = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut words = collapsed.split_whitespace();
+    if let (Some(month), Some(year), None) = (words.next(), words.next(), words.next())
+        && MONTHS.iter().any(|want| month.eq_ignore_ascii_case(want))
+        && year.len() == 4
+        && year.bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("{} {year}", month.to_ascii_uppercase());
+    }
+    collapsed
+}
+
+/// One printed term label from the page's own sources: absent,
+/// one agreed canonical value, or conflicting prints. Conflict
+/// is distinct from absent — it must not fall through to another
+/// source (or the rows) and resurrect a guess.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PrintedTerm {
+    Absent,
+    Value(String),
+    Conflict,
+}
+
+impl PrintedTerm {
+    fn merge(&mut self, value: String) {
+        match self {
+            PrintedTerm::Absent => *self = PrintedTerm::Value(value),
+            PrintedTerm::Value(existing) if *existing == value => {}
+            PrintedTerm::Value(_) => *self = PrintedTerm::Conflict,
+            PrintedTerm::Conflict => {}
+        }
+    }
 }
 
 pub fn parse_internal_marks(html: &str, fetched_at_unix: u64) -> ErpResult<InternalMarksData> {
@@ -217,6 +319,10 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<InternalMarks
                 .map_or("", String::as_str)
                 .trim()
                 .to_string();
+            // Canonical for identity: `December 2026` rows and a
+            // `DECEMBER 2026` heading are one session, not a
+            // conflict.
+            let printed = canonical_session(&printed);
             if !printed.is_empty() && !printed_sessions.contains(&printed) {
                 printed_sessions.push(printed);
             }
@@ -228,117 +334,299 @@ fn parse_real_table(html: &str, fetched_at_unix: u64) -> ErpResult<InternalMarks
     // and must agree when both print. Conflicting row sessions,
     // conflicting headings, or rows-vs-heading disagreement stay
     // `None` — a first-wins pick would file every course under a
-    // guessed term identity.
-    let session = match (printed_sessions.as_slice(), heading_session(&cleaned)) {
-        ([only], None) => checked_term_label("session name", Some(only.clone()))?,
-        ([only], Some(Some(heading))) if *only == heading => {
+    // guessed term identity, and the rows never resurrect a
+    // heading conflict. The heading scan reads only the body
+    // before the anchored table (see `heading_terms`).
+    let (heading_session, heading_semester) =
+        heading_terms(cleaned.get(..header_start).unwrap_or_default());
+    let session = match (printed_sessions.as_slice(), heading_session) {
+        ([only], PrintedTerm::Absent) => checked_term_label("session name", Some(only.clone()))?,
+        ([only], PrintedTerm::Value(heading)) if *only == heading => {
             checked_term_label("session name", Some(only.clone()))?
         }
-        ([], Some(Some(heading))) => checked_term_label("heading session", Some(heading))?,
+        ([], PrintedTerm::Value(heading)) => checked_term_label("heading session", Some(heading))?,
         _ => None,
     };
     Ok(InternalMarksData {
-        // Semester is printed on neither shape. Never invented.
-        semester: None,
+        // Semester is printed on neither shape's rows; only an
+        // anchored heading parenthetical naming it supplies it.
+        // Never invented.
+        semester: checked_term_label(
+            "heading semester",
+            match heading_semester {
+                PrintedTerm::Value(value) => Some(value),
+                PrintedTerm::Absent | PrintedTerm::Conflict => None,
+            },
+        )?,
         session,
         courses,
         fetched_at_unix,
     })
 }
 
-/// Session from the heading parenthetical the real tab prints:
-/// `Internal Marks (Session DECEMBER 2026)` (a bare
-/// `(DECEMBER 2026)` reads the same). The parenthetical must
-/// immediately follow the heading phrase — the tab list's bare
-/// `Internal Marks` link carries none and supplies nothing — and
-/// must carry a digit, so a qualifier parenthetical is never
-/// read as a session. Outer `None` = no heading parenthetical
-/// printed; inner `None` = heading prints conflict (ambiguous,
-/// see the caller). Reads the comment/raw-text-stripped body, so
-/// a heading spelled inside a script supplies nothing; tags are
-/// stripped quote-aware, so attribute text cannot either.
-fn heading_session(cleaned: &str) -> Option<Option<String>> {
-    let text = printed_text(cleaned);
-    let lower = text.to_ascii_lowercase();
-    const PHRASE: &str = "internal marks";
-    let mut found: Option<String> = None;
-    let mut i = 0;
-    while let Some(rel) = lower.get(i..).unwrap_or_default().find(PHRASE) {
-        let start = i + rel;
-        let after = start + PHRASE.len();
-        i = after;
-        let before_ok = start == 0
-            || lower
-                .get(..start)
-                .and_then(|head| head.chars().next_back())
-                .is_some_and(|c| !c.is_alphanumeric());
-        let after_ok = lower
-            .get(after..)
-            .and_then(|tail| tail.chars().next())
-            .is_none_or(|c| !c.is_alphanumeric());
-        if !before_ok || !after_ok {
-            continue;
-        }
-        let rest = text.get(after..).unwrap_or_default().trim_start();
-        let Some(inner) = rest.strip_prefix('(') else {
+/// Session/semester from the heading parenthetical the real tab
+/// prints: `Internal Marks (Session DECEMBER 2026)` (a bare
+/// `(DECEMBER 2026)` reads the same; `(Sem III)` names the fixed
+/// semester). Poisoning guard: the caller passes only the body
+/// before the anchored table, hidden and table-cell text is
+/// excluded, the phrase must start its printed segment and the
+/// parenthetical must end it — the tab list's bare
+/// `Internal Marks` link, a notice sentence, a hidden other-tab
+/// pane and a footer heading all supply nothing. A qualifier
+/// parenthetical (`(Regular)`) names neither label. Conflicting
+/// heading prints are a conflict, never first-wins. Reads the
+/// comment/raw-text-stripped body, so a heading spelled inside a
+/// script supplies nothing; tags are handled quote-aware, so
+/// attribute text cannot either.
+fn heading_terms(before_table: &str) -> (PrintedTerm, PrintedTerm) {
+    let mut session = PrintedTerm::Absent;
+    let mut semester = PrintedTerm::Absent;
+    for segment in printed_segments(before_table) {
+        let Some(inner) = heading_parenthetical(&segment, "internal marks") else {
             continue;
         };
-        let Some(close) = inner.find(')').filter(|close| *close <= 64) else {
-            continue;
-        };
-        let inner = inner.get(..close).unwrap_or_default().trim().to_string();
-        let label = match inner
-            .get(.."session".len())
-            .filter(|head| head.eq_ignore_ascii_case("session"))
-            .and_then(|_| inner.get("session".len()..))
-            .filter(|tail| tail.chars().next().is_none_or(|c| !c.is_alphanumeric()))
-        {
-            Some(tail) => tail
-                .trim_start()
-                .trim_start_matches([':', '=', '-'])
-                .trim()
-                .to_string(),
-            None => inner,
-        };
-        if label.is_empty()
-            || matches!(label.as_str(), "-" | "–" | "—")
-            || label.split_whitespace().count() > 3
-            || !label.chars().any(|c| c.is_ascii_digit())
-        {
-            continue;
-        }
-        match &found {
-            None => found = Some(label),
-            Some(existing) if *existing == label => {}
-            Some(_) => return Some(None),
+        // One parenthetical may carry both labels, separated by
+        // `,`/`;`; each part classifies on its own shape.
+        for part in inner.split([',', ';']) {
+            classify_heading_part(part.trim(), &mut session, &mut semester);
         }
     }
-    found.map(Some)
+    (session, semester)
 }
 
-/// Printed text of the cleaned body: tags stripped (quote-aware,
-/// so a `>` inside an attribute cannot leak its tail as text),
-/// entities decoded once, whitespace collapsed.
-fn printed_text(cleaned: &str) -> String {
-    let mut out = String::with_capacity(cleaned.len());
+/// The parenthetical of an anchored heading segment:
+/// `<phrase> (<inner>)` as the whole segment (bar trailing
+/// sentence punctuation), phrase matched case-insensitively with
+/// an optional leading `Student ` (the menu's page name). A
+/// mid-sentence mention or trailing prose after the paren is
+/// not a heading and supplies nothing.
+fn heading_parenthetical(segment: &str, phrase: &str) -> Option<String> {
+    let segment = segment.trim().trim_end_matches(['.', ':', ',']);
+    let lower = segment.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix(phrase)
+        .or_else(|| lower.strip_prefix(&format!("student {phrase}")))?;
+    // Word boundary: `Internal Marksman (…)` is not the heading.
+    if rest.chars().next().is_some_and(|c| c.is_alphanumeric()) {
+        return None;
+    }
+    let inner = rest.trim_start().strip_prefix('(')?.strip_suffix(')')?;
+    // A term label is a handful of characters; a long
+    // parenthetical is prose, not term identity.
+    if inner.len() > 64 {
+        return None;
+    }
+    Some(inner.trim().to_string())
+}
+
+/// One heading-parenthetical part: `Session DECEMBER 2026`,
+/// `DECEMBER 2026`, `Semester III`, `Sem III`, or a qualifier
+/// that names neither label.
+fn classify_heading_part(part: &str, session: &mut PrintedTerm, semester: &mut PrintedTerm) {
+    if part.is_empty() || matches!(part, "-" | "–" | "—") || part.split_whitespace().count() > 4
+    {
+        return;
+    }
+    let strip_word = |word: &str| -> Option<String> {
+        part.get(..word.len())
+            .filter(|head| head.eq_ignore_ascii_case(word))
+            .and_then(|_| part.get(word.len()..))
+            .filter(|tail| tail.chars().next().is_none_or(|c| !c.is_alphanumeric()))
+            .map(|tail| {
+                tail.trim_start()
+                    .trim_start_matches([':', '=', '-'])
+                    .trim()
+                    .to_string()
+            })
+    };
+    if let Some(value) = strip_word("session") {
+        if value.chars().any(|c| c.is_ascii_digit()) {
+            session.merge(canonical_session(&value));
+        }
+        return;
+    }
+    if let Some(value) = strip_word("semester").or_else(|| strip_word("sem")) {
+        let canonical = canonical_semester(&format!("Sem {value}"));
+        if ROMAN_SEMESTERS.contains(&canonical.as_str()) {
+            semester.merge(canonical);
+        }
+        return;
+    }
+    let canonical = canonical_semester(part);
+    if ROMAN_SEMESTERS.contains(&canonical.as_str()) {
+        semester.merge(canonical);
+        return;
+    }
+    if part.chars().any(|c| c.is_ascii_digit()) && part.split_whitespace().count() <= 3 {
+        session.merge(canonical_session(part));
+    }
+}
+
+/// Visible printed segments of the cleaned body: text runs
+/// between block-level tags, entities decoded, whitespace
+/// collapsed. Inline tags (`span`, `b`, …) do not break a
+/// segment, so a heading split across spans still reads whole;
+/// hidden elements and table cells contribute nothing (a hidden
+/// other-tab pane or a course-name cell cannot poison the term).
+fn printed_segments(cleaned: &str) -> Vec<String> {
+    const BLOCK: [&str; 24] = [
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "br",
+        "caption",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hr",
+        "li",
+    ];
+    const BLOCK2: [&str; 10] = [
+        "main", "nav", "ol", "p", "section", "table", "td", "th", "tr", "ul",
+    ];
+    let lower = cleaned.to_ascii_lowercase();
+    let mut segments: Vec<String> = Vec::new();
+    let mut current = String::new();
+    // Open elements with their hidden flag; cell depth tracked
+    // separately so cell text never joins a heading segment.
+    let mut stack: Vec<(String, bool)> = Vec::new();
+    let mut cell_depth = 0usize;
+    let flush = |current: &mut String, segments: &mut Vec<String>| {
+        let text = decode_entities(current)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !text.is_empty() {
+            segments.push(text);
+        }
+        current.clear();
+    };
     let mut i = 0;
     while i < cleaned.len() {
-        match cleaned.get(i..).and_then(|tail| tail.find('<')) {
-            Some(rel) => {
-                out.push_str(cleaned.get(i..i + rel).unwrap_or_default());
-                out.push(' ');
-                i = tag_close(cleaned, i + rel).map_or(cleaned.len(), |end| end + 1);
+        let Some(rel) = cleaned.get(i..).and_then(|tail| tail.find('<')) else {
+            if cell_depth == 0 && !stack.iter().any(|(_, hidden)| *hidden) {
+                current.push_str(cleaned.get(i..).unwrap_or_default());
             }
-            None => {
-                out.push_str(cleaned.get(i..).unwrap_or_default());
-                break;
+            break;
+        };
+        let start = i + rel;
+        if cell_depth == 0 && !stack.iter().any(|(_, hidden)| *hidden) {
+            current.push_str(cleaned.get(i..start).unwrap_or_default());
+        }
+        let tail = lower.get(start..).unwrap_or_default();
+        let (name, closing) = {
+            let rest = tail.get(1..).unwrap_or_default();
+            let (rest, closing) = match rest.strip_prefix('/') {
+                Some(rest) => (rest, true),
+                None => (rest, false),
+            };
+            let end = rest
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .unwrap_or(rest.len());
+            (rest.get(..end).unwrap_or_default().to_string(), closing)
+        };
+        let Some(close) = tag_close(cleaned, start) else {
+            break;
+        };
+        let tag = lower.get(start..=close).unwrap_or_default();
+        i = close + 1;
+        if name.is_empty() {
+            continue;
+        }
+        if BLOCK.contains(&name.as_str()) || BLOCK2.contains(&name.as_str()) {
+            flush(&mut current, &mut segments);
+        } else if !closing {
+            current.push(' ');
+        }
+        if closing {
+            if name == "td" || name == "th" {
+                cell_depth = cell_depth.saturating_sub(1);
+            }
+            if let Some(position) = stack.iter().rposition(|(tag, _)| *tag == name) {
+                stack.truncate(position);
+            }
+        } else {
+            if name == "td" || name == "th" {
+                cell_depth += 1;
+            }
+            const VOID: [&str; 10] = [
+                "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+            ];
+            if !VOID.contains(&name.as_str()) && stack.len() < 512 {
+                stack.push((name, is_hidden_tag(tag)));
             }
         }
+        // A heading segment is short; cap the accumulator so a
+        // prose-heavy page cannot grow it unboundedly. Overlong
+        // text is not a heading segment in any case.
+        if current.len() > 512 {
+            current.clear();
+        }
     }
-    decode_entities(&out)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    flush(&mut current, &mut segments);
+    segments
+}
+
+/// A tag carrying the `hidden` attribute, an inline
+/// `display:none` / `visibility:hidden` style, or a hiding
+/// utility class (lowercased tag text).
+fn is_hidden_tag(tag_lower: &str) -> bool {
+    let squashed: String = tag_lower.chars().filter(|c| !c.is_whitespace()).collect();
+    if squashed.contains("display:none") || squashed.contains("visibility:hidden") {
+        return true;
+    }
+    if squashed.contains("class=\"d-none\"")
+        || squashed.contains("class='d-none'")
+        || squashed.contains("class=\"hidden\"")
+        || squashed.contains("class='hidden'")
+        || squashed.contains("class=\"visually-hidden\"")
+        || squashed.contains("class='visually-hidden'")
+    {
+        return true;
+    }
+    // `hidden` as an attribute name, not inside a quoted value.
+    let bytes = tag_lower.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        match quote {
+            Some(open) if bytes.get(index) == Some(&open) => quote = None,
+            Some(_) => {}
+            None if matches!(bytes.get(index), Some(b'"' | b'\'')) => {
+                quote = bytes.get(index).copied();
+            }
+            None if tag_lower
+                .get(index..)
+                .is_some_and(|t| t.starts_with("hidden"))
+                && (index == 0
+                    || bytes
+                        .get(index - 1)
+                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/'))
+                && bytes
+                    .get(index + "hidden".len())
+                    .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'>')) =>
+            {
+                return true;
+            }
+            None => {}
+        }
+        index += 1;
+    }
+    false
 }
 
 /// End of the anchored table: its own closing tag, counting nested

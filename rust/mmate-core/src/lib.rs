@@ -129,8 +129,8 @@ use page_client::spec::{self, PageSpec, Query};
 use page_client::sync::RwLock;
 use page_client::types::{PersistedErpSession, SemesterData, SemesterInfo};
 use page_client::{ErpError, PageClient};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use tracing::field::Empty;
 use tracing::{Instrument, Span, info, info_span, warn};
 
@@ -203,6 +203,24 @@ fn term_semester_id(term: &erp_proto::term::TermKey) -> String {
     let prefix: String = id.chars().take(96).collect();
     format!("{prefix}-{:016x}", hasher.finish())
 }
+/// The semester list as stored: [`SemesterData`] plus the owner
+/// stamp of the student it was fetched/discovered for
+/// (`erp_bridge::cache_io::owner_stamp`, a username hash, never the
+/// username). The extra field is additive — plain [`SemesterData`]
+/// readers ignore it — so the list file stays readable by the
+/// legacy/backup paths while a stamped list can no longer be
+/// inherited by the next student on this phone when teardown
+/// failed. Lists written before stamping carry no owner and read
+/// as legacy (accepted once, re-stamped on the next write);
+/// a stamp for anyone else reads as no list at all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredSemesterList {
+    semesters: Vec<SemesterInfo>,
+    update_time: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<String>,
+}
+
 /// The signed-in student's own files, forgotten (with every cached page) on sign-out and when
 /// another account signs in over the saved one.
 const STUDENT_FILES: [&str; 10] = [
@@ -953,9 +971,7 @@ impl Core {
     /// The cached semester list with the selected one, if a list was fetched.
     pub fn cached_semesters(&self, flow: String) -> Option<Semesters> {
         traced_sync("cached_semesters", &flow, || {
-            Ok(self
-                .read_kept::<SemesterData>(SEMESTERS)
-                .map(|list| self.semesters(list)))
+            Ok(self.read_semester_list().map(|list| self.semesters(list)))
         })
         .ok()
         .flatten()
@@ -970,12 +986,17 @@ impl Core {
     /// [`Core::discover_current_term`] reads — so the list is that
     /// one term, picked. Entry never waits on this: the shell is
     /// already up (direct entry) and discovery runs behind it.
-    /// Discovery runs on every refresh (a term rollover is picked up
-    /// here); labels absent everywhere falls back to the stored
-    /// term, and an auth failure propagates (manual sign-in, never
-    /// a credential replay) — unless the frozen Backup backup is
-    /// linked and active, whose semester list then answers instead,
-    /// as it does for every other page it supports. The demo bundle
+    ///
+    /// Stored term first: a term discovery already stored for this
+    /// student answers at once (list/pick/state reconciled and the
+    /// list re-stamped), with no ERP round-trip that could fail
+    /// over a term ERP already named. Discovery runs only when no
+    /// term is stored; labels absent everywhere — or discovery
+    /// erroring while a page/sweep stored the term meanwhile —
+    /// falls back to that stored term, then to a linked, active
+    /// Backup backup's merged semester list, and only then does
+    /// the discovery outcome stand (an auth failure propagates:
+    /// manual sign-in, never a credential replay). The demo bundle
     /// keeps its own list.
     pub async fn fetch_semesters(&self, flow: String) -> Result<Semesters, CoreError> {
         traced("fetch_semesters", &flow, async {
@@ -984,7 +1005,7 @@ impl Core {
                 if list.semesters.is_empty() {
                     return Err(ErpError::ParseError("ERP lists no semesters".into()).into());
                 }
-                self.write(SEMESTERS, &list);
+                self.write_semester_list(&list);
                 info!(semesters = list.semesters.len(), "semesters");
                 return Ok(self.semesters(list));
             }
@@ -1001,6 +1022,22 @@ impl Core {
                 .erp_gate_epoch(erp_bridge::cache_io::CacheNamespace::Real)
                 .map_err(|_| CoreError::NotSignedIn)?;
             let now = u64::try_from(self.shared.unix_now()).unwrap_or(0);
+            // Stored term first: ERP already named this student's
+            // current term and it is owner-stamped on disk, so the
+            // list is that term — no discovery round-trip, and no
+            // dead session can strand the semester state over it.
+            if let Some(term) = self.erp_current_term() {
+                if !self.is_current(&slot)
+                    || self
+                        .erp_epoch_still(erp_bridge::cache_io::CacheNamespace::Real, epoch)
+                        .is_err()
+                {
+                    return Err(CoreError::NotSignedIn);
+                }
+                let semesters = self.reconcile_discovered_term(&term, now);
+                info!(semesters = semesters.items.len(), "semesters");
+                return Ok(semesters);
+            }
             // The session write lock is let go before any Backup
             // fallback: that path takes the slot itself.
             let discovered = {
@@ -1008,15 +1045,39 @@ impl Core {
                 if demo::is(&session.account) {
                     return Err(CoreError::NotSignedIn);
                 }
-                match self.discover_current_term(&mut session, epoch, now).await {
-                    Ok(Some(term)) => Ok(Some(term)),
-                    Ok(None) => Ok(self.erp_current_term()),
+                match self
+                    .discover_current_term_outcome(&mut session, epoch, now)
+                    .await
+                {
+                    Ok(erp_bridge::cache_io::TermDiscovery::Found(term)) => Ok(Some(term)),
+                    Ok(erp_bridge::cache_io::TermDiscovery::Unnamed) => Ok(None),
+                    // Label pages failed fetch/parse: that failure
+                    // stands after the stored/backup fallbacks,
+                    // never flattened to "unnamed".
+                    Ok(erp_bridge::cache_io::TermDiscovery::Failed(error)) => Err(error),
                     Err(error) => Err(error),
                 }
             };
             let term = match discovered {
                 Ok(Some(term)) => term,
                 Ok(None) | Err(_) => {
+                    // Fallback on no-term and on error alike: a
+                    // page fetch or sweep may have stored the term
+                    // while discovery ran (or discovery stored it
+                    // and then a later step errored) — that stored
+                    // term answers before any backup list or error.
+                    if let Some(term) = self.erp_current_term() {
+                        if !self.is_current(&slot)
+                            || self
+                                .erp_epoch_still(erp_bridge::cache_io::CacheNamespace::Real, epoch)
+                                .is_err()
+                        {
+                            return Err(CoreError::NotSignedIn);
+                        }
+                        let semesters = self.reconcile_discovered_term(&term, now);
+                        info!(semesters = semesters.items.len(), "semesters");
+                        return Ok(semesters);
+                    }
                     // ERP named no term (or its session is dead):
                     // a linked, active Backup backup answers with
                     // its merged semester list, pick preserved, so
@@ -1040,7 +1101,7 @@ impl Core {
                         {
                             return Err(CoreError::NotSignedIn);
                         }
-                        self.write(SEMESTERS, &list);
+                        self.write_semester_list(&list);
                         info!(semesters = list.semesters.len(), "semesters");
                         return Ok(self.semesters(list));
                     }
@@ -1067,21 +1128,12 @@ impl Core {
             {
                 return Err(CoreError::NotSignedIn);
             }
-            let id = term_semester_id(&term);
-            let list = SemesterData {
-                semesters: vec![SemesterInfo {
-                    id: id.clone(),
-                    name: format!("{} ({})", term.semester(), term.session()),
-                }],
-                update_time: now,
-            };
-            self.write(SEMESTERS, &list);
-            // The one entry is the pick: with no list to choose
-            // from, leaving the pick unset strands every page with
-            // no semester over a term ERP already named.
-            self.write(SELECTED, &id);
-            info!(semesters = list.semesters.len(), "semesters");
-            Ok(self.semesters(list))
+            // Discovery already stored the term (which reconciled
+            // list/pick/state); reconciling again is idempotent and
+            // keeps this return the one-term list, picked.
+            let semesters = self.reconcile_discovered_term(&term, now);
+            info!(semesters = semesters.items.len(), "semesters");
+            Ok(semesters)
         })
         .await
     }
@@ -1092,7 +1144,7 @@ impl Core {
         traced_sync("select_semester", &flow, || {
             if !plain_semester_id(&id)
                 || !self
-                    .read_kept_arc::<SemesterData>(SEMESTERS)
+                    .read_semester_list()
                     .is_some_and(|list| list.semesters.iter().any(|semester| semester.id == id))
             {
                 return Err(CoreError::Other {
@@ -1684,9 +1736,7 @@ impl Core {
 
     /// `requested` when ERP lists it, else (when empty) the selected semester.
     fn semester_of(&self, requested: &str) -> Result<String, CoreError> {
-        let list = self
-            .read_kept::<SemesterData>(SEMESTERS)
-            .ok_or(CoreError::SemesterNeeded)?;
+        let list = self.read_semester_list().ok_or(CoreError::SemesterNeeded)?;
         if requested.is_empty() {
             return self.pick(&list).ok_or(CoreError::SemesterNeeded);
         }
@@ -1967,6 +2017,97 @@ impl Core {
         CoreError::from_erp(error, internet_validated)
     }
 
+    /// The owner stamp this identity's semester list carries: the
+    /// demo stamp on the demo account / RAM preview (whose list is
+    /// the bundle's, never a real student's), the signed-in
+    /// student's stamp otherwise, none signed out.
+    fn semester_list_stamp(&self) -> Option<String> {
+        if self.is_demo() || self.is_demo_preview() {
+            Some(erp_bridge::cache_io::owner_stamp(demo::USERNAME))
+        } else {
+            self.erp_owner_stamp()
+        }
+    }
+
+    /// The stored semester list, owner-checked: a list stamped for
+    /// another student (or for a real student while signed out /
+    /// in demo) reads as no list, so a failed teardown cannot hand
+    /// the next account the previous student's semesters or pick.
+    /// An unstamped list is a pre-stamping legacy file and reads
+    /// as-is; the next write stamps it.
+    pub(crate) fn read_semester_list(&self) -> Option<SemesterData> {
+        let stored = self.read_kept::<StoredSemesterList>(SEMESTERS)?;
+        if let Some(owner) = &stored.owner
+            && self.semester_list_stamp().as_deref() != Some(owner.as_str())
+        {
+            return None;
+        }
+        Some(SemesterData {
+            semesters: stored.semesters,
+            update_time: stored.update_time,
+        })
+    }
+
+    /// Stores `list` owner-stamped for this identity (see
+    /// [`StoredSemesterList`]).
+    pub(crate) fn write_semester_list(&self, list: &SemesterData) {
+        self.write(
+            SEMESTERS,
+            &StoredSemesterList {
+                semesters: list.semesters.clone(),
+                update_time: list.update_time,
+                owner: self.semester_list_stamp(),
+            },
+        );
+    }
+
+    /// Reconciles the semester list, pick and shell state with a
+    /// current term discovery stored (or already had stored): the
+    /// term's entry is in the list (first, owner-stamped), a pick
+    /// the list still offers is kept — a backup/legacy list's
+    /// entries and pick are not stomped by a page/sweep discovery
+    /// — and with no valid pick the term is picked, so no surface
+    /// keeps a missing/stale list or no pick beside a stored
+    /// term. The shell state shows the reconciled list Ready.
+    /// Returns the list as shown. Caller has identity/epoch-
+    /// checked the term for this student; demo/preview never
+    /// reconciles a real term.
+    pub(crate) fn reconcile_discovered_term(
+        &self,
+        term: &erp_proto::term::TermKey,
+        now: u64,
+    ) -> Semesters {
+        let id = term_semester_id(term);
+        let existing = self.read_semester_list();
+        let mut semesters = vec![SemesterInfo {
+            id: id.clone(),
+            name: format!("{} ({})", term.semester(), term.session()),
+        }];
+        if let Some(existing) = &existing {
+            semesters.extend(
+                existing
+                    .semesters
+                    .iter()
+                    .filter(|semester| semester.id != id)
+                    .cloned(),
+            );
+        }
+        let list = SemesterData {
+            semesters,
+            update_time: now,
+        };
+        self.write_semester_list(&list);
+        // A valid pick stands; otherwise the discovered term is
+        // the pick — leaving it unset strands every page with no
+        // semester over a term ERP already named.
+        if self.pick(&list).is_none() {
+            self.write(SELECTED, &id);
+        }
+        let semesters = self.semesters(list);
+        self.apply_reconciled_semesters(semesters.clone());
+        semesters
+    }
+
     /// The student's pick, if `list` still has it.
     fn pick(&self, list: &SemesterData) -> Option<String> {
         let selected = self.read_kept::<String>(SELECTED)?;
@@ -2032,13 +2173,22 @@ fn span(call: &str, flow: &str) -> Span {
     info_span!("core", src = %format_args!("core.{call}"), flow, outcome = Empty, error = Empty)
 }
 
+/// What a failed call logs as its `error`: the sanitized slug,
+/// never the error's display text — a reason can carry ERP
+/// wording, a URL, a cookie or an OTP, and none of that belongs
+/// in the log (the student-facing message is built canonically
+/// in `mmate_domain`'s `Problem::of`).
+fn logged_error(error: &CoreError) -> &'static str {
+    error.log_slug()
+}
+
 /// Puts how a call ended on its span, for the close line.
 fn close<T>(span: &Span, result: &Result<T, CoreError>) {
     match result {
         Ok(_) => span.record("outcome", "ok"),
         Err(error) => span
             .record("outcome", error.kind())
-            .record("error", tracing::field::display(error)),
+            .record("error", logged_error(error)),
     };
 }
 

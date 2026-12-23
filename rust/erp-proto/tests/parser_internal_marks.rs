@@ -833,3 +833,93 @@ fn real_heading_parenthetical_prints_the_session() {
         assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"), "{heading}");
     }
 }
+
+#[test]
+fn real_december_case_heading_poisoning_and_fixed_semester() {
+    // FIX C: `December 2026` rows and a `DECEMBER 2026` heading
+    // are one session (and vice versa); the heading scan is
+    // anchored (visible, non-cell, segment-whole, before the
+    // anchored table) so notices, hidden panes and footers
+    // cannot poison it; a heading conflict is not resurrected by
+    // the rows; an anchored `(Sem III)` parenthetical names the
+    // fixed semester canonicalised.
+    let page = |before: &str, rows: &str, after: &str| {
+        format!(
+            "<html><body><a href=\"#tab\">Internal Marks</a>{before}\
+             <table class=\"grid\">\
+             <tr><th>Show</th><th>SESSION NAME</th><th>COURSE NAME</th>\
+             <th>Internal Mark</th></tr>{rows}</table>{after}</body></html>"
+        )
+    };
+    let december_rows = shape_a_row("2310901T", "December 2026", "Mock One", "12");
+    let upper_rows = shape_a_row("2310901T", "DECEMBER 2026", "Mock One", "12");
+
+    for (before, rows) in [
+        (
+            "<h2>Internal Marks (Session DECEMBER 2026)</h2>",
+            &december_rows,
+        ),
+        (
+            "<h2>Internal Marks (Session December 2026)</h2>",
+            &upper_rows,
+        ),
+        ("", &december_rows),
+    ] {
+        let data = parse(&page(before, rows, "")).expect("December variant parses");
+        assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"), "{before}");
+        assert_eq!(data.semester, None, "not printed: never invented");
+    }
+
+    // Poisoning attempts supply nothing; the rows' session stands.
+    for (before, after) in [
+        // Notice sentence mentioning the heading shape.
+        (
+            "<div>Notice: Internal Marks (Session MAY 2026) are published</div>",
+            "",
+        ),
+        // Hidden other-tab pane heading.
+        (
+            "<div style=\"display:none\">\
+             <h2>Internal Marks (Session MAY 2026)</h2></div>",
+            "",
+        ),
+        // Footer heading after the anchored table.
+        ("", "<h2>Internal Marks (Session MAY 2026)</h2>"),
+    ] {
+        let data = parse(&page(before, &upper_rows, after)).expect("poison page parses");
+        assert_eq!(
+            data.session.as_deref(),
+            Some("DECEMBER 2026"),
+            "{before} {after}"
+        );
+        assert_eq!(data.courses.len(), 1);
+    }
+
+    // Two anchored headings disagreeing is a conflict the rows
+    // do not resurrect, even when one heading agrees with them.
+    let data = parse(&page(
+        "<h2>Internal Marks (Session DECEMBER 2026)</h2>\
+         <h2>Internal Marks (Session MAY 2026)</h2>",
+        &upper_rows,
+        "",
+    ))
+    .expect("conflicting headings parse courses");
+    assert_eq!(data.session, None);
+    assert_eq!(data.courses.len(), 1);
+
+    // Anchored fixed-semester parenthetical, alone and combined
+    // with the session, on an anchored-but-empty tab.
+    let empty = "<tr><td colspan=\"4\">No records found</td></tr>";
+    let data = parse(&page("<h2>Internal Marks (Sem III)</h2>", empty, ""))
+        .expect("heading-semester page parses");
+    assert_eq!(data.semester.as_deref(), Some("III"));
+    assert_eq!(data.session, None);
+    let data = parse(&page(
+        "<h2>Internal Marks (Session DECEMBER 2026, Sem III)</h2>",
+        &upper_rows,
+        "",
+    ))
+    .expect("combined heading page parses");
+    assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"));
+    assert_eq!(data.semester.as_deref(), Some("III"));
+}

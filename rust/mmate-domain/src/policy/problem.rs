@@ -213,8 +213,10 @@ impl From<std::io::Error> for CoreError {
 
 /// A failure the core already understands, carried only as a student-worded
 /// [`CoreError::Other`] reason: the manual-sign-in refusal, the attempt
-/// gate's lockout/cooldown, term discovery naming no semester, a stale
-/// semester pick, an ERP layout the parser no longer recognises. There is
+/// gate's lockout/cooldown, term discovery naming no semester (or
+/// conflicting / unusable labels, or its label pages failing to fetch
+/// vs parse), a stale semester pick, an ERP layout the parser no
+/// longer recognises. There is
 /// no typed variant for these (adding one is an FFI change), so
 /// [`Problem::of`] used to swallow every one of them into the generic
 /// "Something went wrong" — a dead session on the semester picker looked
@@ -234,6 +236,11 @@ enum OtherClass {
     LockedOut,
     CoolingDown,
     SemesterUnnamed,
+    TermConflict,
+    TermInvalid,
+    TermDiscoveryFetchFailed,
+    TermDiscoveryParseFailed,
+    TermDiscoveryFailed,
     StaleSemesterPick,
     LayoutChanged,
 }
@@ -248,6 +255,11 @@ impl OtherClass {
             Self::LockedOut => "locked_out",
             Self::CoolingDown => "cooling_down",
             Self::SemesterUnnamed => "semester_unnamed",
+            Self::TermConflict => "term_conflict",
+            Self::TermInvalid => "term_invalid",
+            Self::TermDiscoveryFetchFailed => "term_discovery_fetch_failed",
+            Self::TermDiscoveryParseFailed => "term_discovery_parse_failed",
+            Self::TermDiscoveryFailed => "term_discovery_failed",
             Self::StaleSemesterPick => "stale_semester_pick",
             Self::LayoutChanged => "layout_changed",
         }
@@ -288,6 +300,16 @@ fn classify_other(reason: &str) -> Option<OtherClass> {
         || text.starts_with("erp did not show the current session/semester")
     {
         C::SemesterUnnamed
+    } else if text.starts_with("erp pages disagree on the current ") {
+        C::TermConflict
+    } else if text.starts_with("erp's ") && text.contains(" page printed an unusable current ") {
+        C::TermInvalid
+    } else if text.starts_with("couldn't fetch the erp pages that name your current term") {
+        C::TermDiscoveryFetchFailed
+    } else if text.starts_with("couldn't read the erp pages that name your current term") {
+        C::TermDiscoveryParseFailed
+    } else if text.starts_with("couldn't check the erp pages that name your current term") {
+        C::TermDiscoveryFailed
     } else if text.starts_with("that semester isn't available anymore") {
         C::StaleSemesterPick
     } else if (text.starts_with("couldn't read the erp ") && text.contains(" page:"))
@@ -536,13 +558,43 @@ impl Problem {
                         None => "ERP is pausing sign-in attempts. Wait a bit, then try again.".into(),
                     },
                 ),
-                // Not `SemesterNeeded`: the student cannot pick their way
-                // out of ERP naming no term, and that kind suppresses the
-                // toast and implies the picker is the fix.
+                // Every current-term discovery failure is
+                // `SemesterNeeded`: that kind no longer means a picker
+                // (MITAOE's term is fixed by ERP), it means the term is
+                // not discovered yet — screens degrade in place, no
+                // toast, and Try again re-runs semester reconciliation
+                // before the page refresh. The titles/messages below
+                // still say which way discovery failed, and `log_slug`
+                // names it exactly; none echoes the reason.
                 Some(OtherClass::SemesterUnnamed) => p(
-                    K::Unexpected,
+                    K::SemesterNeeded,
                     "Couldn't find your semester",
-                    "ERP didn't name your current semester. Open Course Registered in ERP once, then refresh.",
+                    "ERP didn't name your current semester. Open Course Registered in ERP once, then try again.",
+                ),
+                Some(OtherClass::TermConflict) => p(
+                    K::SemesterNeeded,
+                    "ERP pages disagree on your term",
+                    "ERP pages named different current terms, so MITAOE Mate didn't guess. Try again, or open the ERP to check your account.",
+                ),
+                Some(OtherClass::TermInvalid) => p(
+                    K::SemesterNeeded,
+                    "Couldn't use ERP's term label",
+                    "ERP printed a current-term label MITAOE Mate can't use, so it didn't guess. Try again, or open the ERP to check your account.",
+                ),
+                Some(OtherClass::TermDiscoveryFetchFailed) => p(
+                    K::SemesterNeeded,
+                    "Couldn't check your current term",
+                    "Couldn't fetch the ERP pages that name your current term. Check your connection and try again.",
+                ),
+                Some(OtherClass::TermDiscoveryParseFailed) => p(
+                    K::SemesterNeeded,
+                    "ERP page changed",
+                    "Couldn't read the ERP pages that name your current term — their layout may have changed. Try again later; if it keeps happening, update the app.",
+                ),
+                Some(OtherClass::TermDiscoveryFailed) => p(
+                    K::SemesterNeeded,
+                    "Couldn't check your current term",
+                    "Couldn't check the ERP pages that name your current term. Try again in a moment.",
                 ),
                 // The pick itself is stale: choosing again is the fix, so
                 // this one is `SemesterNeeded` (picker, no toast) and not

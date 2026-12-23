@@ -1157,3 +1157,274 @@ fn real_semester_combobox_selected_iii_with_past_options() {
     assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"));
     assert_eq!(data.semester, None);
 }
+
+#[test]
+fn real_combobox_placeholder_sem_spelling_and_selected_variants() {
+    // FIX C: leading placeholder options and `Sem I/II/III`
+    // spellings still read as the roman semester combobox;
+    // `selected` in any spelling counts; placeholder/blank/
+    // no-selected/conflicting outcomes leave `None` with a
+    // reason slug; `December 2026` canonicalises to the printed
+    // `DECEMBER 2026`.
+    let table = format!(
+        "{REAL_HEADER_A}{}",
+        real_row_a(
+            "2301286T",
+            "Sample Combobox Variants",
+            "Sample Faculty",
+            "<td>20</td><td>18</td><td>2</td><td>90</td>"
+        )
+    );
+    let page = |controls: &str| {
+        format!(
+            "<html><body><form id=\"form1\">{controls}{}\
+             <table>{table}</table></form></body></html>",
+            fixtures_real_attendance::REAL_SUMMARY_SHAPE_A_HTML
+        )
+    };
+    for (controls, want) in [
+        // Generic id, leading placeholder, roman sequence.
+        (
+            "<select id=\"ctl00_ContentPlaceHolder1_ddlTerm\">\
+             <option value=\"\">-- Select Semester --</option>\
+             <option>I</option><option>II</option>\
+             <option selected>III</option></select>",
+            Some("III"),
+        ),
+        // Generic id, `Sem …` spellings, selected="selected".
+        (
+            "<select id=\"ddlTerm\"><option>Sem I</option>\
+             <option>Sem II</option>\
+             <option selected=\"selected\">Sem III</option></select>",
+            Some("III"),
+        ),
+        // Named combobox, uppercase SELECTED, Sem spelling.
+        (
+            "<select name=\"semester\"><option>Sem I</option>\
+             <option SELECTED>Sem III</option></select>",
+            Some("III"),
+        ),
+        // Empty selected value spelling; option text in a span.
+        (
+            "<select name=\"semester\"><option>I</option>\
+             <option selected=''><span>III</span></option></select>",
+            Some("III"),
+        ),
+        // Blank text falls back to the value attribute.
+        (
+            "<select name=\"semester\"><option value=\"I\">I</option>\
+             <option value=\"III\" selected></option></select>",
+            Some("III"),
+        ),
+    ] {
+        let html = page(controls);
+        let data = parse_attendance(&html, NOW).expect("combobox variant parses");
+        assert_eq!(data.semester.as_deref(), want, "{controls}");
+        assert_eq!(
+            attendance::attendance_semester_none_reason(&html),
+            None,
+            "{controls}"
+        );
+    }
+
+    for (controls, reason) in [
+        (
+            "<select name=\"semester\">\
+             <option selected>Choose Semester</option>\
+             <option>III</option></select>",
+            "semester_combobox_placeholder_selected",
+        ),
+        (
+            "<select name=\"semester\">\
+             <option selected>Please Select</option>\
+             <option>III</option></select>",
+            "semester_combobox_placeholder_selected",
+        ),
+        (
+            "<select name=\"semester\">\
+             <option value=\"\" selected></option>\
+             <option>III</option></select>",
+            "semester_combobox_blank_selected",
+        ),
+        (
+            "<select name=\"semester\"><option>I</option>\
+             <option>II</option><option>III</option></select>",
+            "semester_combobox_no_selected_option",
+        ),
+        ("", "no_semester_combobox"),
+        (
+            "<select name=\"semester\"><option selected>III</option></select>\
+             <select name=\"semester\"><option selected>II</option></select>",
+            "conflicting_semester_comboboxes",
+        ),
+        // Two selected options in one combobox conflict too.
+        (
+            "<select name=\"semester\"><option selected>II</option>\
+             <option selected>III</option></select>",
+            "conflicting_semester_comboboxes",
+        ),
+    ] {
+        let html = page(controls);
+        let data = parse_attendance(&html, NOW).expect("absent variant parses");
+        assert_eq!(data.semester, None, "{controls}");
+        assert_eq!(
+            attendance::attendance_semester_none_reason(&html),
+            Some(reason),
+            "{controls}"
+        );
+    }
+
+    // Session combobox December case canonicalises.
+    let data = parse_attendance(
+        &page(
+            "<select name=\"session\"><option>May 2026</option>\
+             <option selected>December 2026</option></select>",
+        ),
+        NOW,
+    )
+    .expect("session combobox parses");
+    assert_eq!(data.session.as_deref(), Some("DECEMBER 2026"));
+}
+
+#[test]
+fn real_fixed_semester_text_anchored_fallback_and_poisoning_guard() {
+    // FIX C: when the combobox prints no semester, anchored
+    // fixed text supplies it (heading parenthetical, label
+    // segment — whole-segment, visible,
+    // non-cell, before the subject table). A selected combobox
+    // value governs over the fixed text (history view), and
+    // conflicting comboboxes are never resurrected by it.
+    let table = format!(
+        "{REAL_HEADER_A}{}",
+        real_row_a(
+            "2301286T",
+            "Sample Fixed Text",
+            "Sample Faculty",
+            "<td>20</td><td>18</td><td>2</td><td>90</td>"
+        )
+    );
+    let page = |before: &str, after: &str| {
+        format!(
+            "<html><body><form id=\"form1\">{before}{}\
+             <table>{table}</table>{after}</form></body></html>",
+            fixtures_real_attendance::REAL_SUMMARY_SHAPE_A_HTML
+        )
+    };
+    let placeholder = "<select name=\"semester\">\
+        <option selected>-- Select Semester --</option>\
+        <option>I</option><option>II</option><option>III</option></select>";
+    for before in [
+        format!("<h2>Attendance Details (Semester III)</h2>{placeholder}"),
+        format!("<h2>Student Attendance Details (Sem III)</h2>{placeholder}"),
+        format!("<div>Semester : Sem III</div>{placeholder}"),
+        format!("<div>Current Semester : III</div>{placeholder}"),
+        // No combobox at all: fixed text alone names the term.
+        "<h2>Attendance Details (Semester III)</h2>".to_string(),
+        // Heading split across inline spans still reads whole.
+        format!(
+            "<div>Attendance <span>Details</span> \
+             <span>(Semester III)</span></div>{placeholder}"
+        ),
+    ] {
+        let html = page(&before, "");
+        let data = parse_attendance(&html, NOW).expect("fixed-text page parses");
+        assert_eq!(data.semester.as_deref(), Some("III"), "{before}");
+        assert_eq!(attendance::attendance_semester_none_reason(&html), None);
+    }
+
+    // Selected past semester governs over current fixed text.
+    let html = page(
+        "<h2>Attendance Details (Semester III)</h2>\
+         <select name=\"semester\"><option selected>I</option>\
+         <option>II</option><option>III</option></select>",
+        "",
+    );
+    let data = parse_attendance(&html, NOW).expect("history page parses");
+    assert_eq!(data.semester.as_deref(), Some("I"));
+
+    // Conflicting comboboxes stay unknown despite fixed text.
+    let html = page(
+        "<h2>Attendance Details (Semester III)</h2>\
+         <select name=\"semester\"><option selected>III</option></select>\
+         <select name=\"semester\"><option selected>II</option></select>",
+        "",
+    );
+    let data = parse_attendance(&html, NOW).expect("conflict page parses");
+    assert_eq!(data.semester, None);
+    assert_eq!(
+        attendance::attendance_semester_none_reason(&html),
+        Some("conflicting_semester_comboboxes")
+    );
+
+    // Poisoning attempts supply nothing.
+    for (before, after) in [
+        // Notice sentence mentioning the heading shape.
+        (
+            format!(
+                "<div>Notice: Attendance Details (Semester II) \
+                 are published</div>{placeholder}"
+            ),
+            String::new(),
+        ),
+        // Hidden heading.
+        (
+            format!(
+                "<div style=\"display:none\">\
+                 <h2>Attendance Details (Semester II)</h2></div>{placeholder}"
+            ),
+            String::new(),
+        ),
+        // Footer heading after the subject table.
+        (
+            placeholder.to_string(),
+            "<h2>Attendance Details (Semester II)</h2>".to_string(),
+        ),
+        // A standalone `Sem III` segment is not an anchor: any
+        // widget could print one.
+        (format!("<div>Sem III</div>{placeholder}"), String::new()),
+    ] {
+        let html = page(&before, &after);
+        let data = parse_attendance(&html, NOW).expect("poison page parses");
+        assert_eq!(data.semester, None, "{before} {after}");
+        assert_eq!(
+            attendance::attendance_semester_none_reason(&html),
+            Some("semester_combobox_placeholder_selected"),
+            "{before} {after}"
+        );
+    }
+
+    // A course-name cell reading `Sem III` is cell text, not
+    // fixed page text.
+    let cell_table = format!(
+        "{REAL_HEADER_A}{}",
+        real_row_a(
+            "2301286T",
+            "Sem III",
+            "Sample Faculty",
+            "<td>20</td><td>18</td><td>2</td><td>90</td>"
+        )
+    );
+    let html = format!(
+        "<html><body><form id=\"form1\">{placeholder}{}\
+         <table>{cell_table}</table></form></body></html>",
+        fixtures_real_attendance::REAL_SUMMARY_SHAPE_A_HTML
+    );
+    let data = parse_attendance(&html, NOW).expect("cell page parses");
+    assert_eq!(data.semester, None);
+
+    // Two fixed-text prints disagreeing stay unknown with their
+    // own reason slug.
+    let html = page(
+        &format!(
+            "<h2>Attendance Details (Semester II)</h2>\
+             <div>Semester : Sem III</div>{placeholder}"
+        ),
+        "",
+    );
+    let data = parse_attendance(&html, NOW).expect("fixed conflict page parses");
+    assert_eq!(data.semester, None);
+    assert_eq!(
+        attendance::attendance_semester_none_reason(&html),
+        Some("conflicting_fixed_semester_text")
+    );
+}

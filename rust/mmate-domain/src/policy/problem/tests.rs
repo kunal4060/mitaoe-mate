@@ -279,19 +279,59 @@ fn core_owned_reasons_are_not_swallowed_into_something_went_wrong() {
             false,
             "captcha_wrong",
         ),
+        // Current-term discovery failures align on SemesterNeeded
+        // (in-place retry, no toast, Try again reconciles the
+        // semester first), each with its own slug: unnamed vs
+        // conflicting vs unusable labels vs label pages that failed
+        // to fetch vs parse vs neither cleanly.
         (
             "ERP didn't name your current semester. Try again in a moment.",
-            K::Unexpected,
+            K::SemesterNeeded,
             "Couldn't find your semester",
             true,
             "semester_unnamed",
         ),
         (
             "ERP did not show the current session/semester for course_registered yet. Open Course Registered in ERP once, then refresh.",
-            K::Unexpected,
+            K::SemesterNeeded,
             "Couldn't find your semester",
             true,
             "semester_unnamed",
+        ),
+        (
+            "ERP pages disagree on the current semester (course_registered vs attendance); refusing to guess the current term. Refresh and try again.",
+            K::SemesterNeeded,
+            "ERP pages disagree on your term",
+            true,
+            "term_conflict",
+        ),
+        (
+            "ERP's timetable page printed an unusable current session label; refusing to guess the current term.",
+            K::SemesterNeeded,
+            "Couldn't use ERP's term label",
+            true,
+            "term_invalid",
+        ),
+        (
+            "Couldn't fetch the ERP pages that name your current term. Check your connection and try again.",
+            K::SemesterNeeded,
+            "Couldn't check your current term",
+            true,
+            "term_discovery_fetch_failed",
+        ),
+        (
+            "Couldn't read the ERP pages that name your current term — their layout may have changed. Try again later; if it keeps happening, update the app.",
+            K::SemesterNeeded,
+            "ERP page changed",
+            true,
+            "term_discovery_parse_failed",
+        ),
+        (
+            "Couldn't check the ERP pages that name your current term. Try again in a moment.",
+            K::SemesterNeeded,
+            "Couldn't check your current term",
+            true,
+            "term_discovery_failed",
         ),
         (
             "That semester isn't available anymore. Refresh your semesters and try again.",
@@ -340,13 +380,23 @@ fn core_owned_reasons_are_not_swallowed_into_something_went_wrong() {
         false,
     );
     assert!(!stale.toasts(true));
-    // The unnamed semester must not claim the picker fixes it.
+    // The unnamed semester must not claim the picker fixes it, and
+    // discovery failures degrade in place: no toast, retryable.
     let unnamed = Problem::of(
         &other("ERP didn't name your current semester. Try again in a moment."),
         "f",
         false,
     );
     assert!(unnamed.message.contains("Course Registered"));
+    assert!(!unnamed.toasts(true));
+    // A secret riding after a term-failure prefix reaches neither the
+    // message nor the slug.
+    let conflict = other(
+        "ERP pages disagree on the current semester (course_registered vs attendance); cookie=secret otp=482913",
+    );
+    let p = Problem::of(&conflict, "f", false);
+    assert!(!p.message.contains("secret") && !p.message.contains("482913"));
+    assert_eq!(conflict.log_slug(), "term_conflict");
 }
 
 #[test]

@@ -252,6 +252,25 @@ impl Inner {
         }
     }
 
+    /// A stored current term reconciled into the list/pick (page or
+    /// sweep discovery, or `fetch_semesters` answering from the
+    /// stored term): the shown state is that list, Ready. A past
+    /// refresh failure/stale banner is cleared — the term is known
+    /// now, whatever that refresh hit — while a refresh still in
+    /// flight keeps its spinner and settles through `finished`.
+    /// Unconditional on timestamps: the reconciled term is the
+    /// identity truth, not a cache read racing a refresh.
+    fn reconciled(&mut self, semesters: Semesters) {
+        self.state = SemesterState::Ready {
+            semesters,
+            activity: if self.in_flight > 0 {
+                REFRESHING
+            } else {
+                PageActivity::Idle
+            },
+        };
+    }
+
     /// Keeps the list shown, with the activity the remaining refreshes imply:
     /// still refreshing while any is out, settled once none is. A stale
     /// problem is dropped when settling — the refresh that just ended was
@@ -313,7 +332,15 @@ impl Core {
 
     /// The semester pages show: the pick, if the cached list still has it.
     pub(crate) fn selected_semester(&self) -> Option<String> {
-        self.pick(&self.read_kept(crate::SEMESTERS)?)
+        self.pick(&self.read_semester_list()?)
+    }
+
+    /// Shows a reconciled discovered-term list (see
+    /// [`Core::reconcile_discovered_term`]): list, pick and phase
+    /// follow it at once, in applied order like every other
+    /// choice transition.
+    pub(crate) fn apply_reconciled_semesters(&self, semesters: Semesters) {
+        self.apply_choice(|inner| inner.reconciled(semesters));
     }
 }
 

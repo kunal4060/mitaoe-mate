@@ -85,8 +85,23 @@ async fn calls_log_ms_and_outcome_without_secrets() {
     );
     assert_eq!(line("f-sign")["src"], "core.sign_in");
     assert_eq!(line("f-sign")["outcome"], "InvalidCredentials");
+    // The close line's error is the slug, never the display text.
+    assert_eq!(line("f-sign")["error"], "invalid_credentials");
     assert_eq!(line("f-ui")["count"], "3");
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn logged_error_is_the_slug_never_the_reason() {
+    // A reason carrying a credential/URL/OTP logs as its class only.
+    let error = CoreError::Other {
+        reason: "ERP pages disagree on the current semester; cookie=secret otp=482913".into(),
+    };
+    assert_eq!(logged_error(&error), "term_conflict");
+    let error = CoreError::ErpUnavailable {
+        reason: "https://erp.example/?token=secret".into(),
+    };
+    assert_eq!(logged_error(&error), "erp_unavailable");
 }
 
 #[test]

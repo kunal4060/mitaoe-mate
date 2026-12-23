@@ -1841,7 +1841,10 @@ fn term_evidence_conflict_is_an_honest_error_never_first_wins() {
             page: "attendance",
         }
     );
-    let CoreError::Other { reason } = error.into_core_error() else {
+    assert_eq!(error.slug(), "term_conflict");
+    let core_error = error.into_core_error();
+    assert_eq!(core_error.log_slug(), "term_conflict");
+    let CoreError::Other { reason } = core_error else {
         panic!("conflict must surface as an honest refusal");
     };
     assert!(reason.contains("semester"), "{reason}");
@@ -1878,6 +1881,55 @@ fn term_evidence_conflict_is_an_honest_error_never_first_wins() {
             page: "timetable",
         }
     );
+    assert_eq!(error.slug(), "term_invalid");
+    assert_eq!(error.into_core_error().log_slug(), "term_invalid");
+}
+
+#[test]
+fn term_discovery_failure_tells_fetch_from_parse() {
+    // No label page failed: labels incomplete everywhere is the
+    // unnamed outcome, not a failure.
+    assert!(term_discovery_failure(&[]).is_none());
+    let slug = |failed: &[(&'static str, &'static str)]| {
+        term_discovery_failure(failed).map(|error| error.log_slug())
+    };
+    // All fetch (network / ERP server error) vs all parse
+    // (unrecognised layout): dedicated slugs, never "unnamed".
+    assert_eq!(
+        slug(&[
+            ("course_registered", "network"),
+            ("attendance", "server_error")
+        ]),
+        Some("term_discovery_fetch_failed")
+    );
+    assert_eq!(
+        slug(&[
+            ("course_registered", "unrecognised_layout"),
+            ("internal_marks", "unrecognised_layout")
+        ]),
+        Some("term_discovery_parse_failed")
+    );
+    // Mixed, or neither (recon-pending): the plain could-not-check,
+    // not a fetch/parse claim the evidence does not support.
+    assert_eq!(
+        slug(&[
+            ("course_registered", "network"),
+            ("attendance", "unrecognised_layout")
+        ]),
+        Some("term_discovery_failed")
+    );
+    assert_eq!(
+        slug(&[("timetable", "recon_pending")]),
+        Some("term_discovery_failed")
+    );
+    // The term_undiscovered refusal itself aligns on the same
+    // SemesterNeeded kind as every other discovery failure.
+    let undiscovered = term_undiscovered("dashboard");
+    assert_eq!(undiscovered.log_slug(), "semester_unnamed");
+    assert_eq!(
+        mmate_domain::policy::problem::Problem::of(&undiscovered, "f", false).kind,
+        mmate_domain::policy::problem::ProblemKind::SemesterNeeded
+    );
 }
 
 #[test]
@@ -1901,4 +1953,296 @@ fn discovery_failure_slugs_name_the_kind_never_the_detail() {
         discovery_failure_slug(&erp_client::ClientError::OutcomeUnknown),
         "outcome_unknown"
     );
+}
+
+#[test]
+fn dashboard_exam_widget_semester_is_regular_unanimous_only() {
+    use erp_proto::types::{DashboardData, ExamRegistrationKind, ExamSlot};
+
+    let exam = |semester: Option<&str>, kind: ExamRegistrationKind| ExamSlot {
+        date: "2027-05-03".into(),
+        slot_label: "10:00-13:00".into(),
+        start_min: None,
+        end_min: None,
+        course_code: "INV201T".into(),
+        course_name: None,
+        semester: semester.map(str::to_string),
+        registration_kind: kind,
+    };
+    let dashboard = |exam_timetable: Vec<ExamSlot>| DashboardData {
+        institute: Vec::new(),
+        attendance_overall_percent: None,
+        assignments_count: None,
+        announcements: Vec::new(),
+        notifications: Vec::new(),
+        today_timetable: Vec::new(),
+        class_timetable: Vec::new(),
+        attendance_by_subject: Vec::new(),
+        exam_timetable,
+        placement: Vec::new(),
+        holidays: Vec::new(),
+        notices: Vec::new(),
+        fetched_at_unix: FETCHED_AT,
+    };
+
+    // Real-proven shape: Sem III Regular rows corroborate III; a
+    // Backlog row for a past semester neither supplies nor
+    // conflicts.
+    let data = dashboard(vec![
+        exam(Some("III"), ExamRegistrationKind::Regular),
+        exam(Some("III"), ExamRegistrationKind::Regular),
+        exam(Some("I"), ExamRegistrationKind::Backlog),
+    ]);
+    assert_eq!(dashboard_semester(&data).as_deref(), Some("III"));
+
+    // Mixed Regular semesters are ambiguous: nothing, never the
+    // first/highest as a fake current semester.
+    let data = dashboard(vec![
+        exam(Some("III"), ExamRegistrationKind::Regular),
+        exam(Some("IV"), ExamRegistrationKind::Regular),
+    ]);
+    assert_eq!(dashboard_semester(&data), None);
+
+    // No Regular row (backlog only / blank): no evidence.
+    let data = dashboard(vec![
+        exam(Some("I"), ExamRegistrationKind::Backlog),
+        exam(None, ExamRegistrationKind::Regular),
+        exam(Some("  "), ExamRegistrationKind::Regular),
+    ]);
+    assert_eq!(dashboard_semester(&data), None);
+    assert_eq!(dashboard_semester(&dashboard(Vec::new())), None);
+}
+
+#[test]
+fn admit_card_rows_corroborate_only_against_a_known_label() {
+    use erp_proto::types::{AdmitCardData, AdmitCardRow, LabelValue};
+
+    let row = |session: &str, kind: &str, semester: &str| AdmitCardRow {
+        course_code: None,
+        course_name: Some("Invented Course".into()),
+        exam_name: Some("Regular".into()),
+        seat_no: None,
+        extra: vec![
+            LabelValue {
+                label: "Session".into(),
+                value: session.into(),
+            },
+            LabelValue {
+                label: "Registration Type".into(),
+                value: kind.into(),
+            },
+            LabelValue {
+                label: "Semester".into(),
+                value: semester.into(),
+            },
+        ],
+    };
+    // Real-proven shape: Sem I and Sem III cards side by side.
+    let data = AdmitCardData {
+        rows: vec![
+            row("DECEMBER 2025", "Regular", "I"),
+            row("DECEMBER 2026", "Regular", "III"),
+        ],
+        download_available: true,
+        fetched_at_unix: FETCHED_AT,
+    };
+
+    // Neither label known: the page cannot say which card is
+    // current, so it contributes nothing.
+    let evidence = TermEvidence::default();
+    assert_eq!(admit_card_labels(&data, &evidence), (None, None));
+
+    // Session known (Internal Marks): the matching row supplies
+    // the semester.
+    let mut evidence = TermEvidence::default();
+    evidence
+        .add("internal_marks", Some("DECEMBER 2026".into()), None)
+        .unwrap();
+    assert_eq!(
+        admit_card_labels(&data, &evidence),
+        (Some("DECEMBER 2026".into()), Some("III".into()))
+    );
+
+    // Semester known (dashboard exam widget): the matching row
+    // supplies the session.
+    let mut evidence = TermEvidence::default();
+    evidence.add("dashboard", None, Some("III".into())).unwrap();
+    assert_eq!(
+        admit_card_labels(&data, &evidence),
+        (Some("DECEMBER 2026".into()), Some("III".into()))
+    );
+
+    // A backlog card in the known session for a past semester is
+    // excluded; without that, same-session rows disagreeing on
+    // semester would be ambiguous and supply no semester.
+    let data = AdmitCardData {
+        rows: vec![
+            row("DECEMBER 2026", "Backlog", "I"),
+            row("DECEMBER 2026", "Regular", "III"),
+        ],
+        download_available: true,
+        fetched_at_unix: FETCHED_AT,
+    };
+    let mut evidence = TermEvidence::default();
+    evidence
+        .add("internal_marks", Some("DECEMBER 2026".into()), None)
+        .unwrap();
+    assert_eq!(
+        admit_card_labels(&data, &evidence).1.as_deref(),
+        Some("III")
+    );
+    let data = AdmitCardData {
+        rows: vec![
+            row("DECEMBER 2026", "Regular", "I"),
+            row("DECEMBER 2026", "Regular", "III"),
+        ],
+        download_available: true,
+        fetched_at_unix: FETCHED_AT,
+    };
+    assert_eq!(
+        admit_card_labels(&data, &evidence),
+        (Some("DECEMBER 2026".into()), None),
+        "ambiguous same-session semesters supply none"
+    );
+}
+
+#[test]
+fn partial_term_evidence_persists_owner_stamped_and_fresh_supersedes() {
+    let fs = InMemoryFs::new();
+    let first = cache(&fs).with_owner(Some(owner_stamp("STUDENT1")));
+    let mut evidence = TermEvidence::default();
+    evidence
+        .add("internal_marks", Some("DECEMBER 2026".into()), None)
+        .unwrap();
+    assert!(evidence.is_partial());
+    first
+        .write_term_evidence(CacheNamespace::Real, &evidence)
+        .unwrap();
+
+    // Same student resumes from the persisted session label; the
+    // file carries the stamp, never the username.
+    let resumed = first
+        .term_evidence(CacheNamespace::Real)
+        .unwrap()
+        .expect("partial evidence persisted");
+    assert_eq!(resumed.session_label(), Some("DECEMBER 2026"));
+    assert_eq!(resumed.semester_label(), None);
+    assert_eq!(resumed.term(), None, "partial is not a term");
+    let raw = fs
+        .read_raw("/data/erp-pages/real/term-evidence.json")
+        .unwrap();
+    let raw = String::from_utf8(raw).unwrap();
+    assert!(raw.contains(&owner_stamp("STUDENT1")), "{raw}");
+    assert!(!raw.contains("STUDENT1"), "username never stored: {raw}");
+
+    // Another student reads no evidence.
+    let second = cache(&fs).with_owner(Some(owner_stamp("STUDENT2")));
+    assert!(
+        second
+            .term_evidence(CacheNamespace::Real)
+            .unwrap()
+            .is_none()
+    );
+
+    // A fresh print supersedes the persisted label (rollover
+    // since it was stored) instead of conflicting forever, and
+    // the other label then completes the term.
+    let mut resumed = resumed;
+    resumed
+        .add("course_registered", Some("MAY 2027".into()), None)
+        .unwrap();
+    assert_eq!(resumed.session_label(), Some("MAY 2027"));
+    resumed.add("dashboard", None, Some("IV".into())).unwrap();
+    assert_eq!(
+        resumed.term(),
+        Some(TermKey::new("MAY 2027", "IV").unwrap())
+    );
+
+    // Complete evidence clears the file: completion is the
+    // stored term's, and a complete pair on disk is not trusted.
+    first
+        .write_term_evidence(CacheNamespace::Real, &resumed)
+        .unwrap();
+    assert!(first.term_evidence(CacheNamespace::Real).unwrap().is_none());
+    assert!(
+        fs.read_raw("/data/erp-pages/real/term-evidence.json")
+            .is_none()
+    );
+}
+
+#[test]
+fn storing_a_term_reconciles_list_pick_and_owner_stamp() {
+    use futures_lite::future::block_on;
+
+    let clock = crate::runtime::ManualClock::default();
+    clock.advance(10 * 86_400_000);
+    let (core, erp) = crate::test_erp::signed_in("erp-term-reconcile", &clock);
+
+    // A list stamped for another student reads as no list/pick.
+    core.write(
+        crate::SEMESTERS,
+        &crate::StoredSemesterList {
+            semesters: vec![page_client::types::SemesterInfo {
+                id: "OTHER1".into(),
+                name: "Other".into(),
+            }],
+            update_time: 7,
+            owner: Some(owner_stamp("STUDENT2")),
+        },
+    );
+    assert!(core.cached_semesters("f".into()).is_none());
+    assert!(core.selected_semester().is_none());
+
+    // Page/sweep discovery storing the term reconciles the list
+    // and pick with it, owner-stamped for this student.
+    let term = TermKey::new("DECEMBER 2026", "III").unwrap();
+    core.erp_store_current_term(CacheNamespace::Real, &term)
+        .unwrap();
+    let cached = core.cached_semesters("f".into()).expect("list reconciled");
+    assert_eq!(cached.items.len(), 1);
+    assert_eq!(cached.items[0].name, "III (DECEMBER 2026)");
+    assert_eq!(
+        cached.selected.as_deref(),
+        Some(cached.items[0].id.as_str())
+    );
+    assert_eq!(
+        core.selected_semester().as_deref(),
+        Some(cached.items[0].id.as_str())
+    );
+    let raw = std::fs::read_to_string(core.at(crate::SEMESTERS)).unwrap();
+    assert!(raw.contains(&owner_stamp("22BCE0001")), "{raw}");
+    assert!(!raw.contains("22BCE0001"), "username never stored: {raw}");
+    // Plain SemesterData readers still parse the stamped file.
+    let plain: page_client::types::SemesterData = serde_json::from_str(&raw).unwrap();
+    assert_eq!(plain.semesters.len(), 1);
+
+    // fetch_semesters answers from the stored term first: no
+    // discovery round-trip (this core's session has no ERP
+    // client to discover through, and no legacy page is asked).
+    let fetched = block_on(core.fetch_semesters("f".into())).unwrap();
+    assert_eq!(fetched.items.len(), 1);
+    assert_eq!(
+        fetched.selected.as_deref(),
+        Some(fetched.items[0].id.as_str())
+    );
+    assert!(erp.asked().is_empty(), "no page asked: {:?}", erp.asked());
+
+    // A valid existing list/pick (backup/legacy entries) is
+    // reconciled around the term, not stomped by it: the term
+    // entry joins the list and the pick stands.
+    core.write_semester_list(&page_client::types::SemesterData {
+        semesters: vec![page_client::types::SemesterInfo {
+            id: "AP2".into(),
+            name: "Fall".into(),
+        }],
+        update_time: 9,
+    });
+    core.write(crate::SELECTED, &"AP2".to_string());
+    let next = TermKey::new("MAY 2027", "IV").unwrap();
+    core.erp_store_current_term(CacheNamespace::Real, &next)
+        .unwrap();
+    let cached = core.cached_semesters("f".into()).expect("list reconciled");
+    assert_eq!(cached.items.len(), 2, "{cached:?}");
+    assert_eq!(cached.items[0].name, "IV (MAY 2027)");
+    assert_eq!(cached.selected.as_deref(), Some("AP2"));
 }

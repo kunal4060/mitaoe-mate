@@ -162,6 +162,10 @@ fn setup() -> (Arc<ScriptedTransport>, Client) {
 /// fetch (manual captcha), one user-initiated POST, redirect to
 /// the dashboard, menu discovered by label.
 async fn login(transport: &ScriptedTransport, client: &mut Client) {
+    login_with_dashboard(transport, client, DASHBOARD_PAGE).await;
+}
+
+async fn login_with_dashboard(transport: &ScriptedTransport, client: &mut Client, dashboard: &str) {
     transport.push_redirect("/login", Vec::new());
     transport.push_html(LOGIN_PAGE);
     transport.push_response(
@@ -179,7 +183,7 @@ async fn login(transport: &ScriptedTransport, client: &mut Client) {
         "/enc-session-1/home",
         vec!["sid=mock-session; Path=/; Secure; HttpOnly".to_string()],
     );
-    transport.push_html(DASHBOARD_PAGE);
+    transport.push_html(dashboard);
     client
         .submit_login(
             &LoginCredentials {
@@ -599,5 +603,200 @@ async fn results_tab_get_is_honest_until_radio_postback_captured() {
     assert_eq!(results.summaries[0].cgpa, Some(7.51));
     assert_eq!(results.cgpa, Some(7.51), "printed CGPA, never recomputed");
     assert!(!pagespec::RESULTS.is_empty(&results));
+    assert_no_payment_requested(&transport);
+}
+
+/// Student Complete Detail parent whose tabs are WebForms
+/// postback anchors (decorated) inside the page form.
+const STUDENT_DETAIL_POSTBACK_PAGE: &str = r#"<!DOCTYPE html><html><body>
+<form method="post" action="/enc-session-1/student-complete-detail">
+  <input type="hidden" name="__EVENTTARGET" value="">
+  <input type="hidden" name="__EVENTARGUMENT" value="">
+  <input type="hidden" name="__VIEWSTATE" value="mock-viewstate">
+  <input type="hidden" name="__EVENTVALIDATION" value="mock-validation">
+  <select name="ddlSemester">
+    <option value="I">I</option>
+    <option value="III" selected>III</option>
+  </select>
+  <input type="password" name="txtPassword" value="never-sent">
+  <input type="submit" name="btnPayNow" value="Pay Now">
+  <a href="javascript:__doPostBack('ctl00$tabAttendance','')">
+    <span class="material-icons">fact_check</span>
+    <span>Attendance Details</span><span>›</span></a>
+  <a href="javascript:__doPostBack('ctl00$tabMarks','')">Internal Marks</a>
+  <a href="javascript:__doPostBack('ctl00$lnkPayment','')">Online Payment</a>
+</form>
+</body></html>"#;
+
+#[tokio::test]
+async fn tab_postback_anchor_posts_the_served_form_once() {
+    let (transport, mut client) = setup();
+    login(&transport, &mut client).await;
+    let posts_before = transport.count_method(Method::Post);
+
+    // Menu → parent (postback tabs) → one form POST → tab body.
+    transport.push_html(STUDENT_DETAIL_POSTBACK_PAGE);
+    transport.push_html(ATTENDANCE_TAB);
+    let attendance = client
+        .fetch_page(&pagespec::ATTENDANCE, &Query::NONE, NOW)
+        .await
+        .expect("attendance via tab postback");
+    assert_eq!(attendance.courses.len(), 2);
+    assert_eq!(attendance.summary.total, 40);
+    assert_eq!(transport.remaining(), 0, "script fully consumed");
+    assert_eq!(
+        transport.count_method(Method::Post),
+        posts_before + 1,
+        "exactly one tab postback POST"
+    );
+    let requests = transport.requests();
+    let post = requests.last().expect("postback request recorded");
+    assert_eq!(post.method, Method::Post);
+    assert_eq!(
+        post.url,
+        format!("{ORIGIN}/enc-session-1/student-complete-detail")
+    );
+    let body = String::from_utf8_lossy(&post.body);
+    for expected in [
+        "__EVENTTARGET=ctl00%24tabAttendance",
+        "__EVENTARGUMENT=",
+        "__VIEWSTATE=mock-viewstate",
+        "__EVENTVALIDATION=mock-validation",
+        "ddlSemester=III",
+    ] {
+        assert!(body.contains(expected), "postback body missing {expected}");
+    }
+    for banned in ["txtPassword", "never-sent", "btnPayNow", "lnkPayment"] {
+        assert!(
+            !body.contains(banned),
+            "postback body must not carry {banned}"
+        );
+    }
+    assert_no_payment_requested(&transport);
+}
+
+#[tokio::test]
+async fn all_panes_tab_falls_back_to_the_parent_body() {
+    let (transport, mut client) = setup();
+    login(&transport, &mut client).await;
+    let requests_before = transport.requests().len();
+
+    // Fragment tab toggles with every pane already in the
+    // parent body: one parent GET, no tab request at all.
+    let parent = format!(
+        "<html><body><a href='#pane-attendance'>Attendance Details</a>\
+         <a href='#pane-marks'>Internal Marks</a>{ATTENDANCE_TAB}</body></html>"
+    );
+    transport.push_html(&parent);
+    let attendance = client
+        .fetch_page(&pagespec::ATTENDANCE, &Query::NONE, NOW)
+        .await
+        .expect("attendance from all-panes parent body");
+    assert_eq!(attendance.courses.len(), 2);
+    assert_eq!(transport.remaining(), 0, "script fully consumed");
+    assert_eq!(
+        transport.requests().len(),
+        requests_before + 1,
+        "parent body only, no tab fetch"
+    );
+    assert_no_payment_requested(&transport);
+}
+
+#[tokio::test]
+async fn absent_tab_label_refreshes_menu_and_retries_once() {
+    let (transport, mut client) = setup();
+    login(&transport, &mut client).await;
+
+    // First parent answer is a search/default page without
+    // the tab strip; the client refreshes the menu from the
+    // landing page and retries the parent once.
+    transport.push_html("<html><body><p>Search student</p></body></html>");
+    transport.push_html(DASHBOARD_PAGE);
+    transport.push_html(STUDENT_DETAIL_PAGE);
+    transport.push_html(ATTENDANCE_TAB);
+    let attendance = client
+        .fetch_page(&pagespec::ATTENDANCE, &Query::NONE, NOW)
+        .await
+        .expect("attendance after menu refresh retry");
+    assert_eq!(attendance.courses.len(), 2);
+    assert_eq!(transport.remaining(), 0, "script fully consumed");
+    let paths = request_paths(&transport);
+    assert_eq!(
+        &paths[paths.len() - 4..],
+        [
+            "/enc-session-1/student-complete-detail",
+            "/enc-session-1/home",
+            "/enc-session-1/student-complete-detail",
+            "/enc-session-1/tab-attendance",
+        ],
+        "parent, menu refresh, parent retry, tab"
+    );
+    assert_no_payment_requested(&transport);
+}
+
+#[tokio::test]
+async fn absent_menu_label_refreshes_menu_and_retries_once() {
+    let (transport, mut client) = setup();
+    // Partial menu at login: signed in, but no Student
+    // Complete Detail item yet.
+    login_with_dashboard(
+        &transport,
+        &mut client,
+        "<html><body><div>Academic</div><div>Student Related</div>\
+         <a href='/enc-session-1/my-time-table'>My Time Table</a>\
+         <a href='/enc-session-1/admit-card'>ADMIT CARD</a></body></html>",
+    )
+    .await;
+
+    transport.push_html(DASHBOARD_PAGE);
+    transport.push_html(STUDENT_DETAIL_PAGE);
+    transport.push_html(ATTENDANCE_TAB);
+    let attendance = client
+        .fetch_page(&pagespec::ATTENDANCE, &Query::NONE, NOW)
+        .await
+        .expect("attendance after partial-menu refresh");
+    assert_eq!(attendance.courses.len(), 2);
+    assert_eq!(transport.remaining(), 0, "script fully consumed");
+    let paths = request_paths(&transport);
+    assert_eq!(
+        &paths[paths.len() - 3..],
+        [
+            "/enc-session-1/home",
+            "/enc-session-1/student-complete-detail",
+            "/enc-session-1/tab-attendance",
+        ],
+        "menu refresh, parent, tab"
+    );
+    assert_no_payment_requested(&transport);
+}
+
+#[tokio::test]
+async fn parent_error_status_is_a_server_error_not_a_missing_tab() {
+    let (transport, mut client) = setup();
+    login(&transport, &mut client).await;
+
+    // A 500 parent carrying a tab anchor in its error body:
+    // status wins, no tab discovery, no tab request.
+    transport.push_response(
+        500,
+        vec![("Content-Type".to_string(), "text/html".to_string())],
+        Vec::new(),
+        STUDENT_DETAIL_PAGE.as_bytes().to_vec(),
+    );
+    let error = client
+        .fetch_page(&pagespec::ATTENDANCE, &Query::NONE, NOW)
+        .await
+        .expect_err("500 parent must not read as drift");
+    assert!(
+        matches!(&error, ClientError::Erp(ErpError::ErpServerError(detail))
+            if detail.contains("500")),
+        "{error}"
+    );
+    assert_eq!(transport.remaining(), 0, "script fully consumed");
+    assert_eq!(
+        request_paths(&transport).last().map(String::as_str),
+        Some("/enc-session-1/student-complete-detail"),
+        "no tab request after a parent error status"
+    );
     assert_no_payment_requested(&transport);
 }

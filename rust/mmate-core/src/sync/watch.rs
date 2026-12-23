@@ -1146,7 +1146,15 @@ impl PageWatch {
             }
             Err(error) => {
                 let mut fields = step("failed");
-                fields.extend([("ms", ms), ("outcome", error.kind().into())]);
+                // Slug, never the reason: a term conflict / fetch /
+                // parse failure on the home (dashboard) page logs as
+                // itself, not the same `Other` as a bug, and no
+                // credential-bearing reason text reaches the log.
+                fields.extend([
+                    ("ms", ms),
+                    ("outcome", error.kind().into()),
+                    ("slug", error.log_slug().into()),
+                ]);
                 let msg = format!("{name} failed: {}", error.kind());
                 log("warn", "flow", &flow, &msg, fields);
             }
@@ -1350,6 +1358,7 @@ impl PageWatch {
             Err(FlightError::Failed(error)) => {
                 let problem_base = Problem::of(&error, &run_flow, false);
                 let error_kind = error.kind().to_owned();
+                let error_slug = error.log_slug().to_owned();
                 self.finish_terminal(claim, flow, move |state, asked| {
                     let problem = Problem {
                         user_initiated: asked,
@@ -1360,7 +1369,14 @@ impl PageWatch {
                     } else {
                         "failed"
                     };
-                    let extra = vec![("error", error_kind), ("user", asked.to_string())];
+                    // `slug` beside `error` (the kind): the ui.<page>
+                    // line — home/dashboard included — names the
+                    // exact failure class, never the reason text.
+                    let extra = vec![
+                        ("error", error_kind),
+                        ("slug", error_slug),
+                        ("user", asked.to_string()),
+                    ];
                     (PageEvent::FetchFailed(problem), what, extra, None, None)
                 });
                 Err(error)

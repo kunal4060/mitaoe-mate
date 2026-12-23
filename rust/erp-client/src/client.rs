@@ -49,7 +49,7 @@ use crate::login::{
     CaptchaImageSource, LoginForm, LoginOutcome, classify_login_response, discover_login_form,
     page_has_login_form, parse_captcha_refresh_response,
 };
-use crate::menu::{MenuMap, discover_anchors, discover_row_href, resolve_anchor};
+use crate::menu::{MenuMap, TabNavigation, discover_row_href, discover_tab_navigation};
 use crate::od_apply::{
     OdApplyError, OdApplyForm, OdApplyOutcome, OdFormSchema, OdGateOutcome, OdGateRefusal,
     OdSubmission, OdSubmitGate, OdUnknownReason, classify_od_apply_response,
@@ -787,7 +787,12 @@ impl<T: Transport> ErpClient<T> {
 
     fn adopt_signed_in_page(&mut self, html: &str, page_url: &str) {
         let menu = MenuMap::discover(html, page_url, &self.config.origin);
-        if !menu.is_empty() {
+        // A partial menu (one known item, tab anchors, course
+        // codes) must not shrink a fuller map already held:
+        // refresh answers a missing label, it does not create
+        // new ones. With no map held, even a partial one is
+        // adopted — it may carry the label being resolved.
+        if menu.menu_item_label_count() >= 2 || (self.menu.is_empty() && !menu.is_empty()) {
             self.menu = menu;
         }
         self.landing_url = Some(page_url.to_string());
@@ -1477,6 +1482,26 @@ impl<T: Transport> ErpClient<T> {
         start_url: &str,
         now_unix: u64,
     ) -> Result<(Response, String), ClientError> {
+        // The redirect target is the dashboard: same login
+        // budget as the POST, not the page-fetch default.
+        self.follow_post_redirect_as(first, start_url, now_unix, "login", Some(LOGIN_TIMEOUTS))
+            .await
+    }
+
+    /// Follow a POST's redirect chain as same-host GET hops
+    /// (301–303), cookies per hop. A 307/308 would repeat the
+    /// POST and is refused, never chased; an off-pin
+    /// `Location` is drift. `page` labels layout errors;
+    /// `timeouts` is the per-hop budget (`None` = page-fetch
+    /// default, the tab-postback read; login passes its own).
+    async fn follow_post_redirect_as(
+        &mut self,
+        first: Response,
+        start_url: &str,
+        now_unix: u64,
+        page: &str,
+        timeouts: Option<HopTimeouts>,
+    ) -> Result<(Response, String), ClientError> {
         let mut response = first;
         // `start_url` is the POST's own URL: a relative Location
         // resolves against the request URI, not the page that
@@ -1488,7 +1513,7 @@ impl<T: Transport> ErpClient<T> {
                 // the write into a GET the server did not ask for.
                 // The outcome is unconfirmed, not a hop to chase.
                 return Err(ClientError::Erp(ErpError::layout(
-                    "login",
+                    page,
                     "post-submit redirect would repeat the POST; not followed",
                 )));
             }
@@ -1508,14 +1533,12 @@ impl<T: Transport> ErpClient<T> {
                         "post-submit redirect leaves the ERP origin; not followed",
                     ))
                 })?;
-            // The redirect target is the dashboard: same login
-            // budget as the POST, not the page-fetch default.
             response = self
                 .hop_with_timeouts(
                     Request::get(next.clone()),
                     MAX_RESPONSE_BODY_BYTES,
                     now_unix,
-                    Some(LOGIN_TIMEOUTS),
+                    timeouts,
                 )
                 .await?;
             current = next;
@@ -1524,66 +1547,191 @@ impl<T: Transport> ErpClient<T> {
             }
         }
         Err(ClientError::Erp(ErpError::layout(
-            "login",
+            page,
             "too many post-submit redirects",
         )))
     }
 
     // ---- page fetch ---------------------------------------------
 
-    /// Resolve a Student Complete Detail tab label to this
-    /// session's href: menu → Student Complete Detail page → tab
-    /// anchor on it. The tab href is session-scoped (in-memory
-    /// only, never logged).
-    async fn resolve_tab_href(
-        &mut self,
-        page: &str,
-        tab_label: &str,
-        now_unix: u64,
-    ) -> Result<String, ClientError> {
-        let parent_href = self
-            .menu
-            .resolve("Academic", "Student Related", "Student Complete Detail")?
-            .to_string();
-        let (parent_response, parent_url) = self.get_following(&parent_href, now_unix).await?;
-        let parent_html = Self::body_text(&parent_response, page)?;
-        self.check_expiry(parent_response.status, &parent_html)?;
-        self.refresh_menu_if_carried(&parent_html, &parent_url);
-        let anchors = discover_anchors(&parent_html, &parent_url, &self.config.origin);
-        Ok(resolve_anchor(&anchors, "Academic", tab_label)?
-            .href
-            .clone())
+    /// True when a menu/tab resolution failed only because the
+    /// label was absent — the one failure a menu refresh can
+    /// cure (stale/partial map, rotated hrefs). Payment and
+    /// heading refusals are configuration errors and never
+    /// retry; ambiguity is layout with a different detail.
+    fn is_label_not_found(error: &ErpError) -> bool {
+        matches!(
+            error,
+            ErpError::UnrecognisedLayout { detail, .. }
+                if detail.starts_with("label not found:")
+        )
     }
 
-    /// Fetch a Student Complete Detail tab page itself (popup row
-    /// discovery reads the parent table). Same label route as
-    /// [`Self::resolve_tab_href`], then a plain GET of the tab
-    /// href — the read navigation the portal tab itself performs.
+    /// Resolve a menu label to this session's href, refreshing
+    /// the menu once and retrying when the label is absent
+    /// from the current map (partial menu after login/restore,
+    /// hrefs rotated mid-sitting). The refresh re-reads the
+    /// landing page; its failure is the outcome, since the
+    /// label cannot resolve without it. Excluded payment and
+    /// heading labels refuse before any request, refresh
+    /// included.
+    async fn resolve_menu_href(
+        &mut self,
+        section: &str,
+        subsection: &str,
+        label: &str,
+        now_unix: u64,
+    ) -> Result<String, ClientError> {
+        match self.menu.resolve(section, subsection, label) {
+            Ok(href) => Ok(href.to_string()),
+            Err(error) if Self::is_label_not_found(&error) => {
+                self.refresh_menu(now_unix).await?;
+                Ok(self.menu.resolve(section, subsection, label)?.to_string())
+            }
+            Err(error) => Err(ClientError::Erp(error)),
+        }
+    }
+
+    /// Status gate for a fetched navigation page: expiry
+    /// first (401/403/login bounce), then anything but 200 is
+    /// the ERP answering with an error page — never a parent
+    /// or tab body to discover labels in, which would report
+    /// an outage/block as layout drift.
+    fn check_fetched_page(
+        &mut self,
+        response: &Response,
+        html: &str,
+        page: &str,
+    ) -> Result<(), ClientError> {
+        self.check_expiry(response.status, html)?;
+        if response.status != 200 {
+            return Err(ClientError::Erp(ErpError::ErpServerError(format!(
+                "ERP answered HTTP {} for page {page}",
+                response.status
+            ))));
+        }
+        Ok(())
+    }
+
+    /// Fetch a Student Complete Detail tab page itself: menu →
+    /// Student Complete Detail parent → tab anchor on it, by
+    /// whichever route the parent serves — a plain href GET,
+    /// the WebForms postback POST a `__doPostBack` tab click
+    /// sends, or the parent body itself when the tabs are
+    /// all-panes toggles ([`discover_tab_navigation`]). Popup
+    /// row discovery reads the returned parent table; tab
+    /// `PageSpec`s parse the returned body. Hrefs and form
+    /// fields are session-scoped: in-memory only, never
+    /// logged, never in an error.
+    ///
+    /// A tab label absent from the parent gets one menu
+    /// refresh + parent refetch + retry: the parent href may
+    /// be stale/partial-menu-shaped (a search/default page
+    /// without the tab strip) while the refreshed menu points
+    /// at the real parent. A second absence is drift. The
+    /// parent response status is checked before discovery —
+    /// a non-200 parent is a server error, not a missing tab.
     async fn fetch_tab_page(
         &mut self,
         page: &str,
         tab_label: &str,
         now_unix: u64,
     ) -> Result<(String, String), ClientError> {
-        let tab_href = self.resolve_tab_href(page, tab_label, now_unix).await?;
-        let (response, page_url) = self.get_following(&tab_href, now_unix).await?;
-        if (500..600).contains(&response.status) {
-            return Err(ClientError::Erp(ErpError::ErpServerError(format!(
-                "ERP answered HTTP {} for page {page}",
-                response.status
-            ))));
+        let mut refreshed = false;
+        loop {
+            let parent_href = self
+                .resolve_menu_href(
+                    "Academic",
+                    "Student Related",
+                    "Student Complete Detail",
+                    now_unix,
+                )
+                .await?;
+            let (parent_response, parent_url) = self.get_following(&parent_href, now_unix).await?;
+            let parent_html = Self::body_text(&parent_response, page)?;
+            self.check_fetched_page(
+                &parent_response,
+                &parent_html,
+                &format!("{page} (Student Complete Detail parent)"),
+            )?;
+            // A 200 parent proves the jar: a restored session
+            // is active from here, whatever the tab route.
+            if matches!(self.state, SessionState::Unknown | SessionState::Expired) {
+                self.state = SessionState::Active;
+            }
+            self.refresh_menu_if_carried(&parent_html, &parent_url);
+            let navigation = match discover_tab_navigation(
+                &parent_html,
+                &parent_url,
+                &self.config.origin,
+                "Academic",
+                tab_label,
+            ) {
+                Ok(navigation) => navigation,
+                Err(error) if !refreshed && Self::is_label_not_found(&error) => {
+                    refreshed = true;
+                    match self.refresh_menu(now_unix).await {
+                        Ok(()) => continue,
+                        // The parent was reached, so a failed
+                        // speculative refresh does not replace
+                        // the drift verdict — except expiry,
+                        // which is the truth about the session.
+                        Err(ClientError::Erp(ErpError::SessionExpired)) => {
+                            return Err(ClientError::Erp(ErpError::SessionExpired));
+                        }
+                        Err(_) => return Err(ClientError::Erp(error)),
+                    }
+                }
+                Err(error) => return Err(ClientError::Erp(error)),
+            };
+            let (response, page_url) = match navigation {
+                TabNavigation::ParentBody => return Ok((parent_html, parent_url)),
+                TabNavigation::Href(tab_href) => self.get_following(&tab_href, now_unix).await?,
+                TabNavigation::Postback(form) => {
+                    // The read navigation the tab click itself
+                    // performs: one POST of the served form,
+                    // never retried, redirects followed as GET
+                    // hops on-pin (a 307/308 would re-POST and
+                    // is refused by the follower).
+                    let pairs: Vec<(&str, &str)> = form
+                        .fields
+                        .iter()
+                        .map(|(name, value)| (name.as_str(), value.as_str()))
+                        .collect();
+                    let action = form.action.clone();
+                    let response = self
+                        .hop(
+                            Request::form(action.clone(), &pairs),
+                            MAX_RESPONSE_BODY_BYTES,
+                            now_unix,
+                        )
+                        .await
+                        .map_err(|error| match error {
+                            // A read whose outcome is unknown is
+                            // a network failure to the caller,
+                            // not a login outcome.
+                            ClientError::OutcomeUnknown => ClientError::Erp(ErpError::NetworkError),
+                            other => other,
+                        })?;
+                    self.follow_post_redirect_as(response, &action, now_unix, page, None)
+                        .await?
+                }
+            };
+            let html = Self::body_text(&response, page)?;
+            self.check_fetched_page(&response, &html, page)?;
+            self.refresh_menu_if_carried(&html, &page_url);
+            return Ok((html, page_url));
         }
-        let html = Self::body_text(&response, page)?;
-        self.check_expiry(response.status, &html)?;
-        self.refresh_menu_if_carried(&html, &page_url);
-        Ok((html, page_url))
     }
 
     /// Fetch and parse one `PageSpec` page through the session.
     ///
     /// Navigation by label: menu pages resolve through the
-    /// session menu map; tab pages fetch Student Complete Detail
-    /// and resolve the tab anchor on it; dashboard pages read the
+    /// session menu map (one refresh + retry when the label is
+    /// absent from a partial/stale map); tab pages fetch the
+    /// Student Complete Detail parent and follow the tab route
+    /// it serves — href GET, WebForms postback POST, or the
+    /// all-panes parent body; dashboard pages read the
     /// landing page; popup pages discover the course-code row
     /// link on the parent tab page (Attendance Details /
     /// Internal Marks — the verified link cells), unless the
@@ -1591,10 +1739,13 @@ impl<T: Transport> ErpClient<T> {
     /// `query.discovered_href`. A disabled spec (hostel fees,
     /// payment-routed) refuses before any request.
     ///
-    /// Request building: the spec's builder runs first; while
-    /// menu/tab/dashboard builders are `ReconPending`, those pages
-    /// fall back to a plain GET of the discovered href — the same
-    /// read navigation the portal menu itself performs. Popup
+    /// Request building: tab pages navigate directly (their
+    /// builders are `ReconPending` stubs or a discovered-href
+    /// GET, both superseded by the served tab route). For menu
+    /// and dashboard pages the spec's builder runs first; while
+    /// it is `ReconPending` those pages fall back to a plain GET
+    /// of the discovered href — the same read navigation the
+    /// portal menu itself performs. Popup
     /// pages never fall back blindly: their builder GETs only a
     /// discovered *navigable* row href, and a
     /// `javascript:__doPostBack` / `#` row link refuses as
@@ -1620,6 +1771,23 @@ impl<T: Transport> ErpClient<T> {
         }
         if self.state == SessionState::SignedOut {
             return Err(ClientError::Erp(ErpError::SessionExpired));
+        }
+
+        // Tab pages: the served tab route is the fetch (href,
+        // postback or all-panes parent body); there is no
+        // href for a builder to GET when the tab is a postback.
+        if nav.popup_of.is_none()
+            && let Some(tab_label) = nav.tab_label
+        {
+            let (html, page_url) = self.fetch_tab_page(spec.name, tab_label, now_unix).await?;
+            if matches!(self.state, SessionState::Unknown | SessionState::Expired) {
+                self.state = SessionState::Active;
+                if self.landing_url.is_none() {
+                    self.landing_url = Some(page_url);
+                }
+            }
+            let data = (spec.parse)(&html, now_unix)?;
+            return Ok(data);
         }
 
         // Resolve this session's href for the page.
@@ -1653,17 +1821,14 @@ impl<T: Transport> ErpClient<T> {
                     )?
                 }
             }
-        } else if let Some(tab_label) = nav.tab_label {
-            self.resolve_tab_href(spec.name, tab_label, now_unix)
-                .await?
         } else if let Some(menu_label) = nav.menu_label {
-            self.menu
-                .resolve(
-                    nav.menu_section.unwrap_or_default(),
-                    nav.menu_subsection.unwrap_or_default(),
-                    menu_label,
-                )?
-                .to_string()
+            self.resolve_menu_href(
+                nav.menu_section.unwrap_or_default(),
+                nav.menu_subsection.unwrap_or_default(),
+                menu_label,
+                now_unix,
+            )
+            .await?
         } else {
             // Dashboard widget: the landing page itself.
             self.landing_url
@@ -1672,7 +1837,7 @@ impl<T: Transport> ErpClient<T> {
         };
 
         // Builder first; GET-of-discovered-href fallback only for
-        // menu/tab/dashboard navigation (see method docs).
+        // menu/dashboard navigation (see method docs).
         let resolved_query = Query {
             term: query.term,
             args: query.args,
@@ -2157,14 +2322,8 @@ impl<T: Transport> ErpClient<T> {
             .clone()
             .unwrap_or_else(|| self.config.origin.url_for_path("/"));
         let (response, page_url) = self.get_following(&url, now_unix).await?;
-        if (500..600).contains(&response.status) {
-            return Err(ClientError::Erp(ErpError::ErpServerError(format!(
-                "ERP answered HTTP {} for the dashboard",
-                response.status
-            ))));
-        }
         let html = Self::body_text(&response, "dashboard")?;
-        self.check_expiry(response.status, &html)?;
+        self.check_fetched_page(&response, &html, "dashboard")?;
         if !MenuMap::page_looks_signed_in(&html, &page_url, &self.config.origin) {
             return Err(ClientError::Erp(ErpError::layout(
                 "dashboard",

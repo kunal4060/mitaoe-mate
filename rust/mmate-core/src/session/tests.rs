@@ -1357,8 +1357,15 @@ mod erp_login {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// QUARANTINED mock-fixture assertion (FIX E, 23 Dec 2026):
+    /// `Sem 5` / `2026-27` below come from the invented
+    /// `data-mock-*` fixtures, not from any real MasterSoft page
+    /// (real current term: III / DECEMBER 2026, FIX H). This pins
+    /// discovery plumbing only and must never be cited as
+    /// real-shape semester proof — that is
+    /// `tests_fix_e::real_shape_discovery_course_attendance_marks_composes_iii_december_2026`.
     #[tokio::test]
-    async fn term_scoped_fetch_discovers_and_stores_current_term() {
+    async fn quarantined_mock_fixture_term_scoped_fetch_stores_mock_sem5() {
         let transport = Arc::new(ScriptedTransport::new());
         let (core, dir) = core_with("term-discovery", transport.clone());
         sign_in_mock(&core, &transport, "MOCK0000001").await;
@@ -1640,8 +1647,14 @@ mod erp_login {
     /// the legacy list fetch (wrong origin): the list is the
     /// current term ERP itself names, already picked, so the shell
     /// can leave the picker.
+    ///
+    /// QUARANTINED mock-fixture assertion (FIX E, 23 Dec 2026):
+    /// `Sem 5 (2026-27)` below is the invented `data-mock-*`
+    /// fixture's label, not a real MasterSoft term (real: III /
+    /// DECEMBER 2026, FIX H). Gate plumbing only; the real-shape
+    /// discovery proof is in `tests_fix_e`.
     #[tokio::test]
-    async fn fetch_semesters_after_real_login_names_and_picks_current_term() {
+    async fn quarantined_mock_fixture_fetch_semesters_names_and_picks_mock_sem5() {
         let transport = Arc::new(ScriptedTransport::new());
         let (core, dir) = core_with("semester-gate", transport.clone());
         sign_in_mock(&core, &transport, "MOCK0000001").await;
