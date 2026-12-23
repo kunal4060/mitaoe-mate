@@ -730,8 +730,14 @@ fn an_expired_erp_session_needs_no_sign_in() {
     let shown = phone.core.events.shell.history();
     assert!(!shown.is_empty());
     assert!(phone.backup().last_used_at.is_some());
-    // ERP heard only the first request.
-    assert!(phone.net.0.lock().unwrap().erp_asked.is_empty());
+    // ERP heard only term discovery's read hops (fetch_semesters
+    // tries MasterSoft first, then Backup answers): no legacy page
+    // hop and no sign-in reached it.
+    let asked = phone.net.0.lock().unwrap().erp_asked.clone();
+    assert!(
+        asked.iter().all(|path| path.starts_with("mastersoft:")),
+        "{asked:?}"
+    );
 }
 
 #[test]

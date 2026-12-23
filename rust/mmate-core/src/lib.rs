@@ -973,7 +973,10 @@ impl Core {
     /// Discovery runs on every refresh (a term rollover is picked up
     /// here); labels absent everywhere falls back to the stored
     /// term, and an auth failure propagates (manual sign-in, never
-    /// a credential replay). The demo bundle keeps its own list.
+    /// a credential replay) — unless the frozen Backup backup is
+    /// linked and active, whose semester list then answers instead,
+    /// as it does for every other page it supports. The demo bundle
+    /// keeps its own list.
     pub async fn fetch_semesters(&self, flow: String) -> Result<Semesters, CoreError> {
         traced("fetch_semesters", &flow, async {
             if self.is_demo() || self.is_demo_preview() {
@@ -989,23 +992,69 @@ impl Core {
                 return Err(CoreError::NotSignedIn);
             }
             self.require_scope(&page_scope(spec::SEMESTERS.name))?;
+            // `current` first: a Locked→In restore (Keystore opened
+            // on this try) bumps the account epoch, so capturing it
+            // before the restore made the post-discovery epoch check
+            // refuse the first fetch after every unlock.
+            let slot = self.current()?;
             let epoch = self
                 .erp_gate_epoch(erp_bridge::cache_io::CacheNamespace::Real)
                 .map_err(|_| CoreError::NotSignedIn)?;
-            let slot = self.current()?;
-            let mut session = slot.write().await;
-            if demo::is(&session.account) {
-                return Err(CoreError::NotSignedIn);
-            }
             let now = u64::try_from(self.shared.unix_now()).unwrap_or(0);
-            let term = match self.discover_current_term(&mut session, epoch, now).await? {
-                Some(term) => Some(term),
-                None => self.erp_current_term(),
+            // The session write lock is let go before any Backup
+            // fallback: that path takes the slot itself.
+            let discovered = {
+                let mut session = slot.write().await;
+                if demo::is(&session.account) {
+                    return Err(CoreError::NotSignedIn);
+                }
+                match self.discover_current_term(&mut session, epoch, now).await {
+                    Ok(Some(term)) => Ok(Some(term)),
+                    Ok(None) => Ok(self.erp_current_term()),
+                    Err(error) => Err(error),
+                }
             };
-            let Some(term) = term else {
-                return Err(CoreError::Other {
-                    reason: "ERP didn't name your current semester. Try again in a moment.".into(),
-                });
+            let term = match discovered {
+                Ok(Some(term)) => term,
+                Ok(None) | Err(_) => {
+                    // ERP named no term (or its session is dead):
+                    // a linked, active Backup backup answers with
+                    // its merged semester list, pick preserved, so
+                    // an expired ERP session needs no sign-in for
+                    // the picker either. Local-only builds have no
+                    // backup (`backup_only` is `None` there) and
+                    // the discovery outcome stands.
+                    let query = Query {
+                        semester: None,
+                        args: &[],
+                    };
+                    if let Some(list) = self
+                        .backup_only::<SemesterData>(&spec::SEMESTERS, &query, Some(SEMESTERS))
+                        .await?
+                        .filter(|list| !list.semesters.is_empty())
+                    {
+                        if !self.is_current(&slot)
+                            || self
+                                .erp_epoch_still(erp_bridge::cache_io::CacheNamespace::Real, epoch)
+                                .is_err()
+                        {
+                            return Err(CoreError::NotSignedIn);
+                        }
+                        self.write(SEMESTERS, &list);
+                        info!(semesters = list.semesters.len(), "semesters");
+                        return Ok(self.semesters(list));
+                    }
+                    match discovered {
+                        Err(error) => return Err(error),
+                        _ => {
+                            return Err(CoreError::Other {
+                                reason:
+                                    "ERP didn't name your current semester. Try again in a moment."
+                                        .into(),
+                            });
+                        }
+                    }
+                }
             };
             // The identity may have moved while ERP answered: filing
             // this term's list/pick under the next student (or
